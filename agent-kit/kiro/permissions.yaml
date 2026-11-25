@@ -1,0 +1,34 @@
+# Kiro permission fragment for the agent kit's make rules (#66).
+#
+# Merge this `rules:` list into an existing user permissions file
+# (~/.kiro/settings/permissions.yaml) or the per-user workspace file under
+# ~/.kiro/workspace-roots/<hash>/permissions.yaml. Never copy it over either
+# file: both may already hold rules. `agent-kit/kiro/PERMISSIONS.md` has the
+# merge steps and the three limits.
+#
+# `make *` keeps the project's targets prompt-free. A leading option, an
+# option after the target, a `$` in a command-line variable, and SHELL=,
+# .SHELLFLAGS= or MAKEFILES= ask. Kiro checks each command of a chain on its
+# own, and its priority is deny > ask > allow.
+rules:
+  - capability: shell
+    match: ["make *"]
+    effect: allow
+  - capability: shell
+    match: ["make -*"]
+    effect: ask
+  - capability: shell
+    match: ["make * -*"]
+    effect: ask
+  - capability: shell
+    match: ["make *$*"]
+    effect: ask
+  - capability: shell
+    match: ["make *SHELL=*"]
+    effect: ask
+  - capability: shell
+    match: ["make *.SHELLFLAGS=*"]
+    effect: ask
+  - capability: shell
+    match: ["make *MAKEFILES=*"]
+    effect: ask

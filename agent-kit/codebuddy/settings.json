@@ -31,7 +31,11 @@
       "Bash(gh issue close:*)",
       "Bash(gh issue reopen:*)",
       "Bash(gh issue delete:*)",
-      "Bash(gh api:*)"
+      "Bash(gh api:*)",
+      "Bash(make -:*)",
+      "Bash(make SHELL=:*)",
+      "Bash(make .SHELLFLAGS=:*)",
+      "Bash(make MAKEFILES=:*)"
     ],
     "deny": [
       "Read(.env)",

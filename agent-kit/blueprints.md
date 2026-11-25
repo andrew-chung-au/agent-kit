@@ -64,6 +64,7 @@ What a project using this kit should have, when each piece applies, and how to c
 | OpenCode layer | The human uses OpenCode | `opencode.json` and `.opencode/` in the project folder | `opencode/START.md`, with `opencode/agents/` |
 | CodeBuddy layer | The human uses CodeBuddy | `AGENTS.md` and `.codebuddy/` in the project folder | `codebuddy/START.md`, with `codebuddy/agents/` and `codebuddy/skills/` |
 | Antigravity layer | The human uses Antigravity CLI | `AGENTS.md` and `.agents/` in the project folder | `antigravity/START.md`, with `antigravity/agents/` |
+| Kiro permissions layer | The human uses Kiro | `.kiro/agents/kit.json` in the project folder, and the fragment in `kiro/permissions.yaml` merged into Kiro's own user or workspace permissions file | `kiro/PERMISSIONS.md`, with `kiro/permissions.yaml` |
 | Permission log (Claude Code) | The human uses Claude Code and wants a record of what it asked to approve | The `PermissionRequest` entry of `.claude/settings.json`; the log in `.agent-kit/logs/permissions/`, git-ignored | `claude-code/hooks/log_permission.py` and `scripts/permission_log_lib.py`, registered by `claude-code/settings.json`; the record format in `procedures/permission-log.md`; it reads `scripts/secret-patterns.txt` |
 | `permission-report` and `permission-logs-prune` targets | The project keeps the permission log | Project `Makefile` | `templates/Makefile.mk`, running `scripts/permission-report.py` and `scripts/permission-logs-prune.py`; the human runs prune |
 | Permission log (OpenCode) | The human uses OpenCode and wants a record of what it asked to approve | `.opencode/plugins/permission-log.js`; the log in `.agent-kit/logs/permissions/`, git-ignored | `opencode/plugins/permission-log.js`; the record format in `procedures/permission-log.md`; it reads `scripts/secret-patterns.txt` |
@@ -119,6 +120,8 @@ The last line is for projects with the permission log. Add local databases, and 
 **Session summaries.** If the project already has summaries with a naming scheme, keep that scheme and record it in the **Session summaries** setting in `AGENTS.md`.
 
 **CI backstop.** Keep the template's `permissions: contents: read` and never give the job secrets. In a monorepo, the workflow must sit in `.github/workflows/` at the repo root, with a `paths:` filter for the project folder. A `.github/` folder inside a project folder is ignored by GitHub. Fill in the stack setup steps from the project's tooling.
+
+**Kiro permissions.** Kiro asks for every `make` call by default, so the layer adds a fragment with the kit's rules. Merge it into Kiro's own file; never copy it over one. Three limits stay: Kiro Web has no `permissions.yaml` and asks for each action; an untrusted workspace asks before every shell command even when a rule allows it, so the fragment is read but cannot remove the ask; and the in-repo profile applies only when it is the session agent, so the fragment installed at user or workspace scope is the complete coverage. Kiro's default policy asks for every shell command in an untrusted workspace, and its `make` rules do nothing there.
 
 ## Tool pointers
 
