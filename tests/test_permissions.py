@@ -584,6 +584,17 @@ class BashTemplateDecisionTest(unittest.TestCase):
     def test_human_approved_commit_prompts(self):
         self.assertEqual(self.decide("HUMAN_APPROVED=1 git commit -m x"), "ask")
 
+    def test_merge_no_verify_is_denied(self):
+        for command in ("git merge --no-verify feature", "git merge feature --no-verify"):
+            with self.subTest(command=command):
+                self.assertEqual(self.decide(command), "deny", command)
+
+    def test_merge_no_verify_prefix_is_only_asked(self):
+        # Git accepts any unambiguous prefix. The general `*--no-verify*` deny does not
+        # match `--no-ver`, and the commit-only prefix rule does not cover merge, so
+        # OpenCode only asks: the documented prefix gap (#58).
+        self.assertEqual(self.decide("git merge --no-ver feature"), "ask")
+
     def test_credential_commands_denied(self):
         for command in CREDENTIAL_DENY:
             self.assertEqual(self.decide(command), "deny", command)

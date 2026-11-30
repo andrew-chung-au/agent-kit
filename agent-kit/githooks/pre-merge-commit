@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# agent-kit-hooks-version: 1
+# Runs when git is about to record a clean merge commit, after the merge is staged.
+# The index then holds the merge result, so the sibling pre-commit's protected-path
+# and project checks apply unchanged. It calls that installed hook rather than
+# copying it (and rather than exec, so it can add the merge-specific way out below).
+# A refused merge stays in progress: git aborts the commit but keeps MERGE_HEAD.
+# Installed by `make hooks`; see blueprints.md ("Git hooks").
+set -uo pipefail
+hook="$(dirname "$0")/pre-commit"
+"$hook"
+status=$?
+if [ "$status" -ne 0 ]; then
+  echo "agent-kit: the merge was refused and is still in progress." >&2
+  echo "  Run 'git merge --abort', or ask the human to approve, then re-run the merge with HUMAN_APPROVED=1." >&2
+fi
+exit "$status"

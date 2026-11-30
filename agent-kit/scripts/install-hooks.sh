@@ -68,7 +68,7 @@ fi
 # 3. Install or upgrade each hook.
 mkdir -p "$target"
 conflicts=0
-for hook in pre-commit pre-push post-checkout post-commit post-merge; do
+for hook in pre-commit pre-merge-commit pre-push post-checkout post-commit post-merge; do
   case "$hook" in
     post-*) src="$kit/githooks/lfs-passthrough" ;;
     *) src="$kit/githooks/$hook" ;;
