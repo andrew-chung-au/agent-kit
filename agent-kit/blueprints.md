@@ -46,6 +46,7 @@ What a project using this kit should have, when each piece applies, and how to c
 | Ignore rules | Always, at setup | Project `.gitignore` | See Ignore rules below |
 | Product spec | Planning; written or approved by the human | `_docs/specs.md` | Human-owned; see `process.md` |
 | Session summaries folder | The first session summary | `_session-summaries/` | `procedures/session-summary.md`, `templates/session-summary.md` |
+| Reflection files | The first role launch on an issue | `_docs/records/reflections/<issue>.md`, one append-only file per issue, appended by the orchestrator from each role's `.scratch/` reflection file; its row goes in `_docs/index.md` | `templates/reflection.md`, `procedures/formats.md` |
 | Human task files | The first time the human must run or check something by hand beyond a one-line command | `_human-tasks/` at the project root | `templates/human-task.md`, `procedures/session-summary.md` |
 | Issue task format | Always, at setup | Every groomed issue | `templates/task-template.md` |
 | Starter docs | Always, at setup | The three day-one files; anything else is created at its first entry | `templates/starter-docs.md` |
@@ -56,6 +57,7 @@ What a project using this kit should have, when each piece applies, and how to c
 | Measurement entries | The project has a repeatable check of quality or cost | Measurement folder from the index | `templates/measurement.md` |
 | Decision records | A choice that may be revisited, and every `tier:heavy` issue (its ADR; one row per ADR in the docs index), including one that is Heavy only by an approved proposal | Decision folder from the index | `templates/adr.md` |
 | Runbook entries | A problem needed the same fix twice | Runbook folder from the index | `templates/runbook.md` |
+| Standards | A rule QA should fail work on that no issue named | Standards folder from the index; each issue lists the ones that apply on its `Standards:` line | `templates/standard.md` |
 | CI backstop | The human asks for it, or uses the local sandbox profile | `.github/workflows/` at the repo root | `templates/ci-verify.yml.template` |
 | Issue intake form | The repository is public or takes issues from outside reporters. The form asks for the problem, what they expected and evidence, and applies no label. The PM grooms an intake issue into the `task-template.md` shape, as for any issue | `.github/ISSUE_TEMPLATE/intake.yml` at the repo root | `templates/github/ISSUE_TEMPLATE/intake.yml` |
 | Pull request template | Agents open pull requests (for example a cloud session). It says `Refs #N`, never a close keyword, and lists what `make verify` ran. GitHub applies it only to pull requests opened in the web UI, so an agent opening one over the API reads the file | `.github/pull_request_template.md` at the repo root | `templates/github/pull_request_template.md` |

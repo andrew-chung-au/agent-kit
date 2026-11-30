@@ -28,6 +28,36 @@ The filed bodies name other 1.11 issues by draft id (01a, 02, ...). Read each id
 | 20 | 11b | issue #215 | Let the delivery lead and workers talk through Lead: and Status: issue comments (Kiro and cloud) |
 | 21 | 12 | issue #216 | Move this repo's docs into one _docs/ tree following socboard's layout, with an index row for each file |
 
+## Follow-ups placed in the order
+
+Issues filed after the 21 above, each placed by the human (`process.md`, Backlog). The repo has no roadmap file yet, so this list carries their place.
+
+| Issue | Place | Trigger | Placed |
+|---|---|---|---|
+| issue #239 | After #204 (order 9) | #204 merged | The human, 2026-11-23 |
+
+Not in the order: issue #238 (V2: evaluate adapting T3 Code with the agent kit), a long-term idea parked until 1.11 has landed. The human, 2026-11-23.
+
+### Order from #239 on (the human, 2026-11-23)
+
+This list replaces the filing order from #239 onward. The end-of-issue issues go first and are groomed together. #205 moves after them, since nothing depends on it.
+
+| Next | Issue | Trigger |
+|---|---|---|
+| 1 | issue #239 | #204 merged |
+| 1a | issue #242 | after #239; decides how much #206 and #207 ask (placed by the human, 2026-11-23) |
+| 2 | issue #206 | groomed with #239 (the human, 2026-11-23); built first at the human's request, merged in #243 |
+| 3 | issue #207 | after #206 |
+| 4 | issue #236 | #207 settles the Close comment |
+| 5 | issue #235 | after #236 |
+| 6 | issue #205 | after #235 |
+| 7 on | issue #208 to issue #216, in filing order | unchanged |
+| then | issue #244 (READMEs: why the kit exists, guardrails, routing) | after #207, #210, #211, #214, #216 and #232 have merged; just before #234 (the PM's placement; D-244-1 accepted by the human, 2026-11-24) |
+
+Unplaced: #232 and #234, meant for after the core 1.11 issues. They are placed once the list above is done.
+
+Parked, not in the 1.11 run: issue #245 (one reproducible headless run), right after #244 once #52 is merged and the human approves the model API cost.
+
 ## How they were filed
 
 `make issue-create` could not post from the cloud session (its `gh api` write failed; the script discards gh's error, issue #187). With the human's approval, the orchestrator filed them through the GitHub connector as the owner's account, title and body only, after the PM's pre-filing scan (secret patterns, title line, criteria with `Check:` lines) passed on every file. A read-back compared each filed title and body with its source file: all 21 match, none has a label.
