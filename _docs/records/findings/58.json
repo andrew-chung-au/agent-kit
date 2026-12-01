@@ -1,0 +1,45 @@
+{
+  "issue": 58,
+  "logged": "2026-12-01T12:01Z",
+  "findings": [
+    {
+      "id": "F-58-2",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "none",
+      "category": "defect",
+      "group": "merge-hook-missing-sibling",
+      "related": "none",
+      "recommendation": "Check that the sibling pre-commit exists and is executable, and print \"the kit's pre-commit hook is missing; run make hooks\" instead of the approval advice.",
+      "what": "The hook calls the sibling pre-commit from its own directory without checking it exists (agent-kit/githooks/pre-merge-commit line 11); with the sibling removed, the shell prints \"No such file or directory\", the merge is refused (fail-closed), and the wrapper then advises asking for approval, which does not fix a missing hook.",
+      "how_found": ".scratch/qa-58-cr2-probe.sh, case 2: removed .git/hooks/pre-commit, merged a protected change, and saw the shell error followed by \"Ask the human to approve\"."
+    },
+    {
+      "id": "F-58-3",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "none",
+      "category": "debt",
+      "group": "readme-hook-list",
+      "related": "none",
+      "recommendation": "Add pre-merge-commit to the githooks line, or file a follow-up because the issue's file list excludes README.md.",
+      "what": "agent-kit/README.md line 64 lists githooks/ as \"pre-commit, pre-push and a Git LFS pass-through\"; the new pre-merge-commit is a distinct hook and is now missing from that list.",
+      "how_found": "Read the diff and agent-kit/README.md line 64, then a grep for every hook-set wording in agent-kit/; that line is the only stale one."
+    },
+    {
+      "id": "F-58-4",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "none",
+      "category": "debt",
+      "group": "changelog-missing-notes",
+      "related": "none",
+      "recommendation": "Propose the 1.11 changelog entry and the version bump to the human at close, as AGENTS.md asks.",
+      "what": "The kit change has no entry under \"Changes in 1.11\" in agent-kit/CHANGELOG.md and no version-bump proposal in the Engineer's return; agent-kit/README.md line 3 still claims 1.10. The entry was proposed at the decision point and held for the 1.11 cut, so it remains absent.",
+      "how_found": "Read agent-kit/CHANGELOG.md lines 5 to 36, agent-kit/README.md line 3, and the Engineer's fix comment."
+    }
+  ]
+}
