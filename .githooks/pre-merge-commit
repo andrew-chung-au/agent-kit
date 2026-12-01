@@ -12,6 +12,6 @@ hook="$(dirname "$0")/pre-commit"
 status=$?
 if [ "$status" -ne 0 ]; then
   echo "agent-kit: the merge was refused and is still in progress." >&2
-  echo "  Run 'git merge --abort', or ask the human to approve, then re-run the merge with HUMAN_APPROVED=1." >&2
+  echo "  Ask the human to approve, then run 'HUMAN_APPROVED=1 git commit --no-edit' to complete the merge, or 'git merge --abort' to discard it." >&2
 fi
 exit "$status"

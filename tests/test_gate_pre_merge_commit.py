@@ -75,6 +75,27 @@ class RefusedMergeTest(PreMergeCommitCase):
                             "merge --abort clears MERGE_HEAD")
         self.assertFalse((self.repo / "docs" / "guide.md").exists())
 
+    def test_the_advised_approved_commit_completes_the_refused_merge(self):
+        self.diverge("feature", "docs/guide.md")
+        before = self.head()
+
+        r = self.merge("feature", "--no-ff")
+
+        self.refused(r, "docs/guide.md")
+        self.assertIn("HUMAN_APPROVED=1 git commit --no-edit", r.stderr,
+                      "the message must name the command that completes the merge")
+
+        done = self.git("commit", "--no-edit", env={"HUMAN_APPROVED": "1"}, check=False)
+
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.git("rev-parse", "HEAD^2", check=False).returncode, 0,
+                         "the advised approved commit created a merge commit")
+        self.assertEqual(self.git("rev-parse", "HEAD^1").stdout.strip(), before,
+                         "the first parent is the pre-merge HEAD")
+        self.assertEqual((self.repo / "docs" / "guide.md").read_text(encoding="utf-8"), "branch\n")
+        self.assertNotEqual(self.git("rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).returncode, 0,
+                            "the commit concluded the merge")
+
     def test_a_repo_root_protected_path_in_the_merge_is_refused(self):
         for name in (".githooks/x", ".github/x"):
             with self.subTest(name=name):
