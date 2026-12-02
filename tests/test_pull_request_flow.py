@@ -53,7 +53,10 @@ class DecisionPointsTest(unittest.TestCase):
 
 class CommitsAndPushesTest(unittest.TestCase):
     def test_who_pushes(self):  # C2
-        for phrase in ("Only the human pushes to `main` and merges.",
+        for phrase in ("Only the human pushes to `main` and merges a pull request into `main`.",
+                       "A merge of `main` into the session branch follows the merge-commit rule above: an agent "
+                       "makes it only after the human approves it, with `HUMAN_APPROVED=1`.",
+                       "**Merges into `main` need approval too.** A merge commit runs `pre-merge-commit`",
                        "the Claude Code cloud push, `AGENT_KIT_CLOUD_PUSH=1`",
                        "the orchestrator pushes that branch with the plain `git push -u origin <branch>`",
                        "first after the Engineer's first commit and before QA is launched, so CI runs alongside QA",
@@ -92,7 +95,8 @@ class CommitsAndPushesTest(unittest.TestCase):
     def test_refused_steps(self):  # C6
         for phrase in ("Refused: readying while any condition fails. The pull request stays a draft, and the next "
                        "message to the human names each failed condition.",
-                       "merging, closing a pull request or an issue through a pull request, adding or removing a "
+                       "Refused to every agent: merging a pull request into `main`, closing a pull request or an "
+                       "issue through a pull request, adding or removing a "
                        "label, and recording a waiver. Each stays with the human (`gate`) or with `make issue-close`."):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, COMMITS)
