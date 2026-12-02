@@ -43,6 +43,7 @@ Setup does this when you say you use Claude Code (`setup.md`, step 4). To do it 
 - The hooks and rules apply only inside Claude Code. The core kit's git hooks still cover every tool, and your review of the diff is still the real control.
 - Rules and the git guard match the commands Claude usually writes. They aren't a security boundary: a command written another way can get past them, for example a push run through `bash -c` or `xargs`, or a `GIT_CONFIG_*` variable. The guard now catches unambiguous flag prefixes, `git add` clusters, and `git -c core.hooksPath=...`, and it fails closed on its own errors; the remaining gaps are documented in its docstring. The git hooks and your review catch what gets past.
 - PM and QA have the Write tool, and the PM the Edit tool, so they can use `.scratch/`. Their role text limits them to `.scratch/`; no hook or path rule enforces it, so the tools themselves don't stop a write elsewhere; **Assert clean** after QA catches any change to the project's files.
+- **`make`:** `Bash(make *)` allows the project's targets; `Bash(make -*)`, `Bash(make * -*)`, `Bash(make *$*)`, `Bash(make *SHELL=*)`, `Bash(make *.SHELLFLAGS=*)` and `Bash(make *MAKEFILES=*)` ask, so a leading option, an option after the target, a `$` in a command-line variable and the three variables stop for approval.
 
 ## Projects that already have a Claude Code setup
 

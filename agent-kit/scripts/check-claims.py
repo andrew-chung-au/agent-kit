@@ -9,7 +9,8 @@ this script) and nothing outside it. Only inline code spans and fenced code
 blocks are read; prose is never a claim. Three checks:
 
 1. Make targets. In code, the target of `make` is the first bare token after
-   skipping VAR=value, options starting with `-`, and the values of options
+   skipping VAR=value (including GNU Make's dotted special variables such as
+   `.SHELLFLAGS=`), options starting with `-`, and the values of options
    that take one (-C, -f, -I, -o, -W and their long forms). A target with a
    placeholder (`<name>-start`) is skipped, as is `make` with no target. The
    known targets are those in templates/Makefile.mk, plus those in any kit
@@ -70,7 +71,7 @@ FENCE = re.compile(r"^\s*(`{3,}|~{3,})")
 HEADING = re.compile(r"^ {0,3}#{1,6}\s+(.*?)\s*#*\s*$")
 INLINE = re.compile(r"(`+)(.+?)(?<!`)\1(?!`)")
 OPERATORS = re.compile(r"&&|\|\||[;|()`]")
-ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+ASSIGNMENT = re.compile(r"^[A-Za-z_.][A-Za-z0-9_.]*=")
 TARGET_LINE = re.compile(r"^([^\s:#=][^:#=]*?)\s*::?(?!=)")
 
 

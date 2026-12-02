@@ -212,6 +212,14 @@ class GuardGitTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertIn("Never skip git hooks", result.stderr)
 
+    def test_merge_no_verify_prefixes_blocked(self):
+        for command in ("git merge --no-verify feature", "git merge --no-ver feature",
+                        "git merge --no-v feature", "git merge feature --no-verify"):
+            with self.subTest(command=command):
+                result = self.run_command(command)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("Never skip git hooks", result.stderr)
+
     def test_message_values_are_not_read_as_flags(self):
         for command in ('git commit -m "--no-verify"', 'git commit -m "-a"', 'git commit -m "-n"'):
             with self.subTest(command=command):

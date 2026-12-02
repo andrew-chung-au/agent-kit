@@ -9,7 +9,7 @@ import unittest
 
 from kit_repo import KIT, KitTestCase
 
-HOOKS = ("pre-commit", "pre-push", "post-checkout", "post-commit", "post-merge")
+HOOKS = ("pre-commit", "pre-merge-commit", "pre-push", "post-checkout", "post-commit", "post-merge")
 LFS_HOOKS = ("pre-push", "post-checkout", "post-commit", "post-merge")
 
 
@@ -123,7 +123,7 @@ class RefusedTest(InstallHooksCase):
 
 
 class InstalledTest(InstallHooksCase):
-    def test_a_clean_repo_gets_the_five_hooks(self):
+    def test_a_clean_repo_gets_the_six_hooks(self):
         r = self.install()
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.hooks_path(), ".githooks")
@@ -132,11 +132,48 @@ class InstalledTest(InstallHooksCase):
             self.assertTrue((self.githooks / hook).stat().st_mode & 0o100, hook + " is not executable")
         self.assertEqual((self.githooks / "pre-commit").read_bytes(), (KIT / "githooks" / "pre-commit").read_bytes())
 
+    def test_pre_merge_commit_is_installed_on_a_fresh_install(self):
+        r = self.install()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("installed .githooks/pre-merge-commit", r.stdout)
+        installed = self.githooks / "pre-merge-commit"
+        self.assertEqual(installed.read_bytes(), (KIT / "githooks" / "pre-merge-commit").read_bytes())
+        self.assertTrue(installed.stat().st_mode & 0o100)
+
     def test_running_it_again_changes_nothing(self):
         self.install()
         r = self.install()
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(r.stdout.count("is up to date"), 5)
+        self.assertEqual(r.stdout.count("is up to date"), 6)
+
+    def test_pre_merge_commit_is_up_to_date_on_a_rerun(self):
+        self.install()
+        r = self.install()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(".githooks/pre-merge-commit is up to date", r.stdout)
+
+    def test_an_older_pre_merge_commit_version_is_upgraded(self):
+        self.githooks.mkdir()
+        old = self.githooks / "pre-merge-commit"
+        old.write_text("#!/bin/sh\n# agent-kit-hooks-version: 0\necho old\n", encoding="utf-8")
+        r = self.install()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("updated .githooks/pre-merge-commit to version %d" % kit_version("pre-merge-commit"),
+                      r.stdout)
+        self.assertEqual(old.read_bytes(), (KIT / "githooks" / "pre-merge-commit").read_bytes())
+
+    def test_a_foreign_pre_merge_commit_is_refused_without_force_and_replaced_with_it(self):
+        self.githooks.mkdir()
+        mine = self.githooks / "pre-merge-commit"
+        mine.write_text("#!/bin/sh\necho mine\n", encoding="utf-8")
+        r = self.install()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("isn't a kit or Git LFS hook", r.stderr)
+        self.assertEqual(mine.read_text(encoding="utf-8"), "#!/bin/sh\necho mine\n")
+        self.assertNotEqual(self.hooks_path(), ".githooks")
+        r = self.install(FORCE="1")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(mine.read_bytes(), (KIT / "githooks" / "pre-merge-commit").read_bytes())
 
     def test_an_older_version_is_upgraded(self):
         self.githooks.mkdir()

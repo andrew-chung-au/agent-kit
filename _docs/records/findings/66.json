@@ -1,0 +1,32 @@
+{
+  "issue": 66,
+  "logged": "2026-11-30T00:28Z",
+  "findings": [
+    {
+      "id": "F-66-3",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "C1",
+      "category": "defect",
+      "group": "quoted-make-option",
+      "related": "none",
+      "recommendation": "Name the quoted form as a limit in the four START files and Kiro's PERMISSIONS.md, or file one follow-up for all five tools; do not claim the pattern set catches it.",
+      "what": "A quoted leading or post-target option matches the broad `make` allow and none of the new asks, in all four text-rule tools: `make \"-f\" .scratch/x.mk`, `make '--eval=x' help` and `make help \"--eval=x\"` all decide `allow` under the test models, so `make \"-f\" /dev/null \"--eval=x: ; @touch m\" x` can run a command with no prompt. Unquoted forms ask as designed.",
+      "how_found": ".scratch/orchestrator-66-codereview-probe.py, run against tests/test_permissions.py models."
+    },
+    {
+      "id": "F-66-4",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "C2",
+      "category": "defect",
+      "group": "codebuddy-tab-option",
+      "related": "none",
+      "recommendation": "Add the tab-separated leading form to CodeBuddy's documented gap sentence in agent-kit/codebuddy/START.md.",
+      "what": "In CodeBuddy, `make<TAB>-f .scratch/x.mk` starts with the `make` prefix, so `Bash(make:*)` allows it and `Bash(make -:*)` does not match. Claude Code, OpenCode and Kiro ask by default there, because their allow rule needs a space.",
+      "how_found": ".scratch/orchestrator-66-codereview-probe.py, run against tests/test_permissions.py models."
+    }
+  ]
+}

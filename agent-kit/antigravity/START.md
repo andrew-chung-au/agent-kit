@@ -64,7 +64,11 @@ The documented configuration in `~/.gemini/antigravity-cli/settings.json`:
       "command(gh issue comment)",
       "command(gh issue edit)",
       "command(gh issue close)",
-      "command(gh api)"
+      "command(gh api)",
+      "command(make -)",
+      "command(make SHELL=)",
+      "command(make .SHELLFLAGS=)",
+      "command(make MAKEFILES=)"
     ],
     "deny": [
       "read_file(.env)",
@@ -77,6 +81,7 @@ The documented configuration in `~/.gemini/antigravity-cli/settings.json`:
 ```
 
 - **Command matching is token-prefix by default.** Prefix matching is automatically disabled when a command uses shell constructs that can hide execution (`$(...)`, backticks, brace expansion, redirections) and falls back to asking.
+- **`make`:** `command(make)` allows the project's targets; `command(make -)`, `command(make SHELL=)`, `command(make .SHELLFLAGS=)` and `command(make MAKEFILES=)` ask for a leading option and a leading `SHELL=`, `.SHELLFLAGS=` or `MAKEFILES=` assignment. The leading forms are an attempt until the C10 check measures them, not a proved match. A post-target option runs without a prompt because a token prefix cannot match there; the shared guard follow-up covers it. The `$` case needs no rule, because the token-prefix fallback already asks.
 - **Deny beats ask, and ask beats allow.** A deny rule is a hard stop with no approval path.
 - **A `read_file` deny also denies writing that path**, so one rule per dotenv name covers both reading and writing it. `read_file` and `write_file` targets are absolute paths, folders, or paths relative to a workspace root, and a folder grants its whole tree.
 - **These rules catch routine prompts.** They are not a security boundary; the git guard hook, git hooks, the read-only token and your review are.

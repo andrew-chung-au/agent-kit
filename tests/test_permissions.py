@@ -1,25 +1,45 @@
 """Configuration tests for the kit's tool permission rules.
 
-These tests read agent-kit/claude-code/settings.json and
-agent-kit/opencode/opencode.json and evaluate the rules with a small model of
-each tool's matching. They check configuration, not the live tools: QA checks
-the behaviour in each tool that is available.
+These tests read the kit's permission settings and evaluate the rules with a
+small model of each tool's matching:
+
+- agent-kit/claude-code/settings.json (deny > ask > allow)
+- agent-kit/opencode/opencode.json (last match wins)
+- agent-kit/codebuddy/settings.json (prefix `Bash(<prefix>:*)`, deny > ask > allow)
+- agent-kit/kiro/permissions.yaml and .kiro/agents/kit.json (shell globs,
+  deny > ask > allow, read with the standard library because the kit takes no
+  YAML dependency)
+
+They check configuration, not the live tools: QA and the human check the
+behaviour in each tool that is available.
 
 The OpenCode tests check structure and order only, under this file's model of
 last-match-wins. They never run OpenCode's real matcher, so they do not show
 how OpenCode splits a chain, treats a path argument or applies
 `external_directory`; those are by-hand checks (agent-kit/opencode/START.md).
 
+Kiro's own parser (splitting a compound command and checking each part) is not
+modeled either; C10 checks the live tool.
+
+Antigravity is not modeled: its only permission rules live in a global file
+outside the repository (`~/.gemini/antigravity-cli/settings.json`), and the
+docs do not yet establish that `command(...)` applies to `run_command`. The
+documented block in agent-kit/antigravity/START.md is checked for its content
+only; C10 measures whether it matches.
+
 Models used:
-- Both tools: in a command rule `*` matches any characters, a trailing ` *`
-  also matches the bare command (`git status *` matches `git status`), and a
-  rule without `*` matches exactly.
-- Claude Code: a deny rule wins over an allow rule, whatever the order.
-  An Edit rule without a `/` matches the file name, and `*` there doesn't
-  cross `/`.
+- Claude Code: a deny rule wins over an ask and an allow, whatever the order.
+  In a command rule `*` matches any characters, a trailing ` *` also matches
+  the bare command (`git status *` matches `git status`), and a rule without
+  `*` matches exactly. An Edit rule without a `/` matches the file name, and
+  `*` there doesn't cross `/`.
 - OpenCode: the last matching rule wins (agent-kit/opencode/START.md), so the
   general `*` rule comes first and specific rules after it. `*` matches any
   characters.
+- CodeBuddy: `Bash(<prefix>:*)` is a literal prefix match; deny wins over ask
+  and ask over allow. `Read`/`Edit` follow gitignore semantics (not modeled).
+- Kiro: a `shell` rule's `match` globs use `*` for any sequence; deny wins
+  over ask and ask over allow. With no matching rule the default is ask.
 """
 from __future__ import annotations
 
@@ -32,6 +52,7 @@ from pathlib import Path
 KIT = Path(__file__).resolve().parent.parent / "agent-kit"
 CLAUDE = json.loads((KIT / "claude-code" / "settings.json").read_text(encoding="utf-8"))["permissions"]
 OPENCODE = json.loads((KIT / "opencode" / "opencode.json").read_text(encoding="utf-8"))["permission"]
+CODEBUDDY = json.loads((KIT / "codebuddy" / "settings.json").read_text(encoding="utf-8"))["permissions"]
 
 ALLOWED_COMMANDS = [
     "git remote", "git remote -v", "git remote show origin", "git remote get-url origin",
@@ -92,6 +113,76 @@ def opencode_decision(section: str, value: str) -> str:
         if wildcard(pattern, value):
             decision = action
     return decision
+
+
+def codebuddy_matches(rule: str, tool: str, value: str) -> bool:
+    body = rule_body(rule, tool)
+    if body is None:
+        return False
+    if not body.endswith(":*"):
+        return body == value
+    return value.startswith(body[:-2])
+
+
+def codebuddy_decision(tool: str, value: str) -> str:
+    """CodeBuddy: a literal `Bash(<prefix>:*)` prefix match; deny wins over ask and allow."""
+    for decision in ("deny", "ask", "allow"):
+        if any(codebuddy_matches(rule, tool, value) for rule in CODEBUDDY.get(decision, [])):
+            return decision
+    return "ask"
+
+
+def parse_kiro_rules(text: str) -> list:
+    """Parse the fragment's `rules:` list with the standard library only.
+
+    Limit: this is not a YAML parser. It reads exactly the shape the fragment
+    uses: a top-level `rules:` key, then `- capability:` items with a one-line
+    `match:` flow list and an `effect:` at fixed indentation, and comments on
+    their own lines. Anything else raises, so it cannot silently misread the
+    file the test protects.
+    """
+    lines = [line for line in text.splitlines()
+             if line.strip() and not line.lstrip().startswith("#")]
+    if not lines or lines[0] != "rules:":
+        raise ValueError("expected a top-level rules: key")
+    rules, current = [], None
+    for line in lines[1:]:
+        item = re.fullmatch(r"  - capability: (\S+)", line)
+        if item:
+            if current is not None:
+                rules.append(current)
+            current = {"capability": item.group(1)}
+            continue
+        field = re.fullmatch(r"    (match|effect): (.+)", line)
+        if field is None or current is None:
+            raise ValueError(f"unexpected line: {line!r}")
+        key, value = field.groups()
+        if key == "match":
+            if not (value.startswith("[") and value.endswith("]")):
+                raise ValueError(f"match is not a flow list: {value!r}")
+            parts = [part.strip().strip("\"'") for part in value[1:-1].split(",")]
+            current["match"] = [part for part in parts if part]
+        else:
+            current["effect"] = value.strip()
+    if current is not None:
+        rules.append(current)
+    return rules
+
+
+def kiro_decision(rules: list, command: str) -> str:
+    """Kiro: a shell glob match, deny wins over ask and allow; no match asks."""
+    matched = {rule["effect"] for rule in rules
+               if rule.get("capability") == "shell"
+               and any(wildcard(pattern, command) for pattern in rule.get("match", []))}
+    for decision in ("deny", "ask", "allow"):
+        if decision in matched:
+            return decision
+    return "ask"
+
+
+KIRO_RULES = parse_kiro_rules((KIT / "kiro" / "permissions.yaml").read_text(encoding="utf-8"))
+KIRO_PROFILE_RULES = json.loads(
+    (KIT.parent / ".kiro" / "agents" / "kit.json").read_text(encoding="utf-8"))["permissions"]["rules"]
 
 
 class WildcardModelTest(unittest.TestCase):
@@ -493,6 +584,17 @@ class BashTemplateDecisionTest(unittest.TestCase):
     def test_human_approved_commit_prompts(self):
         self.assertEqual(self.decide("HUMAN_APPROVED=1 git commit -m x"), "ask")
 
+    def test_merge_no_verify_is_denied(self):
+        for command in ("git merge --no-verify feature", "git merge feature --no-verify"):
+            with self.subTest(command=command):
+                self.assertEqual(self.decide(command), "deny", command)
+
+    def test_merge_no_verify_prefix_is_only_asked(self):
+        # Git accepts any unambiguous prefix. The general `*--no-verify*` deny does not
+        # match `--no-ver`, and the commit-only prefix rule does not cover merge, so
+        # OpenCode only asks: the documented prefix gap (#58).
+        self.assertEqual(self.decide("git merge --no-ver feature"), "ask")
+
     def test_credential_commands_denied(self):
         for command in CREDENTIAL_DENY:
             self.assertEqual(self.decide(command), "deny", command)
@@ -559,9 +661,12 @@ PATTERN_CASES = {
     "tail -f*": ["tail -f x"], "tail * -f*": ["tail -n 5 -f x"],
     "tail -F*": ["tail -F x"], "tail * -F*": ["tail -n 5 -F x"], "tail *--follow*": ["tail --follow x"],
     "file -C*": ["file -C"], "file *--compile*": ["file --compile"],
-    "make *-f *": ["make -f .scratch/x.mk"], "make *--file*": ["make --file=.scratch/x.mk test"],
-    "make *--makefile*": ["make --makefile=.scratch/x.mk"], "make *SHELL=*": ["make test SHELL=touch"],
-    "make *--eval*": ["make --eval=x test"],
+    "make -*": ["make -f .scratch/x.mk", "make --file=.scratch/x.mk test",
+                "make --makefile=.scratch/x.mk", "make --eval=x test"],
+    "make * -*": ["make help --eval=x"],
+    "make *SHELL=*": ["make test SHELL=touch"],
+    "make *.SHELLFLAGS=*": ["make test .SHELLFLAGS=-c"],
+    "make *MAKEFILES=*": ["make test MAKEFILES=.scratch/x.mk"],
 }
 EXACT_CONFIG_GETS = ["git config --get user.name", "git config --get user.email",
                      "git config --get core.hooksPath", "git config --get remote.origin.url"]
@@ -847,6 +952,267 @@ class PermissionLogsPruneAskTest(unittest.TestCase):
     def test_no_allow_rule_names_the_prune_target(self):
         for rule in list(CLAUDE["allow"]) + ALLOW_KEYS:
             self.assertNotIn("permission-logs-prune", rule)
+
+
+# ---- Issue #66: make's own options ask in every tool -------------------------
+# A broad `make` allow keeps project targets prompt-free. Six `ask` patterns per
+# text-rule tool catch a leading option, an option after the target, a `$` in a
+# command-line variable, and SHELL=, .SHELLFLAGS= and MAKEFILES=. CodeBuddy's
+# prefix matcher can express only the leading forms, and Antigravity's matching
+# is not modeled (module docstring). Kiro states the whole set as shell globs.
+
+MAKE_CASES = {
+    "leading": ["make -f .scratch/x.mk", "make -j4 test", "make --eval=x test",
+                "make -C .scratch test"],
+    "later": ["make help --eval=x", "make help -s", "make test -j4"],
+    "dollar": ["make help 'X=$(shell touch .scratch/m)'", "make test X=$HOME"],
+    "SHELL": ["make test SHELL=touch"],
+    ".SHELLFLAGS": ["make test .SHELLFLAGS=-c"],
+    "MAKEFILES": ["make test MAKEFILES=.scratch/x.mk"],
+}
+MAKE_ASK_CASES = [case for cases in MAKE_CASES.values() for case in cases]
+
+DOCUMENTED_CALLS = [
+    "make help", "make test", "make verify", "make verify BASE=HEAD",
+    "make issue-hash N=1", "make issue-dump N=1",
+    "make issue-create FILE=.scratch/x.md", "make issue-comment N=1 FILE=.scratch/x.md",
+    "make settings N=1", "make tier-check TIER=light", "make clean-scratch", "make sweep-due",
+]
+
+SYNTHETIC_TARGET = "kit-probe-target-66"
+ANTIGRAVITY_START = (KIT / "antigravity" / "START.md").read_text(encoding="utf-8")
+
+CLAUDE_MAKE_ASKS = {
+    "Bash(make -*)": ["make -f .scratch/x.mk", "make -j4 test", "make --eval=x test"],
+    "Bash(make * -*)": ["make help --eval=x", "make help -s", "make test -j4"],
+    "Bash(make *$*)": ["make help 'X=$(shell touch .scratch/m)'", "make test X=$HOME"],
+    "Bash(make *SHELL=*)": ["make test SHELL=touch"],
+    "Bash(make *.SHELLFLAGS=*)": ["make test .SHELLFLAGS=-c"],
+    "Bash(make *MAKEFILES=*)": ["make test MAKEFILES=.scratch/x.mk"],
+}
+CODEBUDDY_MAKE_ASKS = {
+    "Bash(make -:*)": ["make -f .scratch/x.mk", "make -j4 test", "make --eval=x test"],
+    "Bash(make SHELL=:*)": ["make SHELL=touch test"],
+    "Bash(make .SHELLFLAGS=:*)": ["make .SHELLFLAGS=-c test"],
+    "Bash(make MAKEFILES=:*)": ["make MAKEFILES=.scratch/x.mk test"],
+}
+KIRO_MAKE_ASKS = {
+    "make -*": ["make -f .scratch/x.mk", "make -j4 test", "make --eval=x test"],
+    "make * -*": ["make help --eval=x", "make help -s", "make test -j4"],
+    "make *$*": ["make help 'X=$(shell touch .scratch/m)'", "make test X=$HOME"],
+    "make *SHELL=*": ["make test SHELL=touch"],
+    "make *.SHELLFLAGS=*": ["make test .SHELLFLAGS=-c"],
+    "make *MAKEFILES=*": ["make test MAKEFILES=.scratch/x.mk"],
+}
+
+
+def antigravity_block() -> dict:
+    """The documented `~/.gemini/antigravity-cli/settings.json` block in START.md."""
+    match = re.search(r"```json\n(.*?)\n```", ANTIGRAVITY_START, flags=re.DOTALL)
+    if match is None:
+        raise AssertionError("antigravity/START.md has no json block")
+    return json.loads(match.group(1))["permissions"]
+
+
+def claude_decision_from(permissions: dict, tool: str, value: str) -> str:
+    for decision in ("deny", "ask", "allow"):
+        if any(claude_matches(rule, tool, value) for rule in permissions.get(decision, [])):
+            return decision
+    return "ask"
+
+
+def codebuddy_decision_with(permissions: dict, value: str) -> str:
+    for decision in ("deny", "ask", "allow"):
+        if any(codebuddy_matches(rule, "Bash", value) for rule in permissions.get(decision, [])):
+            return decision
+    return "ask"
+
+
+class MakeRulesAskTest(unittest.TestCase):
+    def test_make_rules_ask_for_the_cross_tool_cases(self):
+        for command in MAKE_ASK_CASES:
+            with self.subTest(tool="claude", command=command):
+                self.assertEqual(claude_decision("Bash", command), "ask", command)
+            with self.subTest(tool="opencode", command=command):
+                self.assertEqual(opencode_decision("bash", command), "ask", command)
+
+    def test_every_claude_code_make_ask_is_present_and_never_an_allow(self):
+        for rule in CLAUDE_MAKE_ASKS:
+            with self.subTest(rule=rule):
+                self.assertIn(rule, CLAUDE["ask"])
+                self.assertNotIn(rule, CLAUDE["allow"])
+                self.assertNotIn(rule, CLAUDE["deny"])
+
+    def test_every_opencode_make_ask_is_present_and_never_an_allow(self):
+        for pattern in ("make -*", "make * -*", "make *SHELL=*", "make *.SHELLFLAGS=*",
+                        "make *MAKEFILES=*", "*$*", "make permission-logs-prune*"):
+            with self.subTest(pattern=pattern):
+                self.assertEqual(BASH.get(pattern), "ask", pattern)
+        for gone in ("make *-f *", "make *--file*", "make *--makefile*", "make *--eval*"):
+            self.assertNotIn(gone, BASH, gone)
+
+    def test_dropping_a_claude_code_make_rule_fails_a_case(self):
+        for rule, cases in CLAUDE_MAKE_ASKS.items():
+            with self.subTest(rule=rule):
+                mutated = dict(CLAUDE, ask=[r for r in CLAUDE["ask"] if r != rule])
+                self.assertTrue(any(claude_decision_from(mutated, "Bash", c) == "allow" for c in cases), rule)
+
+    def test_dropping_a_kiro_make_rule_fails_a_case(self):
+        for pattern, cases in KIRO_MAKE_ASKS.items():
+            with self.subTest(pattern=pattern):
+                mutated = [rule for rule in KIRO_RULES if rule.get("match") != [pattern]]
+                self.assertTrue(any(kiro_decision(mutated, c) == "allow" for c in cases), pattern)
+
+
+class CodeBuddyMakeRulesTest(unittest.TestCase):
+    def test_codebuddy_make_rules_cover_the_leading_forms(self):
+        for rule in CODEBUDDY_MAKE_ASKS:
+            with self.subTest(rule=rule):
+                self.assertIn(rule, CODEBUDDY["ask"])
+                self.assertNotIn(rule, CODEBUDDY["allow"])
+                self.assertNotIn(rule, CODEBUDDY["deny"])
+        for command in ("make -f .scratch/x.mk", "make -j4 test", "make --eval=x test",
+                        "make SHELL=touch test", "make .SHELLFLAGS=-c test",
+                        "make MAKEFILES=.scratch/x.mk test"):
+            with self.subTest(command=command):
+                self.assertEqual(codebuddy_decision("Bash", command), "ask", command)
+
+    def test_the_post_target_and_dollar_cases_stay_the_documented_gap(self):
+        for command in ("make help --eval=x", "make help 'X=$(shell touch .scratch/m)'"):
+            with self.subTest(command=command):
+                self.assertEqual(codebuddy_decision("Bash", command), "allow", command)
+
+    def test_dropping_a_codebuddy_make_rule_fails_a_case(self):
+        for rule, cases in CODEBUDDY_MAKE_ASKS.items():
+            with self.subTest(rule=rule):
+                mutated = dict(CODEBUDDY, ask=[r for r in CODEBUDDY["ask"] if r != rule])
+                self.assertTrue(any(codebuddy_decision_with(mutated, c) == "allow" for c in cases), rule)
+
+
+class KiroMakeRulesTest(unittest.TestCase):
+    def test_kiro_rules_cover_the_cross_tool_cases(self):
+        for command in MAKE_ASK_CASES:
+            with self.subTest(command=command):
+                self.assertEqual(kiro_decision(KIRO_RULES, command), "ask", command)
+
+    def test_kiro_fragment_and_profile_agree(self):
+        self.assertEqual(KIRO_RULES, KIRO_PROFILE_RULES)
+        self.assertEqual([rule["match"] for rule in KIRO_RULES],
+                         [["make *"], ["make -*"], ["make * -*"], ["make *$*"],
+                          ["make *SHELL=*"], ["make *.SHELLFLAGS=*"], ["make *MAKEFILES=*"]])
+
+    def test_the_parser_refuses_what_it_does_not_read(self):
+        for text in ("rules: []", "other:\n  - capability: shell\n",
+                     "rules:\n  - capability: shell\n    match: make *\n    effect: ask\n"):
+            with self.subTest(text=text):
+                self.assertRaises(ValueError, parse_kiro_rules, text)
+
+
+class DocumentedMakeCallsTest(unittest.TestCase):
+    def test_the_documented_calls_stay_allowed_in_every_tool(self):
+        for command in DOCUMENTED_CALLS:
+            with self.subTest(tool="claude", command=command):
+                self.assertEqual(claude_decision("Bash", command), "allow", command)
+            with self.subTest(tool="opencode", command=command):
+                self.assertEqual(opencode_decision("bash", command), "allow", command)
+            with self.subTest(tool="codebuddy", command=command):
+                self.assertEqual(codebuddy_decision("Bash", command), "allow", command)
+            with self.subTest(tool="kiro", command=command):
+                self.assertEqual(kiro_decision(KIRO_RULES, command), "allow", command)
+
+    def test_no_documented_call_matches_an_antigravity_leading_form(self):
+        block = antigravity_block()
+        prefixes = [rule[len("command("):-1] for rule in block["ask"]
+                    if rule.startswith("command(make")]
+        self.assertTrue(prefixes)
+        for command in DOCUMENTED_CALLS:
+            with self.subTest(command=command):
+                self.assertFalse(any(command.startswith(prefix) for prefix in prefixes), command)
+
+
+class MakeRulesKeepProjectTargetsAllowedTest(unittest.TestCase):
+    def test_the_synthetic_target_is_absent_from_every_makefile(self):
+        for path in (KIT.parent / "Makefile", KIT / "templates" / "Makefile.mk",
+                     KIT / "templates" / "Makefile.github.mk"):
+            with self.subTest(path=str(path)):
+                self.assertNotIn(SYNTHETIC_TARGET, path.read_text(encoding="utf-8"))
+
+    def test_make_rules_keep_project_targets_allowed(self):
+        command = f"make {SYNTHETIC_TARGET}"
+        self.assertEqual(claude_decision("Bash", command), "allow")
+        self.assertEqual(opencode_decision("bash", command), "allow")
+        self.assertEqual(codebuddy_decision("Bash", command), "allow")
+        self.assertEqual(kiro_decision(KIRO_RULES, command), "allow")
+        block = antigravity_block()
+        self.assertIn("command(make)", block["allow"])
+        prefixes = [rule[len("command("):-1] for rule in block["ask"]
+                    if rule.startswith("command(make")]
+        self.assertFalse(any(command.startswith(prefix) for prefix in prefixes))
+
+    def test_options_on_that_target_still_ask_where_the_matcher_can_express_them(self):
+        target = SYNTHETIC_TARGET
+        leading, later, dollar = f"make -j4 {target}", f"make {target} -j4", f"make {target} X=$HOME"
+        for command in (leading, later, dollar):
+            with self.subTest(tool="claude", command=command):
+                self.assertEqual(claude_decision("Bash", command), "ask", command)
+            with self.subTest(tool="opencode", command=command):
+                self.assertEqual(opencode_decision("bash", command), "ask", command)
+            with self.subTest(tool="kiro", command=command):
+                self.assertEqual(kiro_decision(KIRO_RULES, command), "ask", command)
+        # CodeBuddy's prefix matcher expresses only the leading form; the other
+        # two are the documented gap (C11).
+        self.assertEqual(codebuddy_decision("Bash", leading), "ask")
+        self.assertEqual(codebuddy_decision("Bash", later), "allow")
+        self.assertEqual(codebuddy_decision("Bash", dollar), "allow")
+
+
+class AntigravityDocumentedBlockTest(unittest.TestCase):
+    def test_the_block_has_the_make_allow_and_the_four_leading_asks(self):
+        block = antigravity_block()
+        self.assertIn("command(make)", block["allow"])
+        for rule in ("command(make -)", "command(make SHELL=)", "command(make .SHELLFLAGS=)",
+                     "command(make MAKEFILES=)"):
+            with self.subTest(rule=rule):
+                self.assertIn(rule, block["ask"])
+                self.assertNotIn(rule, block["allow"])
+                self.assertNotIn(rule, block["deny"])
+
+    def test_the_start_file_marks_the_leading_forms_as_unproved(self):
+        flat = " ".join(ANTIGRAVITY_START.split())
+        self.assertIn("The leading forms are an attempt until the C10 check measures them", flat)
+        self.assertIn("A post-target option runs without a prompt", flat)
+
+
+class MakeDocumentationTest(unittest.TestCase):
+    def flat(self, *parts):
+        return " ".join(KIT.joinpath(*parts).read_text(encoding="utf-8").split())
+
+    def test_claude_code_states_what_asks(self):
+        text = self.flat("claude-code", "START.md")
+        for rule in ("Bash(make -*)", "Bash(make * -*)", "Bash(make *$*)", "Bash(make *SHELL=*)",
+                     "Bash(make *.SHELLFLAGS=*)", "Bash(make *MAKEFILES=*)"):
+            self.assertIn(rule, text)
+
+    def test_opencode_corrects_the_old_claim(self):
+        text = self.flat("opencode", "START.md")
+        self.assertIn("`make -*` and `make * -*` ask", text)
+        self.assertIn("abbreviated options and clusters", text)
+        self.assertNotIn("abbreviated options (`--fi`), clusters (`-sf`) and project variables stay open", text)
+
+    def test_codebuddy_states_the_leading_forms_and_the_gap(self):
+        text = self.flat("codebuddy", "START.md")
+        for rule in ("Bash(make -:*)", "Bash(make SHELL=:*)", "Bash(make .SHELLFLAGS=:*)",
+                     "Bash(make MAKEFILES=:*)"):
+            self.assertIn(rule, text)
+        self.assertIn("A prefix cannot match an option after the target or a `$` mid-command", text)
+
+    def test_kiro_permissions_md_names_the_three_limits_and_the_merge(self):
+        text = self.flat("kiro", "PERMISSIONS.md")
+        for needle in ("Kiro Web has no `permissions.yaml`",
+                       "An untrusted workspace asks before every shell command",
+                       "applies only when it is the session agent",
+                       "Never copy the fragment over either file"):
+            self.assertIn(needle, text)
 
 
 if __name__ == "__main__":

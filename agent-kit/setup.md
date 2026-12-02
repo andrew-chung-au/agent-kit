@@ -94,6 +94,6 @@ Done when:
 
 - `make help` lists the core targets.
 - Every command slot in `AGENTS.md` is a make target or "none".
-- `git config core.hooksPath` is `.githooks`.
+- `git config core.hooksPath` is `.githooks`, and `.githooks/` includes `pre-merge-commit`.
 - The baseline `make verify` result is reported, with issues proposed for any failures.
 - No placeholders (`<...>`) or unconfirmed notes remain in the project half of `AGENTS.md`. The shared block (between SHARED START and SHARED END) keeps its generic examples, such as `make <target> VAR=value`.

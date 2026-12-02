@@ -1,0 +1,15 @@
+{
+  "name": "kit",
+  "description": "Agent kit profile: the project's make targets run without a prompt; make options and variable overrides ask.",
+  "permissions": {
+    "rules": [
+      { "capability": "shell", "match": ["make *"], "effect": "allow" },
+      { "capability": "shell", "match": ["make -*"], "effect": "ask" },
+      { "capability": "shell", "match": ["make * -*"], "effect": "ask" },
+      { "capability": "shell", "match": ["make *$*"], "effect": "ask" },
+      { "capability": "shell", "match": ["make *SHELL=*"], "effect": "ask" },
+      { "capability": "shell", "match": ["make *.SHELLFLAGS=*"], "effect": "ask" },
+      { "capability": "shell", "match": ["make *MAKEFILES=*"], "effect": "ask" }
+    ]
+  }
+}

@@ -29,6 +29,8 @@ By file. Add project manifests here.
 
 | Path | Canonical for | Status |
 |---|---|---|
+| `_docs/decisions/058-merge-commit-gate.md` | Decision to gate merge commits with a `pre-merge-commit` hook running the protected-path check, and document fast-forward, cherry-pick and rebase as ungated (#58) | Approved 2026-11-30 |
+| `_docs/decisions/066-make-option-rules.md` | Decision to add a six-pattern `ask` set for make's own options in every tool, add Kiro's permission artifact and protect `.kiro/*`, and leave the shared guard unchanged with two follow-ups (#66) | Approved 2026-11-25 |
 | `_docs/decisions/091-installed-file-map.md` | Decision for an installed-file map in the kit folder, read by one shared parser, with joint import and a feedback bundle, and the two `vuln-triage/` copies kept until the comparison (#91) | Approved 2026-11-03 |
 | `_docs/decisions/119-issue-close.md` | Decision to add `make issue-close` (#119) | Approved |
 | `_docs/decisions/156-planning-gate.md` | Decision to add `procedures/planning.md` and a spec definition of ready (#156) | Approved |

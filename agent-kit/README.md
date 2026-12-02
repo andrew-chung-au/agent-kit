@@ -72,6 +72,7 @@ _docs/agent-kit/
   opencode/          optional OpenCode layer: START.md, role definitions, sweep skill, permission settings, permission log plugin
   codebuddy/         optional CodeBuddy layer: START.md, role definitions, sweep skill, permission settings (runs the shared git guard)
   antigravity/       optional Antigravity CLI layer: START.md, role definitions, hooks.json, guard adapter
+  kiro/              optional Kiro permissions layer: PERMISSIONS.md and a permission fragment (merged into Kiro's own file)
 ```
 
 **Two choices per project.** The core kit is the same everywhere; two things vary:

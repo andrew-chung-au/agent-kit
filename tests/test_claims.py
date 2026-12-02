@@ -62,6 +62,7 @@ class MakeTargetTest(unittest.TestCase):
         self.assertEqual(self.targets("make verify BASE=<commit>"), ["verify"])
         self.assertEqual(self.targets("make -f other.mk --directory=x -s lint"), ["lint"])
         self.assertEqual(self.targets("make --file x.mk VAR=1 e2e"), ["e2e"])
+        self.assertEqual(self.targets("make .SHELLFLAGS=-c help"), ["help"])
         for opt in ("-I", "-o", "-W", "--include", "--old-file", "--assume-old", "--directory"):
             self.assertEqual(self.targets(f"make {opt} value hooks"), ["hooks"], opt)
 
