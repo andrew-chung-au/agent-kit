@@ -35,6 +35,9 @@ Issues filed after the 21 above, each placed by the human (`process.md`, Backlog
 | Issue | Place | Trigger | Placed |
 |---|---|---|---|
 | issue #239 | After #204 (order 9) | #204 merged | The human, 2026-11-23 |
+| issue #256 (`make verify` with an unborn HEAD) | Immediately after #223, before #228 and #213 | #223 landed | PM recommendation, 2026-12-03 |
+| issue #255 (stop hook skips verify after a push) | After #256, before #228 and #213 | #223 landed | PM recommendation, 2026-12-03 |
+| issue #254 (`tier-check` base after a push) | After #255, before #228 and #213 | #223 landed | PM recommendation, 2026-12-03 |
 
 Not in the order: issue #238 (V2: evaluate adapting T3 Code with the agent kit), a long-term idea parked until 1.11 has landed. The human, 2026-11-23.
 

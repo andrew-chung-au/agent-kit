@@ -1,0 +1,32 @@
+{
+  "issue": 223,
+  "logged": "2026-12-03T04:17Z",
+  "findings": [
+    {
+      "id": "F-223-1",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "none",
+      "category": "defect",
+      "group": "unborn-head-base",
+      "related": "none",
+      "recommendation": "Handle an unborn HEAD explicitly: skip the diff gates with a clear no-commit line, or name the empty tree as the base, instead of printing an empty commit.",
+      "what": "With an unborn HEAD and no main-branch candidate, head_sha is empty, so verify.sh sets BASE to the empty string and prints `BASE:  (HEAD)`; the covers-no-change note is skipped because head_sha is empty, and the whitespace gate then fails (agent-kit/scripts/verify.sh lines 13-14 and 42-49).",
+      "how_found": ".scratch/qa-223-probe.sh case F, a fresh `git init` with no commit; the base commit's verify.sh also exits 1 there, so only the empty BASE line and the missing note are new."
+    },
+    {
+      "id": "F-223-2",
+      "impact": "L",
+      "effort": "S",
+      "scope": "out",
+      "criterion": "none",
+      "category": "defect",
+      "group": "stop-hook-upstream-skip",
+      "related": "none",
+      "recommendation": "Point verify_on_stop.py's base() at the same branch-point selection, or skip only after make verify itself reports it covers no change; file it as a follow-up outside #223's four files.",
+      "what": "The Engineer's live-gate note says the change alters the stop-hook run, but verify_on_stop.py still exits 0 when nothing changed since `@{upstream}` (agent-kit/claude-code/hooks/verify_on_stop.py lines 37-39 and 63-66), so on a pushed branch it never reaches `make verify` and the new default base is bypassed.",
+      "how_found": "Read the hook against the Engineer comment's live-gate note; .scratch/qa-223-probe.sh case A builds the same pushed-branch shape where the upstream equals HEAD."
+    }
+  ]
+}
