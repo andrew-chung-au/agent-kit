@@ -487,7 +487,8 @@ class WiringAndDocsTest(unittest.TestCase):
     def test_process_logs_findings_at_close_without_naming_the_sweep(self):
         lines = [l for l in (KIT / "process.md").read_text(encoding="utf-8").splitlines() if "Findings log" in l]
         self.assertEqual(len(lines), 1)
-        self.assertTrue(lines[0].startswith("9. Close the issue."))
+        # #257 C5: the findings log moved to step 8, so it lands in the work's pull request.
+        self.assertTrue(lines[0].startswith("8. Write the issue's records on the issue branch"))
         self.assertNotIn("sweep", lines[0])
         self.assertIn("unlabelled PM draft issue", lines[0])
         self.assertIn("`_docs/records/findings/<number>.json`", lines[0])

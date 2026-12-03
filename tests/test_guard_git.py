@@ -2,16 +2,21 @@
 
 Each case pipes a PreToolUse payload to the hook, as Claude Code does, from
 inside a throwaway git repo under .scratch/ whose current branch is set with a
-real checkout. Cloud env vars inherited from the session are removed first.
+real checkout. Push env vars inherited from the session are removed first.
 
-Push is blocked except for the opt-in cloud-session push: AGENT_KIT_CLOUD_PUSH=1
-and CLAUDE_CODE_REMOTE=true, the exact form `git push [-u|--set-upstream] origin
-<branch>`, and <branch> the current branch under claude/. Every other push stays
-blocked: no env vars or only one, main, a non-claude branch, another claude branch,
-force, delete, refspecs, extra options, git global options or a prefix before git.
+Push is blocked except for the opt-in agent push (#257 C7): AGENT_KIT_PUSH=1, an
+environment marker (CLAUDE_CODE_REMOTE=true, CODESPACES=true or AGENT_KIT_SANDBOX=1),
+the exact form `git push [-u|--set-upstream] origin <branch>` as the whole command, and
+<branch> the current branch, not the default branch, matching the issue-branch
+expression in full (or claude/... with CLAUDE_CODE_REMOTE=true only). Every other push
+stays blocked: no opt-in, no marker, the old variable only, main, HEAD, refspecs, force,
+delete, tags, all, mirror, another branch, a bad name, extra options, git global options,
+a prefix before git or a chained second push. `gh pr merge` and a `gh api` `/merge` path
+are refused at any setting.
 """
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import shutil
@@ -24,8 +29,11 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 GUARD = REPO / "agent-kit" / "claude-code" / "hooks" / "guard_git.py"
 SCRATCH = REPO / ".scratch"
-CLOUD_VARS = ("AGENT_KIT_CLOUD_PUSH", "CLAUDE_CODE_REMOTE")
-BOTH = {"AGENT_KIT_CLOUD_PUSH": "1", "CLAUDE_CODE_REMOTE": "true"}
+PUSH_VARS = ("AGENT_KIT_CLOUD_PUSH", "AGENT_KIT_PUSH", "CLAUDE_CODE_REMOTE", "CODESPACES",
+             "AGENT_KIT_SANDBOX")
+BOTH = {"AGENT_KIT_PUSH": "1", "CLAUDE_CODE_REMOTE": "true"}
+MARKERS = ({"CLAUDE_CODE_REMOTE": "true"}, {"CODESPACES": "true"}, {"AGENT_KIT_SANDBOX": "1"})
+SANDBOX = {"AGENT_KIT_PUSH": "1", "AGENT_KIT_SANDBOX": "1"}
 GIT_TEST_CONFIG = [
     "-c", "user.name=Guard Test", "-c", "user.email=guard-test@example.invalid",
     "-c", "commit.gpgsign=false", "-c", "core.hooksPath=.git/no-hooks",
@@ -43,7 +51,8 @@ class GuardGitTest(unittest.TestCase):
         (cls.repo / "README.md").write_text("guard test\n", encoding="utf-8")
         cls.git("add", "README.md")
         cls.git("commit", "-q", "-m", "initial")
-        for branch in ("feature/x", "claude/x"):
+        for branch in ("claude/x", "feature", "issue-12-x", "issue-12-maintain-docs",
+                       "issue-12/x", "issue-0", "issue-7"):
             cls.git("branch", branch)
 
     @classmethod
@@ -62,7 +71,7 @@ class GuardGitTest(unittest.TestCase):
         self.assertEqual(current, branch)
 
     def run_guard(self, stdin, extra_env=None):
-        env = {k: v for k, v in os.environ.items() if k not in CLOUD_VARS}
+        env = {k: v for k, v in os.environ.items() if k not in PUSH_VARS}
         env.update(extra_env or {})
         return subprocess.run([sys.executable, "-B", str(GUARD)], input=stdin, cwd=self.repo,
                               env=env, capture_output=True, text=True, timeout=30)
@@ -76,24 +85,71 @@ class GuardGitTest(unittest.TestCase):
         self.assertIn("Blocked by the agent kit", result.stderr)
         self.assertIn("Don't push", result.stderr)
 
-    # Push cases: all blocked.
+    # Push cases: blocked.
 
     def test_push_blocked_without_cloud_env(self):
         self.checkout("claude/x")
         self.assert_push_blocked(self.run_command("git push -u origin claude/x"))
 
-    def test_push_blocked_with_cloud_push_but_not_remote(self):
-        self.checkout("claude/x")
-        result = self.run_command("git push -u origin claude/x", {"AGENT_KIT_CLOUD_PUSH": "1"})
+    def test_push_blocked_with_opt_in_but_no_marker(self):
+        # The "Local, no sandbox" profile: a push would use the human's own login.
+        for branch in ("claude/x", "issue-12-x"):
+            with self.subTest(branch=branch):
+                self.checkout(branch)
+                result = self.run_command(f"git push -u origin {branch}", {"AGENT_KIT_PUSH": "1"})
+                self.assert_push_blocked(result)
+
+    def test_push_blocked_with_only_the_old_variable(self):
+        self.checkout("issue-12-x")
+        for env in ({"AGENT_KIT_CLOUD_PUSH": "1", "CLAUDE_CODE_REMOTE": "true"},
+                    {"AGENT_KIT_CLOUD_PUSH": "1", "AGENT_KIT_SANDBOX": "1"}):
+            with self.subTest(env=env):
+                result = self.run_command("git push -u origin issue-12-x", env)
+                self.assert_push_blocked(result)
+                self.assertIn("AGENT_KIT_CLOUD_PUSH is no longer read", result.stderr)
+                self.assertIn("AGENT_KIT_PUSH", result.stderr)
+
+    def test_rename_note_only_when_the_new_variable_is_unset(self):
+        self.checkout("feature")
+        result = self.run_command("git push -u origin feature",
+                                  {"AGENT_KIT_CLOUD_PUSH": "1", "AGENT_KIT_PUSH": "1", "AGENT_KIT_SANDBOX": "1"})
         self.assert_push_blocked(result)
+        self.assertNotIn("no longer read", result.stderr)
+
+    def test_claude_branch_needs_the_cloud_marker(self):
+        self.checkout("claude/x")
+        for marker in ({"CODESPACES": "true"}, {"AGENT_KIT_SANDBOX": "1"}):
+            with self.subTest(marker=marker):
+                env = {"AGENT_KIT_PUSH": "1", **marker}
+                self.assert_push_blocked(self.run_command("git push -u origin claude/x", env))
+
+    def test_push_blocked_on_branch_names_outside_the_expression(self):
+        for branch in ("feature", "issue-12/x", "issue-0"):
+            with self.subTest(branch=branch):
+                self.checkout(branch)
+                self.assert_push_blocked(self.run_command(f"git push -u origin {branch}", SANDBOX))
+
+    def test_push_of_another_issue_branch_is_blocked(self):
+        self.checkout("issue-12-x")
+        self.assert_push_blocked(self.run_command("git push -u origin issue-12-maintain-docs", SANDBOX))
+
+    def test_push_of_the_default_branch_is_blocked_even_when_issue_shaped(self):
+        self.checkout("issue-7")
+        self.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/issue-7")
+        try:
+            self.assert_push_blocked(self.run_command("git push -u origin issue-7", SANDBOX))
+        finally:
+            self.git("symbolic-ref", "--delete", "refs/remotes/origin/HEAD")
+        result = self.run_command("git push -u origin issue-7", SANDBOX)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_push_blocked_with_both_vars_on_main(self):
         self.checkout("main")
         self.assert_push_blocked(self.run_command("git push origin main", BOTH))
 
     def test_push_blocked_with_both_vars_on_feature_branch(self):
-        self.checkout("feature/x")
-        self.assert_push_blocked(self.run_command("git push -u origin feature/x", BOTH))
+        self.checkout("feature")
+        self.assert_push_blocked(self.run_command("git push -u origin feature", BOTH))
 
     def test_force_push_blocked_with_both_vars_on_claude_branch(self):
         self.checkout("claude/x")
@@ -110,10 +166,41 @@ class GuardGitTest(unittest.TestCase):
 
     def test_push_blocked_with_wrong_var_values(self):
         self.checkout("claude/x")
-        for env in ({"AGENT_KIT_CLOUD_PUSH": "true", "CLAUDE_CODE_REMOTE": "true"},
-                    {"AGENT_KIT_CLOUD_PUSH": "1", "CLAUDE_CODE_REMOTE": "1"}):
+        for env in ({"AGENT_KIT_PUSH": "true", "CLAUDE_CODE_REMOTE": "true"},
+                    {"AGENT_KIT_PUSH": "1", "CLAUDE_CODE_REMOTE": "1"},
+                    {"AGENT_KIT_PUSH": "1", "CODESPACES": "1"},
+                    {"AGENT_KIT_PUSH": "1", "AGENT_KIT_SANDBOX": "true"}):
             with self.subTest(env=env):
                 self.assert_push_blocked(self.run_command("git push -u origin claude/x", env))
+
+    ISSUE_PUSH_REFUSED = [
+        "git push origin main",
+        "git push -u origin HEAD",
+        "git push -u origin issue-12-x:main",
+        "git push -u origin issue-12-x:issue-12-x",
+        "git push origin :issue-12-x",
+        "git push --force origin issue-12-x",
+        "git push -f origin issue-12-x",
+        "git push -u origin issue-12-x --force",
+        "git push origin +issue-12-x",
+        "git push --delete origin issue-12-x",
+        "git push --tags origin issue-12-x",
+        "git push --all origin",
+        "git push --mirror origin",
+        "git push -u origin issue-12-x main",
+        "git push -u upstream issue-12-x",
+        "git push -u origin issue-1/../main",
+        "FOO=1 git push -u origin issue-12-x",
+        "git push -u origin issue-12-x && git push -u origin issue-12-x",
+        "git status; git push -u origin issue-12-x",
+    ]
+
+    def test_other_push_forms_blocked_on_issue_branch(self):
+        self.checkout("issue-12-x")
+        for env in ({"AGENT_KIT_PUSH": "1", **marker} for marker in MARKERS):
+            for command in self.ISSUE_PUSH_REFUSED:
+                with self.subTest(command=command, env=env):
+                    self.assert_push_blocked(self.run_command(command, env))
 
     CLOUD_PUSH_REFUSED = [
         "git push",
@@ -149,7 +236,7 @@ class GuardGitTest(unittest.TestCase):
         result = self.run_command("git push -u origin claude/x && git push origin main", BOTH)
         self.assert_push_blocked(result)
 
-    # The opt-in cloud-session push: let through.
+    # The opt-in agent push: let through.
 
     def test_cloud_push_of_current_claude_branch_allowed(self):
         self.checkout("claude/x")
@@ -160,10 +247,69 @@ class GuardGitTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stderr, "")
 
-    def test_hook_docstring_describes_the_cloud_push(self):
-        doc = GUARD.read_text(encoding="utf-8").split('"""')[1]
-        for text in ("AGENT_KIT_CLOUD_PUSH=1", "CLAUDE_CODE_REMOTE=true", "claude/"):
+    def test_issue_branch_push_allowed_under_each_marker(self):
+        for branch in ("issue-12-x", "issue-12-maintain-docs"):
+            self.checkout(branch)
+            for marker in MARKERS:
+                for command in (f"git push -u origin {branch}", f"git push --set-upstream origin {branch}",
+                                f"git push origin {branch}"):
+                    with self.subTest(command=command, marker=marker):
+                        result = self.run_command(command, {"AGENT_KIT_PUSH": "1", **marker})
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual(result.stderr, "")
+
+    def test_hook_docstring_describes_the_push(self):
+        doc = " ".join(GUARD.read_text(encoding="utf-8").split('"""')[1].split())
+        for text in ("AGENT_KIT_PUSH=1", "CLAUDE_CODE_REMOTE=true", "CODESPACES=true",
+                     "AGENT_KIT_SANDBOX=1", "claude/", "issue-[1-9][0-9]*(-[a-z0-9]+)*",
+                     "`AGENT_KIT_CLOUD_PUSH`", "no longer read", "gh pr merge",
+                     "merge its own pull request through the API", "OpenCode and Kiro run no guard"):
             self.assertIn(text, doc)
+
+    # Merging a pull request: refused at any setting.
+
+    MERGE_REFUSED = [
+        "gh pr merge 12", "gh pr merge --merge 12", "gh -R o/r pr merge 12", "FOO=1 gh pr merge",
+        "gh api repos/o/r/pulls/12/merge -X PUT", "gh api --method PUT repos/o/r/pulls/12/merge",
+        "gh api repos/o/r/pulls/12/merge/", "git status && gh pr merge 12",
+    ]
+
+    def test_pull_request_merge_refused_at_any_setting(self):
+        self.checkout("issue-12-x")
+        for env in (None, BOTH, SANDBOX, {"AGENT_KIT_PUSH": "1", "CODESPACES": "true"}):
+            for command in self.MERGE_REFUSED:
+                with self.subTest(command=command, env=env):
+                    result = self.run_command(command, env)
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertIn("Don't merge a pull request", result.stderr)
+
+    def test_merge_refused_in_the_raw_scan(self):
+        for command in ('gh pr merge 12 "', 'gh api repos/o/r/pulls/12/merge "'):
+            with self.subTest(command=command):
+                result = self.run_command(command)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("Don't merge a pull request", result.stderr)
+
+    def test_other_gh_calls_are_not_merges(self):
+        for command in ("gh pr view 12", "gh pr list", "gh api repos/o/r/pulls/12",
+                        "gh api repos/o/r/merges-report", "gh issue view 12"):
+            with self.subTest(command=command):
+                self.assertEqual(self.run_command(command).returncode, 0, command)
+
+    def test_issue_branch_name_grammar(self):
+        # C1's accepted and refused names, through the guard's own function.
+        spec = importlib.util.spec_from_file_location("guard_git_under_test", GUARD)
+        guard_git = importlib.util.module_from_spec(spec)
+        before, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+        try:
+            spec.loader.exec_module(guard_git)
+        finally:
+            sys.dont_write_bytecode = before
+        for name in ("issue-223", "issue-12-maintain-docs", "issue-1", "issue-12-a1-b2"):
+            self.assertTrue(guard_git.issue_branch_name_ok(name), name)
+        for name in ("issue-0", "issue-12/x", "issue-12-Main", "feature", "issue-", "issue-12-",
+                     "issue-012", "issue-1/../main", "xissue-1", "issue-1 ", "issue-1--x"):
+            self.assertFalse(guard_git.issue_branch_name_ok(name), name)
 
     # Happy path and unparseable input: let through.
 

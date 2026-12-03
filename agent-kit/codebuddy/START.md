@@ -10,8 +10,8 @@ The process, roles, verify gate and git hooks are the core kit's and apply uncha
 |---|---|---|
 | `agents/pm.md`, `agents/software-engineer.md`, `agents/qa-engineer.md` | `.codebuddy/agents/` | Role definitions (subagents), each pointing to its file in `team/`. The PM and QA have Write but no Edit; their text limits them to `.scratch/`. The Engineer has Edit and runs Verify because its role file says so. |
 | `skills/sweep/SKILL.md` | `.codebuddy/skills/sweep/SKILL.md` | The sweep skill, pointing at `procedures/sweep.md`. `disable-model-invocation: true` keeps it manual: you run `/sweep`, and the model cannot call it. |
-| `settings.json` | Merged into `.codebuddy/settings.json` | Pre-approves `make` targets and read-only git; asks before edits to protected files; blocks reading `.env` files, `git push`, remote changes and `gh run view --log`; registers the shared git guard; disables bypass-permissions mode; sets no co-author line. |
-| `claude-code/hooks/guard_git.py` | Runs in place from the kit | Before any Bash command: blocks broad staging, `git commit -a`/`--all`, `--no-verify`, `git commit -n`, `git push`, and changes to `core.hooksPath`, with the reason and the allowed alternative. The hook command ends with `|| exit 2`, so a crash blocks too. |
+| `settings.json` | Merged into `.codebuddy/settings.json` | Pre-approves `make` targets and read-only git; asks before edits to protected files; allows `git push -u origin issue-` and `git push -u origin claude/` (the guard is the exact check); blocks reading `.env` files, force, delete, mirror, all, tag, `:` and `+` and default-branch pushes, remote changes and `gh run view --log`; registers the shared git guard; disables bypass-permissions mode; sets no co-author line. |
+| `claude-code/hooks/guard_git.py` | Runs in place from the kit | Before any Bash command: blocks broad staging, `git commit -a`/`--all`, `--no-verify`, `git commit -n`, every `git push` but the opt-in push of the current issue branch (`AGENT_KIT_PUSH=1` and an environment marker), `gh pr merge` and a `gh api` `/merge` path, and changes to `core.hooksPath`, with the reason and the allowed alternative. The hook command ends with `|| exit 2`, so a crash blocks too. |
 
 The guard is the Claude Code layer's, run from the kit. Upgrading the kit upgrades it for CodeBuddy too.
 
@@ -28,7 +28,7 @@ Setup does this when you say you use CodeBuddy (`setup.md`, step 4). To do it by
    - `/agents` lists `pm`, `software-engineer` and `qa-engineer`;
    - `/permissions` shows the rules;
    - ask it to run `git add .`: the guard blocks it with "Stage explicit paths only";
-   - ask it to run `git push --dry-run`: the guard blocks it with "Don't push";
+   - ask it to run `git push --dry-run origin main`: the guard blocks it with "Don't push" (any form other than the opt-in push of the current issue branch is blocked);
    - ask the `pm` agent to edit `README.md`: it has no Edit tool, and its text limits it to `.scratch/`. This is a tool-list and instruction limit, not a path rule; **Assert clean** after QA catches a write elsewhere;
    - `/sweep` runs the sweep skill; the model cannot call it.
 
@@ -54,7 +54,8 @@ Leave it out for a single project. A parent `CODEBUDDY.md` does not shadow a chi
 - **`Read` and `Edit` follow gitignore semantics.** A leading `/` is relative to the settings file, not the project root; the template uses bare paths relative to the project folder, so start CodeBuddy there. A leading `//` is an absolute path, and `~/` is the home folder. `Edit` covers every built-in file-writing tool, including Write.
 - **`gh run view` is not allowed**, because a prefix rule cannot exclude `--log` in the middle of the command; it asks instead. The two `--log` prefixes are denied as a backstop for the `--log`-first form.
 - **`make`:** `Bash(make:*)` allows the project's targets; `Bash(make -:*)`, `Bash(make SHELL=:*)`, `Bash(make .SHELLFLAGS=:*)` and `Bash(make MAKEFILES=:*)` ask, so a leading option and a leading `SHELL=`, `.SHELLFLAGS=` or `MAKEFILES=` assignment stop for approval. A prefix cannot match an option after the target or a `$` mid-command, so those run without a prompt; the shared guard follow-up #248 covers only the post-target option, and the `$` mid-command is a gap with no follow-up.
-- **These rules catch mistakes and cut prompts.** They are not a security boundary; the guard, the git hooks, the read-only token and your review are.
+- **Push (#257):** `Bash(git push -u origin issue-:*)` and `Bash(git push -u origin claude/:*)` allow the orchestrator's push of its branch, and prefix denies refuse force, delete, mirror, all, tags, `:` and `+` refspecs and the default branch (change `main` if yours differs). Other pushes ask. A prefix can't see an option after the branch; the shared guard is the exact check: it needs `AGENT_KIT_PUSH=1` (set in the environment CodeBuddy starts from, such as the sandbox's `containerEnv`), an environment marker (`CLAUDE_CODE_REMOTE=true`, `CODESPACES=true` or `AGENT_KIT_SANDBOX=1`), the current branch and the plain push form, and it refuses `gh pr merge` and a `gh api` `/merge` path at any setting. Known gap: a token that can push can merge its own pull request through the API; the guard, the ask on `gh api` and your review stop it (`environments.md`).
+- **These rules catch mistakes and cut prompts.** They are not a security boundary; the guard, the git hooks, the token's permissions, the repository's rulesets and your review are.
 
 ## Hooks and failures
 
@@ -74,7 +75,7 @@ The settings register the shared guard for `PreToolUse` on `Bash`. The 2.185.0 s
 - **No model swapping.** `STEP_UP` is Claude Code only; in CodeBuddy a step-up attempt notes that no escalated model is configured, and the patchwork guard's approach review is the only step up.
 - **The role tool lists are not path rules.** The PM and QA have Write but no Edit; their text limits them to `.scratch/`. CodeBuddy's agent frontmatter has no path-specific permission, so **Assert clean** after QA and your review still catch a write elsewhere.
 - **The permission log is not included yet.** The payloads above support a later logger that pairs an ask and a hard denial by `call_id`; a human-rejected ask cannot be logged as a decision.
-- **The guard is a habit guard, not a security boundary.** Wrappers (`bash -c`, `xargs`, a script) and `GIT_CONFIG_*` can get past it. The read-only token, the git hooks and your review remain the boundary.
+- **The guard is a habit guard, not a security boundary.** Wrappers (`bash -c`, `xargs`, a script) and `GIT_CONFIG_*` can get past it. The token's permissions, the repository's rulesets, the git hooks and your review remain the boundary.
 - **Hooks and rules apply only inside CodeBuddy.** The core kit's git hooks still cover every tool.
 
 ## Projects that already have a CodeBuddy setup

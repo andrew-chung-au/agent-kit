@@ -58,8 +58,20 @@ class SettingsShapeTest(unittest.TestCase):
     def test_deny_covers_env_push_remotes_and_logs(self):
         deny = self.permissions["deny"]
         for rule in ("Read(.env)", "Read(.env.local)", "Read(.env.*.local)", "Edit(.env)",
-                     "Bash(git push:*)", "Bash(git remote add:*)", "Bash(git remote set-url:*)",
+                     "Bash(git remote add:*)", "Bash(git remote set-url:*)",
                      "Bash(gh run view --log:*)"):
+            with self.subTest(rule=rule):
+                self.assertIn(rule, deny)
+
+    def test_deny_holds_the_narrow_push_prefixes_not_the_blanket_one(self):  # #257 C8
+        deny = self.permissions["deny"]
+        self.assertNotIn("Bash(git push:*)", deny)
+        for rule in ("Bash(git push --force:*)", "Bash(git push -f:*)", "Bash(git push --delete:*)",
+                     "Bash(git push -d:*)", "Bash(git push --mirror:*)", "Bash(git push --all:*)",
+                     "Bash(git push --tags:*)", "Bash(git push --follow-tags:*)",
+                     "Bash(git push origin main:*)", "Bash(git push -u origin main:*)",
+                     "Bash(git push --set-upstream origin main:*)", "Bash(git push origin ::*)",
+                     "Bash(git push origin +:*)", "Bash(git push -u origin ::*)", "Bash(git push -u origin +:*)"):
             with self.subTest(rule=rule):
                 self.assertIn(rule, deny)
 
@@ -68,6 +80,9 @@ class SettingsShapeTest(unittest.TestCase):
         self.assertIn("Bash(make:*)", allow)
         self.assertNotIn("Bash(gh run view:*)", allow)
         self.assertNotIn("Bash(git push:*)", allow)
+        # #257 C8: the only push allows are the two `-u origin` prefixes.
+        self.assertEqual([r for r in allow if r.startswith("Bash(git push")],
+                         ["Bash(git push -u origin issue-:*)", "Bash(git push -u origin claude/:*)"])
         for rule in allow:
             with self.subTest(rule=rule):
                 self.assertTrue(rule.startswith("Bash("), rule)

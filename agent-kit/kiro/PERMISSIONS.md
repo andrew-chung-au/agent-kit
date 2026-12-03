@@ -9,6 +9,10 @@ The kit's Kiro coverage is one permission fragment, `agent-kit/kiro/permissions.
 - Kiro's priority is deny > ask > allow, so an ask wins over the broad allow.
 - Kiro splits a compound command and checks each part, so a chained `make` call is checked on its own.
 
+## Push
+
+No rule allows `git push`, so every agent push asks. One deny rule refuses force (`--force`, `-f`, a `+` refspec), delete (`--delete`, `-d`), `--mirror`, `--all`, `--tags`, `--follow-tags`, a `:` refspec and the default branch (`git push * main *`; change `main` if yours differs), and deny wins over ask. Kiro runs no guard, so it can't check `AGENT_KIT_PUSH`, the environment marker or the current branch: your answer to the prompt is that check. Allow only the plain `git push -u origin <current issue branch>` in a profile whose token may push (a set-up sandbox, Codespaces); in the "Local, no sandbox" profile refuse it, because the push would use your own login, and push from your clean clone instead (`agent-kit/environments.md`). Kiro Web asks for every action and reads no `permissions.yaml` (the first limit below). Known gap: a token that can push can merge its own pull request through the API; the prompt and your review stop it.
+
 ## Merge the fragment
 
 Merge the `rules:` list in `agent-kit/kiro/permissions.yaml` into one of Kiro's own files. Never copy the fragment over either file: each may already hold rules.

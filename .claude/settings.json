@@ -1,6 +1,6 @@
 {
   "env": {
-    "AGENT_KIT_CLOUD_PUSH": "1"
+    "AGENT_KIT_PUSH": "1"
   },
   "permissions": {
     "allow": [
@@ -9,6 +9,7 @@
       "Bash(git diff *)",
       "Bash(git log *)",
       "Bash(git show *)",
+      "Bash(git push -u origin issue-*)",
       "Bash(git push -u origin claude/*)"
     ],
     "ask": [

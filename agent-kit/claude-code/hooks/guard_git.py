@@ -10,8 +10,9 @@ Blocks, with the reason and the allowed alternative:
 - `git commit -a` / `--all` (also in clusters such as `-am`, and prefixes such as `--al`)
 - skipping hooks: `--no-verify` and unambiguous prefixes such as `--no-ver`, and
   `git commit -n` (also in clusters such as `-nm`)
-- `git push` (only the human pushes), with one opt-in exception for Claude Code cloud
-  sessions (below)
+- `git push`, except the opt-in push of the agent's own issue branch (below)
+- merging a pull request: `gh pr merge`, and a `gh api` call whose path ends in `/merge`,
+  at any setting (only the human merges into the default branch)
 - changing `core.hooksPath`, including `git -c core.hooksPath=...`,
   `git -c core.hooksPath ...` and `git --config-env=core.hooksPath=...`, in any case
 
@@ -19,15 +20,25 @@ Fails closed: invalid JSON, an unexpected payload, or an internal error exits 2 
 message. `claude-code/settings.json` registers the hook as
 `python3 .../guard_git.py || exit 2`, so a crash blocks instead of letting the command run.
 When the command cannot be parsed, a raw scan still blocks the high-risk patterns (`git
-push`, `--no-ver`, `core.hooksPath`, broad `git add`, `.env`).
+push`, `gh pr merge`, a `gh api` `/merge` path, `--no-ver`, `core.hooksPath`, broad
+`git add`, `.env`).
 
-Cloud-session push (opt-in): a push is let through only when all of these hold:
-`AGENT_KIT_CLOUD_PUSH=1` (the project opts in, for example in `.claude/settings.json` `env`),
-`CLAUDE_CODE_REMOTE=true` (set by Claude Code in its cloud sessions, so a local session
-stays blocked), the command is exactly `git push origin <branch>` or
-`git push -u|--set-upstream origin <branch>` with nothing before `git` and no other option,
-and `<branch>` is the current branch and starts with `claude/`. Force, delete, other refs,
-`main` and every other form stay blocked.
+Agent push (opt-in, #257): a push is let through only when all of these hold:
+- `AGENT_KIT_PUSH=1` (the project opts in, for example in `.claude/settings.json` `env`);
+- an environment marker showing the push can't use the human's own login:
+  `CLAUDE_CODE_REMOTE=true` (Claude Code cloud), `CODESPACES=true` (Codespaces) or
+  `AGENT_KIT_SANDBOX=1` (the local sandbox's dev container, set in its `containerEnv`).
+  With no marker (the "Local, no sandbox" profile) every push stays blocked;
+- the whole command is exactly `git push origin <b>` or `git push -u|--set-upstream origin <b>`,
+  with nothing before `git`, no other option and no other command chained to it;
+- `<b>` is the current branch, is not the default branch (the target of
+  `refs/remotes/origin/HEAD`, else `main`), and fully matches the issue-branch expression
+  `issue-[1-9][0-9]*(-[a-z0-9]+)*` or, with `CLAUDE_CODE_REMOTE=true` only, a `claude/...`
+  name. Names are matched with a regular expression in full, never with a shell glob,
+  where `*` crosses `/` (`issue-*` would match `issue-1/../main`).
+Force, delete, tags, `--all`, `--mirror`, `HEAD`, `:` refspecs, the default branch and every
+other form stay blocked. `AGENT_KIT_CLOUD_PUSH` (the old cloud-only opt-in) is no longer
+read; when it is set and `AGENT_KIT_PUSH` isn't, the block message names the rename.
 
 `HUMAN_APPROVED=1 git commit ...` is allowed: Claude Code asks the human before
 any command with an environment prefix, and that prompt is the approval check.
@@ -41,8 +52,13 @@ Known gaps (documented, not fixed): wrappers and indirection the parser can't se
 (`bash -c "git push"`, `xargs git push`, `eval`, scripts, `GIT_CONFIG_*` variables,
 globs such as `cat .e*`, variables such as `f=.env; cat $f`, and a command that never
 names `.env` but reads it, such as `cat *` in a folder that has one). This is a habit
-guard, not a security boundary: the read-only token, the git hooks and the human's
-review are the boundary. A wrapper can skip the pre-commit hook, so the `--no-verify`
+guard, not a security boundary: the token's permissions, the repository's rulesets
+(`environments/local-sandbox/rulesets/`), the git hooks and the human's review are the
+boundary. A token that can push can also merge its own pull request through the API, and
+no ruleset can stop that, because GitHub can't tell the agent's token from the human:
+this guard's merge refusal, each layer's ask on `gh api` and the human's review are what
+stop it. OpenCode and Kiro run no guard, so there the push prompt is the only check of
+the marker and the branch. A wrapper can skip the pre-commit hook, so the `--no-verify`
 catch matters; a breach is a visible rule violation, not an accident. OpenCode's
 template denies `.env` shell commands by a text pattern instead (also not a boundary).
 """
@@ -65,9 +81,16 @@ FORBIDDEN_LONG = ("--no-verify", "--all", "--update")
 # without running it.
 MESSAGE_OPTS = ("-m", "--message", "-F", "--file")
 # When the command cannot be parsed, these patterns are still checked in the raw text.
+PUSH_REFUSED = ("Don't push. Only the orchestrator pushes its own issue branch, as the plain "
+                "`git push -u origin <current branch>` under the project's push opt-in "
+                "(AGENT_KIT_PUSH=1 and an environment marker); the human merges.")
+MERGE_REFUSED = ("Don't merge a pull request (gh pr merge, or a gh api call to a /merge path). "
+                 "Only the human merges into the default branch.")
 RAW_RISK = (
-    (re.compile(r"(?:^|[;&|()\s])git\s+push(?:[\s;&|()]|$)", re.IGNORECASE),
-     "Don't push. The human reviews the diff and pushes; the pre-push hook runs make verify."),
+    (re.compile(r"(?:^|[;&|()\s])git\s+push(?:[\s;&|()]|$)", re.IGNORECASE), PUSH_REFUSED),
+    (re.compile(r"(?:^|[;&|()\s])gh\s+(?:\S+\s+)*pr\s+merge(?:[\s;&|()]|$)", re.IGNORECASE),
+     MERGE_REFUSED),
+    (re.compile(r"(?:^|[;&|()\s])gh\s+(?:\S+\s+)*api\s.*/merge\b", re.IGNORECASE), MERGE_REFUSED),
     (re.compile(r"--no-ver", re.IGNORECASE),
      "Never skip git hooks (--no-verify). If a hook blocks you, fix the cause or ask the human."),
     (re.compile(r"core\.hookspath", re.IGNORECASE),
@@ -127,11 +150,33 @@ def names_env_file(tokens) -> bool:
     return False
 
 
-def git_parts(tokens):
-    """Return (subcommand, args) if the simple command runs git, else None."""
-    # Skip environment assignments (VAR=value) and simple wrappers.
+def strip_prefix(tokens):
+    """Drop environment assignments (VAR=value) and simple wrappers before the command."""
     while tokens and (re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tokens[0]) or tokens[0] in {"command", "env", "sudo"}):
         tokens = tokens[1:]
+    return tokens
+
+
+def merges_pull_request(tokens) -> bool:
+    """True for `gh pr merge ...` and a `gh api` call whose path ends in `/merge`."""
+    tokens = strip_prefix(tokens)
+    if not tokens or tokens[0].rsplit("/", 1)[-1] != "gh":
+        return False
+    words = [t for t in tokens[1:] if not t.startswith("-")]
+    # Any `pr merge` pair, so a global option's value (`gh -R o/r pr merge`) can't hide it.
+    if any(words[i:i + 2] == ["pr", "merge"] for i in range(len(words))):
+        return True
+    if "api" in tokens[1:]:
+        for token in tokens[tokens.index("api") + 1:]:
+            path = token.split("?", 1)[0].rstrip("/")
+            if path.endswith("/merge"):
+                return True
+    return False
+
+
+def git_parts(tokens):
+    """Return (subcommand, args) if the simple command runs git, else None."""
+    tokens = strip_prefix(tokens)
     if not tokens or tokens[0].rsplit("/", 1)[-1] != "git":
         return None
     rest = tokens[1:]
@@ -148,32 +193,69 @@ def short_cluster_has(args, letter: str) -> bool:
     return any(a.startswith("-") and not a.startswith("--") and letter in a[1:] for a in args)
 
 
-CLOUD_PUSH_PREFIXES = (["origin"], ["-u", "origin"], ["--set-upstream", "origin"])
+PUSH_PREFIXES = (["origin"], ["-u", "origin"], ["--set-upstream", "origin"])
+# The issue-branch name (#257 C1), matched in full: `issue-<n>` or `issue-<n>-<slug>`.
+ISSUE_BRANCH = re.compile(r"issue-[1-9][0-9]*(-[a-z0-9]+)*")
 CLOUD_BRANCH = re.compile(r"claude/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*")
+# Environment markers: each shows the push can't use the human's own login.
+PUSH_MARKERS = (("CLAUDE_CODE_REMOTE", "true"), ("CODESPACES", "true"), ("AGENT_KIT_SANDBOX", "1"))
 
 
-def current_branch() -> str | None:
+def issue_branch_name_ok(name: str) -> bool:
+    """True when `name` is an issue branch name: the whole name matches ISSUE_BRANCH."""
+    return ISSUE_BRANCH.fullmatch(name) is not None
+
+
+def git_output(*args) -> str | None:
     try:
-        out = subprocess.run(["git", "rev-parse", "--abbrev-ref", "HEAD"],
-                             capture_output=True, text=True, timeout=10)
+        out = subprocess.run(["git", *args], capture_output=True, text=True, timeout=10)
     except (OSError, subprocess.SubprocessError):
         return None
     return out.stdout.strip() if out.returncode == 0 else None
 
 
-def cloud_push_allowed(tokens) -> bool:
-    """True only for the exact opt-in cloud-session push (see the module docstring)."""
-    if os.environ.get("AGENT_KIT_CLOUD_PUSH") != "1" or os.environ.get("CLAUDE_CODE_REMOTE") != "true":
+def current_branch() -> str | None:
+    return git_output("rev-parse", "--abbrev-ref", "HEAD")
+
+
+def default_branch() -> str:
+    """The target of refs/remotes/origin/HEAD, else `main`."""
+    target = git_output("symbolic-ref", "--quiet", "refs/remotes/origin/HEAD")
+    prefix = "refs/remotes/origin/"
+    if target and target.startswith(prefix) and len(target) > len(prefix):
+        return target[len(prefix):]
+    return "main"
+
+
+def push_allowed(parsed) -> bool:
+    """True only for the exact opt-in push of the agent's own branch (module docstring)."""
+    if os.environ.get("AGENT_KIT_PUSH") != "1":
         return False
+    if not any(os.environ.get(name) == value for name, value in PUSH_MARKERS):
+        return False
+    if len(parsed) != 1:
+        return False
+    tokens = parsed[0]
     if len(tokens) < 4 or tokens[0] != "git" or tokens[1] != "push":
         return False
     args = tokens[2:]
     branch = args[-1]
-    if args[:-1] not in CLOUD_PUSH_PREFIXES:
+    if args[:-1] not in PUSH_PREFIXES:
         return False
-    if not CLOUD_BRANCH.fullmatch(branch) or ".." in branch:
+    cloud = os.environ.get("CLAUDE_CODE_REMOTE") == "true"
+    if not (issue_branch_name_ok(branch)
+            or (cloud and CLOUD_BRANCH.fullmatch(branch) and ".." not in branch)):
+        return False
+    if branch == default_branch():
         return False
     return branch == current_branch()
+
+
+def push_refused_reason() -> str:
+    if os.environ.get("AGENT_KIT_CLOUD_PUSH") and os.environ.get("AGENT_KIT_PUSH") is None:
+        return (PUSH_REFUSED + " AGENT_KIT_CLOUD_PUSH is no longer read: it was renamed "
+                "AGENT_KIT_PUSH (agent-kit CHANGELOG, #257).")
+    return PUSH_REFUSED
 
 
 def canonical_long(arg: str) -> str:
@@ -258,7 +340,7 @@ def check(sub: str, args) -> str | None:
         if short_cluster_has(flags, "n"):
             return "Never skip git hooks (git commit -n). If a hook blocks you, fix the cause or ask the human."
     if sub == "push":
-        return "Don't push. The human reviews the diff and pushes; the pre-push hook runs make verify."
+        return push_refused_reason()
     if (sub == "config" and any(a.lower() == "core.hookspath" for a in flags)
             and not any(a.startswith("--get") for a in flags)):
         return "Don't change core.hooksPath: it switches off the kit's git hooks. Ask the human."
@@ -283,10 +365,13 @@ def run_checks(command: str) -> None:
             print("Blocked by the agent kit: Don't change core.hooksPath: it switches off the kit's "
                   "git hooks. Ask the human.", file=sys.stderr)
             sys.exit(2)
+        if merges_pull_request(tokens):
+            print(f"Blocked by the agent kit: {MERGE_REFUSED}", file=sys.stderr)
+            sys.exit(2)
         parts = git_parts(tokens)
         if not parts:
             continue
-        if parts[0] == "push" and cloud_push_allowed(tokens):
+        if parts[0] == "push" and push_allowed(parsed):
             continue
         reason = check(*parts)
         if reason:

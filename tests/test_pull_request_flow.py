@@ -52,21 +52,51 @@ class DecisionPointsTest(unittest.TestCase):
 
 
 class CommitsAndPushesTest(unittest.TestCase):
-    def test_who_pushes(self):  # C2
+    def test_who_pushes(self):  # #239 C2, rewritten by #257 C2 and C3
         for phrase in ("Only the human pushes to `main` and merges a pull request into `main`.",
-                       "A merge of `main` into the session branch follows the merge-commit rule above: an agent "
-                       "makes it only after the human approves it, with `HUMAN_APPROVED=1`.",
-                       "**Merges into `main` need approval too.** A merge commit runs `pre-merge-commit`",
-                       "the Claude Code cloud push, `AGENT_KIT_CLOUD_PUSH=1`",
-                       "the orchestrator pushes that branch with the plain `git push -u origin <branch>`",
+                       "An agent may merge the default branch into its own issue branch to update it; when that "
+                       "merge needs `HUMAN_APPROVED=1` is #242 C5 and #258 C6.",
+                       "Until #258 lands, `pre-merge-commit` asks for `HUMAN_APPROVED=1` on every merge commit, so "
+                       "the agent asks the human first.",
+                       "A merge into the default branch, and a merge of any other branch into the issue branch, stay "
+                       "the human's (`gate`).",
+                       "The orchestrator pushes the issue branch with the plain `git push -u origin <current branch>`",
                        "first after the Engineer's first commit and before QA is launched, so CI runs alongside QA",
                        "After that it pushes each new commit.",
-                       "Without the opt-in (the local sandbox, Codespaces, OpenCode, CodeBuddy, Antigravity, Kiro) "
-                       "no agent pushes or opens a pull request",
-                       "Lifecycle step 10 is unchanged: the human reviews, pushes and opens any pull request."):
+                       "**Verify** with no `BASE` compares against the branch point (`procedures/verify.md`), so a "
+                       "pushed branch and an unpushed one give the same result.",
+                       "Where the agent can't push, the human pushes the branch from the clean clone instead "
+                       "(`environments.md`)."):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, COMMITS)
-        self.assertIn("10. The human reviews the diff, pushes and opens any pull request", LIFECYCLE)
+        for gone in ("Merges into `main` need approval too", "AGENT_KIT_CLOUD_PUSH",
+                     "an agent makes it only after the human approves it",
+                     "Lifecycle step 10 is unchanged"):
+            with self.subTest(gone=gone):
+                self.assertNotIn(gone, COMMITS)
+        step10 = LIFECYCLE.split("10. ", 1)[1].split(" 11. ", 1)[0]
+        for phrase in ("The orchestrator pushed the issue branch and opened its draft pull request, and readies it "
+                       "when the conditions hold (Commits and pushes).",
+                       "The human reviews the diff and merges it into `main` with a merge commit.",
+                       "Where the agent can't push, the human pushes the branch instead (`environments.md`)."):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, step10)
+
+    def test_records_land_in_the_work_pull_request(self):  # #257 C5
+        step8 = LIFECYCLE.split("8. ", 1)[1].split(" 9. ", 1)[0]
+        step9 = LIFECYCLE.split(" 9. ", 1)[1].split(" 10. ", 1)[0]
+        for phrase in ("The findings log, the session summary", "the ledger answers, the reflections and any change "
+                       "to the planning roadmap file are committed on the issue branch before the pull request is "
+                       "readied", "A records-only pull request is opened only for a record written after the merge."):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, step8)
+        self.assertIn("The close waits for the human's merge (step 10)", step9)
+        self.assertIn("post the Close comment (`procedures/orchestrator-comments.md`), and run "
+                      "`make issue-close N=<number>` on the issue branch", step9)
+        self.assertIn("the session summary named for the issue is on the branch", COMMITS)
+        close = " ".join((KIT / "procedures" / "orchestrator-comments.md").read_text(encoding="utf-8").split())
+        self.assertIn("`Merge commit: <7 to 40 hex>` (the work's pull request's merge commit on the default branch)",
+                      close)
 
     def test_opening_goes_through_make_pr_open(self):  # C3, C4 as described
         for phrase in ("`make pr-open N=<number> FILE=.scratch/<name>.md`", "`Refs #<number>`",

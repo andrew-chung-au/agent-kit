@@ -20,6 +20,8 @@ The recipe's Node, nvm, uv and OpenCode versions are pins nobody has verified ag
 
 As the human stated it from the token settings (2026-11-02): repository permissions are read access to code and metadata, and read and write access to issues; no user permissions. Whether the token is scoped to a single repository is not verified; scope it to one repository. Git credentials come from a credential helper rather than the remote URL. You set the token in your GitHub account's token settings; agents never print or read it.
 
+With this read-only token the agent can't push, and you push its issue branch from the clean clone (`environments.md`, Fallback). For the agent to push its own issue branch and open the pull request (#257), give the sandbox a fine-grained token with Contents and Pull requests read and write as well, Workflows withheld, set the repository's default `GITHUB_TOKEN` to read, apply the rulesets in `rulesets/`, and set `AGENT_KIT_SANDBOX=1` in the dev container's `containerEnv`: the steps and the known gaps are in `environments.md`, Agent push setup. A token that can push can also merge its own pull request through the API, which no ruleset stops; the guard's refusal, the ask on `gh api` and your review do.
+
 **Limit:** with issues write, the token can also edit or close issues and add labels, including `approved`. The `AGENTS.md` rule that agents never add that label is a text rule the token does not enforce. So OpenCode's `gh issue edit*`, `gh issue close*` and `gh api*` stay at ask, and a scanned `make` target is the structured way to write issues.
 
 With no Docker, the sandbox can't run the push check end to end; it runs on your machine.
