@@ -1,0 +1,32 @@
+{
+  "issue": 254,
+  "logged": "2026-12-03T16:45Z",
+  "findings": [
+    {
+      "id": "F-254-1",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "C3",
+      "category": "debt",
+      "group": "wording",
+      "related": "none",
+      "recommendation": "Reword the docstring to say only the parity case uses subTest, and that it builds a fresh repository per state.",
+      "what": "The `TierCheckDefaultBaseTest` docstring (tests/test_tier_check.py lines 228-232) says \"No case here uses subTest\", but `test_tier_check_and_verify_print_the_same_base_line` (line 341) does. It is harmless (each state tears down and sets up a fresh repository, so the slate reset only touches the previous one), but the docstring misleads the next reader.",
+      "how_found": "Read the diff of 0eb8784 against `KitTestCase.subTest` (tests/kit_repo.py line 186)."
+    },
+    {
+      "id": "F-254-2",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "C4",
+      "category": "defect",
+      "group": "unborn-head-base",
+      "related": "F-223-1",
+      "recommendation": "none, because #256 fixes the unborn-HEAD output in the shared function and the issue's Constraints say that fix reaches both scripts.",
+      "what": "On an unborn HEAD with no BASE, `check-tier.sh` now prints the shared function's `BASE:  (HEAD)` line with an empty commit before its own exit-2 message (agent-kit/scripts/lib.sh line 75, reached from check-tier.sh line 47). It exits 2 with no PASS, as C4 requires; only the stray line is new, the same output as F-223-1 in verify.sh.",
+      "how_found": ".scratch/qa-254-probe.sh, state `unborn`."
+    }
+  ]
+}
