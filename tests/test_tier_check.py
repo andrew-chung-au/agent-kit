@@ -220,6 +220,162 @@ class TierCheckBaseTest(TierCheckBase):
         self.assertIn("could not list the changes", r.stderr)
 
 
+VERIFY = "agent-kit/scripts/verify.sh"
+ZERO = "0" * 40
+
+
+class TierCheckDefaultBaseTest(TierCheckBase):
+    """With no BASE, the tier check picks make verify's base and prints it the same way (#254).
+
+    No case here uses subTest, so the reset-to-slate never meets the branches, refs and
+    config these cases add.
+    """
+
+    def auto(self, *base):
+        return self.run_cmd(["bash", SCRIPT, "light", *base])
+
+    def base_line(self, out):
+        lines = [l for l in out.splitlines() if l.startswith("BASE: ")]
+        self.assertEqual(len(lines), 1, out)
+        return lines[0]
+
+    def sha(self, rev="HEAD"):
+        return self.git("rev-parse", rev).stdout.strip()
+
+    # The repository states of C1 and C2.
+
+    def pushed_feature_branch(self, n):
+        self.git("checkout", "-q", "-b", "feature")
+        self.append("docs/a.md", n)
+        self.git("commit", "-q", "--no-verify", "-am", "feature lines")
+        self.git("update-ref", "refs/remotes/origin/feature", "HEAD")
+        self.git("config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
+        self.git("config", "branch.feature.remote", "origin")
+        self.git("config", "branch.feature.merge", "refs/heads/feature")
+
+    def main_ahead_of_origin_main(self):
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.append("docs/a.md", 3)
+        self.git("commit", "-q", "--no-verify", "-am", "unpushed")
+
+    def upstream_only(self):
+        self.git("branch", "-m", "main", "old-main")
+        self.git("update-ref", "refs/remotes/origin/old-main", "HEAD")
+        self.git("config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
+        self.git("config", "branch.old-main.remote", "origin")
+        self.git("config", "branch.old-main.merge", "refs/heads/old-main")
+
+    def detached_no_main(self):
+        self.git("branch", "-m", "main", "old-main")
+        self.git("checkout", "-q", "--detach")
+
+    def uncommitted_on_main(self):
+        self.append("docs/a.md", 4)
+
+    # C1
+
+    def test_a_pushed_branch_with_21_lines_fails(self):
+        self.pushed_feature_branch(21)
+        r = self.auto()
+        self.refused(r)
+        self.assertIn("21 changed lines", r.stdout)
+        self.assertIn("merge base with main", self.base_line(r.stdout))
+
+    def test_a_pushed_branch_with_20_lines_passes_and_names_its_base(self):
+        self.pushed_feature_branch(20)
+        r = self.auto()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("PASS for light (20 changed lines", r.stdout)
+        self.assertEqual(self.base_line(r.stdout), "BASE: %s (merge base with main)" % self.base)
+        self.assertIn("since %s)" % self.base, r.stdout)
+        self.assertNotIn("covers no change", r.stdout)
+
+    # C2
+
+    def test_main_ahead_of_origin_main_counts_the_unpushed_commit(self):
+        self.main_ahead_of_origin_main()
+        r = self.auto()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.base_line(r.stdout), "BASE: %s (merge base with origin/main)" % self.base)
+        self.assertIn("PASS for light (3 changed lines", r.stdout)
+
+    def test_no_main_branch_falls_back_to_the_upstream_and_says_it_covers_no_change(self):
+        self.upstream_only()
+        r = self.auto()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("(upstream of old-main)", self.base_line(r.stdout))
+        self.assertIn("covers no change", r.stdout)
+        self.assertIn("PASS for light (0 changed lines", r.stdout)
+
+    def test_a_detached_head_with_no_upstream_uses_head_and_says_so(self):
+        self.detached_no_main()
+        r = self.auto()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.base_line(r.stdout), "BASE: %s (HEAD)" % self.sha())
+        self.assertIn("covers no change", r.stdout)
+        self.assertIn("PASS for light (0 changed lines", r.stdout)
+
+    def test_an_uncommitted_change_on_main_with_no_remote_is_still_counted(self):
+        self.uncommitted_on_main()
+        r = self.auto()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("(HEAD)", self.base_line(r.stdout))
+        self.assertIn("PASS for light (4 changed lines", r.stdout)
+        self.append("docs/a.md", 17)
+        r = self.auto()
+        self.refused(r)
+        self.assertIn("21 changed lines", r.stdout)
+
+    # C3
+
+    def test_tier_check_and_verify_print_the_same_base_line(self):
+        states = [
+            ("pushed feature branch", lambda: self.pushed_feature_branch(20)),
+            ("main ahead of origin/main", self.main_ahead_of_origin_main),
+            ("upstream only", self.upstream_only),
+            ("detached, no main", self.detached_no_main),
+            ("uncommitted on main", self.uncommitted_on_main),
+        ]
+        for label, build in states:
+            # A fresh repository per state: subTest's reset would not undo branches and config.
+            with self.subTest(state=label):
+                self.tearDown()
+                self.setUp()
+                build()
+                tier = self.auto()
+                verify = self.run_cmd(["bash", VERIFY])
+                self.assertEqual(self.base_line(tier.stdout), self.base_line(verify.stdout))
+                self.assertEqual("covers no change" in tier.stdout, "covers no change" in verify.stdout)
+
+    # C4
+
+    def test_an_explicit_base_prints_no_base_line(self):
+        self.pushed_feature_branch(21)
+        r = self.auto("HEAD")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("BASE: ", r.stdout)
+        self.assertIn("PASS for light (0 changed lines since %s)" % self.sha(), r.stdout)
+
+    def test_an_all_zero_base_on_a_pushed_branch_takes_the_selection(self):
+        self.pushed_feature_branch(21)
+        r = self.auto(ZERO)
+        self.refused(r)
+        self.assertIn("21 changed lines", r.stdout)
+        self.assertIn("merge base with main", self.base_line(r.stdout))
+
+
+class TierCheckUnbornHeadTest(KitTestCase):
+    """A fresh git init has no commit to compare with: exit 2, never PASS (#254 C4)."""
+
+    def test_an_unborn_head_with_an_untracked_allowed_file_exits_2(self):
+        self.add_project(conf=ALLOW)
+        self.write("docs/a.md", "one\n")
+        for base in ((), ("",), (ZERO,), ("HEAD",)):
+            r = self.run_cmd(["bash", SCRIPT, "light", *base])
+            self.assertEqual(r.returncode, 2, (base, r.stdout + r.stderr))
+            self.assertNotIn("PASS", r.stdout)
+
+
 class TierCheckNoAllowanceTest(TierCheckBase):
     conf = DEFAULT_CONF  # LIGHT_ALLOWED unset
 
