@@ -48,7 +48,11 @@ This list replaces the filing order from #239 onward. The end-of-issue issues go
 | Next | Issue | Trigger |
 |---|---|---|
 | 1 | issue #239 | #204 merged; merged in #247 |
-| 1a | issue #242 | after #239; decides how much #206 and #207 ask (placed by the human, 2026-11-23) |
+| 1a | issue #255 and issue #254 (the stop hook's and `tier-check`'s base after a push) | before #257, whose standard push would otherwise skip the Engineer's Verify on every fix round (D-257-1 q5=B, the human, 2026-12-03) |
+| 1a | issue #257 (a branch per issue in every environment, records in the work's pull request) | after #239, #255 and #254; before #242, whose continue rules apply only off the default branch (placed by the human, 2026-12-03) |
+| 1a | issue #260 (a pre-tool guard in OpenCode and Kiro that checks #257's push marker) | after #257, which adds the marker and the per-push ask this replaces (filed at the human's request, 2026-12-03) |
+| 1b | issue #242 | after #257; decides how much #206 and #207 ask (placed by the human, 2026-11-23). Split at grooming (D-242-1 q6, the human, 2026-12-03): #242 keeps the review half, and the guard half is filed as its own issue right after it |
+| 1c | issue #258 (the guard half of #242: continued kit-doc commits and merges of `main` pass the commit guard on an issue branch) | after #257 and #242 (the human approved the text, 2026-12-03) |
 | 2 | issue #206 | groomed with #239 (the human, 2026-11-23); built first at the human's request, merged in #243 |
 | 3 | issue #207 | after #206 |
 | 4 | issue #236 | #207 settles the Close comment |

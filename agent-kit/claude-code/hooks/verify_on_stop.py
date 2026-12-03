@@ -6,7 +6,9 @@ Defined in the Engineer's role definition, so it runs only for that subagent
 blocked: reporting a failure is their job.
 
 - Runs from the project folder ($CLAUDE_PROJECT_DIR) and looks only at that folder.
-- Skips when nothing changed since the upstream branch, or only Markdown changed.
+- Skips when nothing changed since the branch point with the main branch, or only
+  Markdown changed. The branch point is the same base `make verify` chooses
+  (agent-kit/scripts/verify.sh), so a pushed branch is still checked.
 - Skips when the folder is identical to the last state that passed.
 - Exit 2 blocks the stop and shows the Engineer the failure, so it fixes it.
 - After MAX_BLOCKS failed attempts it lets the Engineer stop and warns the human,
@@ -34,9 +36,39 @@ def git(*args: str) -> str:
     ).stdout
 
 
+def commit(name: str) -> str:
+    """The full commit id `name` resolves to, or "" when it names no commit.
+
+    Every candidate passes through here before any other git command sees it, so
+    git only ever receives a resolved commit id or HEAD.
+    """
+    sha = git("rev-parse", "--verify", "--quiet", "--end-of-options", name + "^{commit}").strip()
+    return sha if len(sha) in (40, 64) and all(c in "0123456789abcdef" for c in sha) else ""
+
+
 def base() -> str:
-    upstream = git("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}").strip()
-    return upstream or "HEAD"
+    """The branch point with the main branch, chosen as agent-kit/scripts/verify.sh chooses it.
+
+    Candidates in order: origin/main, the branch refs/remotes/origin/HEAD names, local
+    main. A candidate is skipped when it doesn't resolve to a commit, has no merge base
+    with HEAD, or its merge base is HEAD. Then the commit @{upstream} resolves to, then
+    HEAD. tests/test_verify_on_stop_base.py holds this equal to verify.sh's BASE line.
+    """
+    head = commit("HEAD")
+    candidates = ["origin/main"]
+    default_ref = git("symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD").strip()
+    if default_ref:
+        candidates.append(default_ref)
+    candidates.append("main")
+    if head:
+        for candidate in candidates:
+            sha = commit(candidate)
+            if not sha:
+                continue
+            merge_base = git("merge-base", head, sha).strip()
+            if merge_base and commit(merge_base) == merge_base and merge_base != head:
+                return merge_base
+    return commit("@{upstream}") or head or "HEAD"
 
 
 def fingerprint(untracked: list[str]) -> str:
