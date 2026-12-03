@@ -120,17 +120,50 @@ class OutcomeTest(VerifyCase):
 
 
 class BaseTest(VerifyCase):
+    def test_a_pushed_branch_compares_against_its_merge_base_with_main(self):
+        # A pushed branch whose upstream equals HEAD used to compare HEAD with itself,
+        # hiding a removed assertion. The default base is the branch point with main.
+        self.conf(TEST_CMD="true")
+        self.git("checkout", "-q", "-b", "feature")
+        self.change("tests/test_a.py", BASE_TEST.replace("        assert 2 == 2\n", ""))
+        self.git("update-ref", "refs/remotes/origin/feature", "HEAD")
+        self.git("config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
+        self.git("config", "branch.feature.remote", "origin")
+        self.git("config", "branch.feature.merge", "refs/heads/feature")
+        r = self.verify()
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("BASE:", r.stdout)
+        self.assertIn("merge base with", r.stdout)
+        self.assertIn("main", r.stdout)
+        self.assertIn("WARN: assertions removed or rewritten", r.stdout)
+        self.assertNotIn("No test files changed.", r.stdout)
+
+    def test_no_main_branch_falls_back_to_upstream_and_says_it_covers_no_change(self):
+        self.conf(TEST_CMD="true")
+        self.git("branch", "-m", "main", "old-main")
+        self.git("update-ref", "refs/remotes/origin/old-main", "HEAD")
+        self.git("config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
+        self.git("config", "branch.old-main.remote", "origin")
+        self.git("config", "branch.old-main.merge", "refs/heads/old-main")
+        r = self.verify()
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("BASE:", r.stdout)
+        self.assertIn("upstream of", r.stdout)
+        self.assertIn("covers no change", r.stdout)
+
     def test_no_base_no_upstream_and_detached_head_compares_head_with_head(self):
         # Pins the CI problem (a shallow, detached checkout with no BASE): there is
-        # nothing to compare, so a deleted test is not seen. If verify.sh ever gets
-        # a better fallback, this test is expected to change.
+        # nothing to compare, so a deleted test is not seen. The base is HEAD and the
+        # run says so, instead of silently covering no change.
         self.conf(TEST_CMD="true")
         self.git("rm", "-q", "tests/test_a.py")
         self.git("commit", "-q", "--no-verify", "-m", "delete")
         self.git("checkout", "-q", "--detach")
         r = self.verify()
         self.assertEqual(r.returncode, 0, r.stdout)
-        self.assertIn("Changes in this folder since HEAD", r.stdout)
+        self.assertIn("BASE:", r.stdout)
+        self.assertIn("(HEAD)", r.stdout)
+        self.assertIn("covers no change", r.stdout)
         self.assertIn("No test files changed.", r.stdout)
 
     def test_an_all_zero_base_takes_the_same_fallback(self):
@@ -138,7 +171,9 @@ class BaseTest(VerifyCase):
         self.git("checkout", "-q", "--detach")
         r = self.verify(ZERO)
         self.assertEqual(r.returncode, 0, r.stdout)
-        self.assertIn("Changes in this folder since HEAD", r.stdout)
+        self.assertIn("BASE:", r.stdout)
+        self.assertIn("(HEAD)", r.stdout)
+        self.assertIn("covers no change", r.stdout)
 
     def test_a_base_that_is_not_a_commit_never_passes(self):
         self.conf(TEST_CMD="true")
