@@ -1,0 +1,110 @@
+{
+  "issue": 239,
+  "logged": "2026-12-03T03:05Z",
+  "findings": [
+    {
+      "id": "F-239-1",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "C4",
+      "category": "defect",
+      "group": "pr-close-keyword-forms",
+      "related": "none",
+      "recommendation": "In pr-open.sh also refuse a closing keyword followed by `[` or `<` before an issue reference, and add both forms to BodyRefusalTest.",
+      "what": "The closing-keyword check (agent-kit/scripts/pr-open.sh lines 256-258) allows only spaces, a colon and emphasis marks between the keyword and the reference, so `Closes [#23](https://github.com/o/r/issues/23)` and `Closes <https://github.com/o/r/issues/23>` are accepted and posted. GitHub links both to the issue; whether it closes it on merge was not checked, so this may be a gap in C4's \"before an issue reference\".",
+      "how_found": ".scratch/qa-239-probe.py, test_1 (markdown link and angle autolink: exit 0, one POST to the fake gh)."
+    },
+    {
+      "id": "F-239-2",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "C2",
+      "category": "defect",
+      "group": "pr-open-opt-in",
+      "related": "none",
+      "recommendation": "none, because C2 makes the no-opt-in rule a reading rule and the push check already blocks an unpushed branch; if wanted, a follow-up could have pr-open.sh refuse unless the project's push opt-in is set.",
+      "what": "pr-open.sh does not check the push opt-in. With AGENT_KIT_CLOUD_PUSH unset, a branch whose origin copy is at HEAD (for example one the human pushed, in Codespaces with a write-capable token) still gets a draft pull request, although C2 says that without the opt-in no agent opens one. Only the orchestrator's reading enforces it.",
+      "how_found": ".scratch/qa-239-probe.py, test_4 (opt-in unset: exit 0, one POST)."
+    },
+    {
+      "id": "F-239-3",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "none",
+      "category": "defect",
+      "group": "wording",
+      "related": "none",
+      "recommendation": "Give print_url a noun argument, or have pr-open.sh check the html_url itself, so the message says \"pull request URL\".",
+      "what": "When the create call prints no html_url, pr-open.sh (line 331, print_url from agent-kit/scripts/issue-text-lib.sh line 169) says \"gh printed no issue URL; check GitHub before posting again\", naming an issue instead of a pull request.",
+      "how_found": ".scratch/qa-239-probe.py, test_11."
+    },
+    {
+      "id": "F-239-4",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "none",
+      "category": "defect",
+      "group": "github-module-docs",
+      "related": "none",
+      "recommendation": "Name pr-open in the Makefile.github.mk header and in the GitHub module paragraphs of blueprints.md and setup.md, and rewrap the header lines.",
+      "what": "The change left three places describing the GitHub module as file and comment only: agent-kit/templates/Makefile.github.mk lines 1-5 (the header now breaks after \"pull request through\" and still says \"wants agents to file and comment through the wrappers\"), agent-kit/blueprints.md line 86 (the \"GitHub module.\" paragraph lists the create, comment and close wrappers only) and agent-kit/setup.md line 60 (outside Files).",
+      "how_found": "Read the diff, then searched the kit for the GitHub module text."
+    },
+    {
+      "id": "F-239-5",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "C2",
+      "category": "criterion",
+      "group": "merge-rule-wording",
+      "related": "none",
+      "recommendation": "Fixed in this issue: the human amended C2 and C6 (D-239-6 A), and 2c9b583 (approved, D-239-7) limits both sentences to merging a pull request into `main`, with fb21ccf pinning the new wording.",
+      "what": "After main (#58) was merged in, agent-kit/process.md Commits and pushes had #58's bullet \"Merges into `main` need approval too ... use `HUMAN_APPROVED=1 git merge ...`\" next to #239's \"Only the human pushes to `main` and merges.\" and \"Refused to every agent: merging\". Read literally, the two #239 sentences forbade any agent merge, even an approved one such as this issue's own merge 3da146c (D-239-5).",
+      "how_found": "Read git diff origin/main -- agent-kit/process.md and the Commits and pushes section at 36cde6b next to the #58 hook and decision record."
+    },
+    {
+      "id": "F-239-6",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "none",
+      "category": "defect",
+      "group": "pr-open-issue-target",
+      "related": "none",
+      "recommendation": "Have pr-open.sh check that issue N carries approved or is owner-authored before the create, as issue-comment.sh does (exit 4), or say in process.md why it need not.",
+      "what": "pr-open.sh never checks issue N. It requires a `Refs #N` line (agent-kit/scripts/pr-open.sh line 91) but not that N is approved or owner-authored, unlike issue-comment.sh (agent-kit/scripts/issue-comment.sh lines 115-142). A pull request that names an unapproved issue still writes a cross-reference into that issue's timeline: not a comment, but a GitHub write about an issue the Issues rule keeps agents off.",
+      "how_found": "Heavy second QA launch: read pr-open.sh next to issue-comment.sh's target check."
+    },
+    {
+      "id": "F-239-7",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "C3",
+      "category": "defect",
+      "group": "pr-open-closed-pr",
+      "related": "none",
+      "recommendation": "Also list closed, unmerged pull requests for the head and refuse (or print the URL) when the human closed one, or note in process.md that a closed pull request does not stop a new one. Only an open pull request counting was the human's choice (D-239-3 q2), so a change needs the human.",
+      "what": "The existing pull request check lists only open pull requests (agent-kit/scripts/pr-open.sh line 138; the header comment, lines 19-21, says so on purpose so a branch name can be reused after a merge). A pull request the human closed without merging does not stop `make pr-open` from opening a new one for the same branch, which re-opens work the human closed.",
+      "how_found": "Heavy second QA launch: read the list call and its comment against C3."
+    },
+    {
+      "id": "F-239-8",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "none",
+      "category": "defect",
+      "group": "pr-open-error-path-tests",
+      "related": "none",
+      "recommendation": "Add tests to tests/test_pr_open.py for a failed repository read, a missing or bad default_branch, a failed pulls list and an unreadable list, each asserting exit 1 and no POST.",
+      "what": "tests/test_pr_open.py doesn't cover pr-open.sh's gh error paths before the create: the repository read failing (pr-open.sh line 125), an unreadable default branch (line 135), the pulls list failing (line 139) and an unreadable list or a non-https URL (line 163). Each should exit 1 with no write, but no test pins that.",
+      "how_found": "Heavy second QA launch: read the tests against each `die` in pr-open.sh."
+    }
+  ]
+}
