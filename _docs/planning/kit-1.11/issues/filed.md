@@ -45,7 +45,8 @@ This list replaces the filing order from #239 onward. The end-of-issue issues go
 | Next | Issue | Trigger |
 |---|---|---|
 | 1 | issue #239 | #204 merged; merged in #247 |
-| 1a | issue #242 | after #239; decides how much #206 and #207 ask (placed by the human, 2026-11-23) |
+| 1a | issue #257 (a branch per issue in every environment, records in the work's pull request) | after #239; before #242, whose continue rules apply only off the default branch (placed by the human, 2026-12-03) |
+| 1b | issue #242 | after #257; decides how much #206 and #207 ask (placed by the human, 2026-11-23). Split at grooming (D-242-1 q6, the human, 2026-12-03): #242 keeps the review half, and the guard half is filed as its own issue right after it |
 | 2 | issue #206 | groomed with #239 (the human, 2026-11-23); built first at the human's request, merged in #243 |
 | 3 | issue #207 | after #206 |
 | 4 | issue #236 | #207 settles the Close comment |
