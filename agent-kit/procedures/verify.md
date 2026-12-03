@@ -4,7 +4,7 @@ Done means the gates were run and their results observed, not that the code look
 
 **When:** before the Engineer hands over, when QA checks an issue, and whenever you're about to say work is finished. The pre-push hook runs the same gate again before the human pushes.
 
-1. Run **Verify** (`make verify`). By default it checks everything since the upstream branch, which covers all unpushed work. To check from a specific commit: `make verify BASE=<commit>`.
+1. Run **Verify** (`make verify`). With no `BASE`, it chooses the base itself and prints it as `BASE: <resolved commit> (<reason>)`. It looks for a main branch among `origin/main`, the branch named by `refs/remotes/origin/HEAD`, then local `main`, skipping a candidate whose merge base is `HEAD`, and compares against `git merge-base HEAD <main>`; a pushed branch and an unpushed one then give the same result. When none of those gives a branch point it falls back to the current branch's upstream (`@{upstream}`) and then `HEAD`. When the base is `HEAD` it says the checks compare `HEAD` with itself and cover no change. An explicit `BASE=<commit>` still wins: `make verify BASE=<commit>`.
 2. Read the diff yourself (`git diff <base> -- .`), plus any untracked files the output lists.
 3. For every WARN, give a one-line reason it's legitimate, such as "assertion rewritten for the renamed field". If you can't, treat it as a FAIL.
 4. Report in this form:

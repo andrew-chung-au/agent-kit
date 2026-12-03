@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Verification gate: tests, optional lint and type checks, whitespace, and weakened-test detection.
 # Run from the project folder, normally as `make verify [BASE=<commit>]`.
-# BASE defaults to the branch's upstream (all unpushed work), falling back to HEAD.
+# BASE defaults to the merge base with the main branch, then the branch's upstream,
+# then HEAD; the base and the reason are printed. An explicit BASE still wins.
 # Exit 0 = PASS (warnings need a stated reason), 1 = FAIL.
 set -uo pipefail
 . "$(dirname "$0")/lib.sh"
@@ -9,7 +10,43 @@ load_conf
 
 BASE="${1:-}"
 if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ]; then
-  BASE="$(git rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null || echo HEAD)"
+  head_sha="$(git rev-parse --verify HEAD 2>/dev/null || true)"
+  BASE=""
+  BASE_REASON=""
+
+  # Bounded main-branch candidates, in order: origin/main, the remote default branch the
+  # remote HEAD names, then local main. A candidate whose merge base is HEAD is skipped,
+  # so being on main with unpushed commits still reaches the upstream fallback (#223).
+  candidates=("origin/main")
+  default_ref="$(git symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null || true)"
+  [ -n "$default_ref" ] && candidates+=("$default_ref")
+  candidates+=("main")
+  for candidate in "${candidates[@]}"; do
+    candidate_sha="$(git rev-parse --verify --quiet --end-of-options "$candidate^{commit}" 2>/dev/null || true)"
+    [ -n "$candidate_sha" ] || continue
+    merge_base="$(git merge-base HEAD "$candidate_sha" 2>/dev/null || true)"
+    [ -n "$merge_base" ] || continue
+    [ "$merge_base" = "$head_sha" ] && continue
+    BASE="$merge_base"
+    BASE_REASON="merge base with $candidate"
+    break
+  done
+
+  if [ -z "$BASE" ]; then
+    branch="$(git symbolic-ref -q --short HEAD 2>/dev/null || true)"
+    upstream="$(git rev-parse --verify --quiet --end-of-options '@{upstream}^{commit}' 2>/dev/null || true)"
+    if [ -n "$upstream" ]; then
+      BASE="$upstream"
+      BASE_REASON="upstream of ${branch:-HEAD}"
+    else
+      BASE="$head_sha"
+      BASE_REASON="HEAD"
+    fi
+  fi
+  echo "BASE: $BASE ($BASE_REASON)"
+  if [ -n "$head_sha" ] && [ "$BASE" = "$head_sha" ]; then
+    echo "NOTE: BASE is HEAD, so the checks compare HEAD with itself and the run covers no change."
+  fi
 fi
 fail=0
 warn=0
