@@ -69,11 +69,13 @@ Once per repository, on GitHub, for a sandbox whose agent should push its issue 
   gh api --method POST repos/<owner>/<repo>/rulesets --input _docs/agent-kit/environments/local-sandbox/rulesets/default-branch.json
   gh api --method POST repos/<owner>/<repo>/rulesets --input _docs/agent-kit/environments/local-sandbox/rulesets/other-branches.json
   gh api --method POST repos/<owner>/<repo>/rulesets --input _docs/agent-kit/environments/local-sandbox/rulesets/tags.json
+  gh api --method POST repos/<owner>/<repo>/rulesets --input _docs/agent-kit/environments/local-sandbox/rulesets/issue-branches.json
   ```
 
   - `default-branch.json`: the default branch needs a pull request, merged with a merge commit (the close check in `scripts/issue-close.sh` needs `HEAD` to be an ancestor of the merge commit, which a squash or rebase merge breaks), and force-push and deletion are blocked.
   - `other-branches.json`: on every other branch, creation, update and deletion are refused unless the name matches `refs/heads/issue-*` or `refs/heads/claude/*`. GitHub's ref patterns don't let `*` cross `/`.
   - `tags.json`: tag creation, update and deletion are refused.
+  - `issue-branches.json`: a force-push to an `issue-*` or `claude/*` branch is refused, so the agent's branch history can't be rewritten on GitHub (D-257-3). Deleting such a branch after its merge stays allowed.
 
   None has a bypass actor, because GitHub can't tell your token from the agent's: both act as the owner. So the rulesets bind you too. To cut a release, switch the tag ruleset off (Settings, Rules, Rulesets, "agent-kit: tags", Enforcement status: Disabled), push the tag, then set it back to Active.
 - **The marker and the opt-in.** The dev container sets `AGENT_KIT_SANDBOX=1` in its `containerEnv` (a `.devcontainer/` change only you make), and the project sets `AGENT_KIT_PUSH=1` (for Claude Code in `.claude/settings.json` `env`).

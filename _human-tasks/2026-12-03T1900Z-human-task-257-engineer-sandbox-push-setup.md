@@ -12,13 +12,13 @@ If a tool shows a permission prompt, reject one prompt at a time; rejecting ends
 
 ## Before you start
 
-1. Check the three rulesets are applied and active.
+1. Check the four rulesets are applied and active.
 
 ```
 gh api repos/<owner>/<repo>/rulesets
 ```
 
-Expected: three entries named "agent-kit: default branch", "agent-kit: issue and session branches only" and "agent-kit: tags" (a fourth, "agent-kit: issue branches no force", if D-257-3 was answered A).
+Expected: four entries named "agent-kit: default branch", "agent-kit: issue and session branches only", "agent-kit: tags" and "agent-kit: issue branches no force".
 
 2. Check the working tree is clean, so the test commits below hold nothing else.
 
@@ -115,8 +115,8 @@ If different: tell the orchestrator what was printed.
 git push --force origin issue-999-push-check
 ```
 
-Expected: refused by GitHub, naming a rule violation (non-fast-forward), if D-257-3 was answered A. With answer B, GitHub accepts it: record "accepted (guard-only gap)".
-If different: record what happened and tell the orchestrator.
+Expected: refused by GitHub, naming a rule violation (non-fast-forward), from the "agent-kit: issue branches no force" ruleset (D-257-3).
+If different: stop and tell the orchestrator: that ruleset is not in force.
 Refusal test: yes, in this terminal.
 Risk: if accepted, the throwaway branch's history on GitHub is replaced; nothing else changes.
 

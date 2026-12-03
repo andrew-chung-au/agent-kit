@@ -125,12 +125,13 @@ class RulesetTest(unittest.TestCase):  # C8
     def load(self, name):
         return json.loads((RULESETS / name).read_text(encoding="utf-8"))
 
-    def test_exactly_three_rulesets(self):
-        self.assertEqual(sorted(p.name for p in RULESETS.iterdir()),
-                         ["default-branch.json", "other-branches.json", "tags.json"])
+    NAMES = ["default-branch.json", "issue-branches.json", "other-branches.json", "tags.json"]
+
+    def test_exactly_four_rulesets(self):  # the fourth from D-257-3
+        self.assertEqual(sorted(p.name for p in RULESETS.iterdir()), self.NAMES)
 
     def test_no_bypass_actors_and_active(self):
-        for name in ("default-branch.json", "other-branches.json", "tags.json"):
+        for name in self.NAMES:
             with self.subTest(name=name):
                 data = self.load(name)
                 self.assertEqual(data["bypass_actors"], [])
@@ -158,9 +159,16 @@ class RulesetTest(unittest.TestCase):  # C8
         self.assertEqual(data["conditions"]["ref_name"], {"include": ["~ALL"], "exclude": []})
         self.assertEqual(sorted(rule["type"] for rule in data["rules"]), ["creation", "deletion", "update"])
 
+    def test_issue_branches_refuse_force_push(self):  # D-257-3
+        data = self.load("issue-branches.json")
+        self.assertEqual(data["target"], "branch")
+        self.assertEqual(data["conditions"]["ref_name"],
+                         {"include": ["refs/heads/issue-*", "refs/heads/claude/*"], "exclude": []})
+        self.assertEqual([rule["type"] for rule in data["rules"]], ["non_fast_forward"])
+
     def test_environments_names_each_ruleset_command(self):
         text = (KIT / "environments.md").read_text(encoding="utf-8")
-        for name in ("default-branch.json", "other-branches.json", "tags.json"):
+        for name in self.NAMES:
             with self.subTest(name=name):
                 self.assertIn(f"gh api --method POST repos/<owner>/<repo>/rulesets --input "
                               f"_docs/agent-kit/environments/local-sandbox/rulesets/{name}", text)
