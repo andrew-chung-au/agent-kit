@@ -28,7 +28,7 @@
 
 - Kit (approved): `agent-kit/claude-code/hooks/verify_on_stop.py`, `agent-kit/claude-code/START.md`, `agent-kit/scripts/lib.sh`, `agent-kit/scripts/check-tier.sh`, `agent-kit/scripts/verify.sh`, `agent-kit/CHANGELOG.md`.
 - Tests: `tests/test_verify_on_stop_base.py`, `tests/test_tier_check.py`.
-- Records: `_docs/records/decisions/254.jsonl`, `257.jsonl`; `_docs/records/findings/254.json`, `255.json`; reflections 254, 255, 257; `_docs/planning/kit-1.11/issues/filed.md`.
+- Records: `_docs/records/decisions/254.jsonl`, `257.jsonl`; `_docs/records/findings/254.json` (#255 had no findings, so no file); reflections 254, 255, 257; `_docs/planning/kit-1.11/issues/filed.md`.
 
 ## Decisions made by the human
 
