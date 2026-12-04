@@ -10,6 +10,7 @@ could not check.
 from __future__ import annotations
 
 import json
+import importlib.util
 import os
 import re
 import shutil
@@ -26,6 +27,10 @@ KIT = REPO / "agent-kit"
 sys.path.insert(0, str(KIT / "scripts"))
 import github_api  # noqa: E402
 
+_hash_spec = importlib.util.spec_from_file_location("kit_issue_hash", KIT / "scripts" / "issue-hash.py")
+issue_hash = importlib.util.module_from_spec(_hash_spec)
+_hash_spec.loader.exec_module(issue_hash)
+
 GH_REPO = github_api.conf_repo(str(REPO / "agent-kit.conf"))  # the repository the scripts name
 SCRIPT = KIT / "scripts" / "issue-close.sh"
 
@@ -34,6 +39,10 @@ OTHER = "someone-else"
 
 HEX_QA = "abc1234"
 HEX_MERGE = "def5678"
+
+# The body every fixture carries unless a test gives its own. An approved issue with no
+# tier label needs an owner `PM:` comment naming this body's hash (issue #219, C1).
+BODY = "Groomed issue body for the close gate tests.\n"
 
 # Timestamps increase with the number, so tests can order comments.
 def close_call(number: int, reason: str) -> list:
@@ -53,6 +62,21 @@ def engineer(n: int = 1, login: str = OWNER) -> dict:
     return comment(f"Engineer: built it, commit 1a2b3c4 on branch x\nVerify: PASS", n, login)
 
 
+def pm_record(tier="standard", body: str = BODY, n: int = 0, login: str = OWNER, digest=None) -> dict:
+    """An owner `PM:` comment with the body's hash and, unless tier is None, a proposal.
+
+    digest=False leaves the `Body sha256:` line out; a string overrides the computed hash,
+    so a test can record a body that no longer matches.
+    """
+    lines = ["PM: groomed the issue"]
+    if tier is not None:
+        lines.append(f"Proposed tier: {tier}")
+    if digest is not False:
+        value = issue_hash.body_digest(body) if digest is None else digest
+        lines.append(f"Body sha256: {value}")
+    return comment("\n".join(lines), n, login)
+
+
 def qa_pass(n: int, login: str = OWNER, commit: str = HEX_QA) -> dict:
     return comment(f"QA: PASS\n\nChecked commit {commit}. Every criterion met.", n, login)
 
@@ -70,9 +94,16 @@ def close_comment(n: int, login: str = OWNER, qa: str = HEX_QA, extra: str = "",
     return comment("Orchestrator: closing.\n" + "\n".join(lines), n, login)
 
 
-def issue(comments, labels=("approved",), state="OPEN", author=OWNER) -> str:
+def issue(comments, labels=("approved",), state="OPEN", author=OWNER, body=BODY, record=True) -> str:
+    comments = list(comments)
+    # Every groomed issue has an owner PM: hash record (#219, C1). Add the Standard one the
+    # default approved fixtures need, unless the fixture already has a PM: comment or a
+    # tier label settles the tier (C1: any tier label reads no proposal).
+    if (record and "approved" in labels and not any(name.startswith("tier:") for name in labels)
+            and not any(isinstance(c.get("body"), str) and c["body"].startswith("PM:") for c in comments)):
+        comments.insert(0, pm_record("standard", body))
     return json.dumps({"state": state, "labels": [{"name": n} for n in labels],
-                       "author": {"login": author}, "comments": comments})
+                       "author": {"login": author}, "body": body, "comments": comments})
 
 
 STANDARD = [engineer(1), qa_pass(2), close_comment(3)]
@@ -112,9 +143,17 @@ class CloseBase(unittest.TestCase):
     def closes(self):
         return [c for c in self.calls() if "--method" in c and c[c.index("--method") + 1] == "PATCH"]
 
-    def run_script(self, *args, env=None):
-        return subprocess.run(["bash", str(SCRIPT), *args], cwd=str(REPO), env=env or self.env,
-                              stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    def run_script(self, *args, env=None, cwd=None, script=None):
+        return subprocess.run(["bash", str(script or SCRIPT), *args], cwd=str(cwd or REPO),
+                              env=env or self.env, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+
+    def project(self, *lines):
+        """A throwaway project folder under .scratch/ with a fixture agent-kit.conf (#219 C3)."""
+        folder = self.work / "project"
+        folder.mkdir(exist_ok=True)
+        text = f'GITHUB_REPO="{GH_REPO}"\n' + "".join(f"{line}\n" for line in lines)
+        (folder / "agent-kit.conf").write_text(text, encoding="utf-8")
+        return folder
 
     def assert_refused(self, done, fragment, code=4):
         self.assertEqual(done.returncode, code, done.stderr)
@@ -122,15 +161,16 @@ class CloseBase(unittest.TestCase):
         self.assertIn(fragment, done.stderr)
         self.assertEqual(self.closes(), [], "a close call was made")
 
-    def refuse_view(self, comments, fragment, labels=("approved",), state="OPEN", reason=None):
-        self.config(view=issue(comments, labels=labels, state=state))
+    def refuse_view(self, comments, fragment, labels=("approved",), state="OPEN", reason=None,
+                    body=BODY, record=True, cwd=None):
+        self.config(view=issue(comments, labels=labels, state=state, body=body, record=record))
         args = ["7"] + ([reason] if reason else [])
-        self.assert_refused(self.run_script(*args), fragment)
+        self.assert_refused(self.run_script(*args, cwd=cwd), fragment)
 
-    def close_ok(self, comments, labels=("approved",), reason=None):
-        self.config(view=issue(comments, labels=labels))
+    def close_ok(self, comments, labels=("approved",), reason=None, body=BODY, record=True, cwd=None):
+        self.config(view=issue(comments, labels=labels, body=body, record=record))
         args = ["7"] + ([reason] if reason else [])
-        done = self.run_script(*args)
+        done = self.run_script(*args, cwd=cwd)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(done.stderr, "")
         return done
@@ -418,6 +458,122 @@ class RefusalTest(CloseBase):
 
     def test_not_planned_does_not_need_qa(self):
         self.close_ok(NOT_PLANNED, labels=("approved",), reason="not-planned")
+
+
+class ProposalTierTest(CloseBase):
+    """#219 C1 and C2: the PM's proposal for the current body's hash raises the tier."""
+
+    def test_a_heavy_proposal_for_the_body_needs_two_passes(self):
+        record = pm_record("heavy")
+        self.refuse_view([record, engineer(2), qa_pass(3), close_comment(4)],
+                         "needs 2 owner QA PASS")
+        self.close_ok([record, engineer(2), qa_pass(3), qa_pass(4), close_comment(5)])
+
+    def test_a_later_standard_proposal_for_the_same_hash_does_not_lower_it(self):
+        comments = [pm_record("heavy", n=0), pm_record("standard", n=1),
+                    engineer(2), qa_pass(3), close_comment(4)]
+        self.refuse_view(comments, "needs 2 owner QA PASS")
+
+    def test_a_tier_label_wins_over_a_heavy_proposal(self):
+        self.close_ok([pm_record("heavy"), engineer(2), qa_pass(3), close_comment(4)],
+                      labels=("approved", "tier:standard"))
+
+    def test_a_light_proposal_needs_one_pass(self):
+        self.close_ok([pm_record("light"), engineer(2), qa_pass(3), close_comment(4)])
+
+    def test_a_proposal_outside_the_first_owner_pm_record_changes_nothing(self):
+        cases = {
+            "another account": (BODY, pm_record("heavy", n=1, login=OTHER)),
+            "null author": (BODY, dict(pm_record("heavy", n=1), author=None)),
+            "orchestrator": (BODY, comment("Orchestrator: note\nProposed tier: heavy", 1)),
+            "the body": (BODY + "\nProposed tier: heavy\n", None),
+        }
+        for name, (body, extra) in cases.items():
+            with self.subTest(name=name):
+                comments = [pm_record("standard", body=body)]
+                if extra is not None:
+                    comments.append(extra)
+                comments += [engineer(2), qa_pass(3), close_comment(4)]
+                self.close_ok(comments, body=body)
+
+    def test_the_digest_matches_body_digest_on_crlf_and_non_ascii_bodies(self):
+        for body in ("line one\r\nline two\r\n", "café — naïve ☃\n"):
+            with self.subTest(body=body):
+                self.close_ok([pm_record("standard", body=body), engineer(2), qa_pass(3), close_comment(4)],
+                              body=body)
+
+
+class UnprovenTierTest(CloseBase):
+    """#219 C3: no owner PM: comment names the body's hash, so CLOSE_UNPROVEN_TIER decides."""
+
+    STALE = "a" * 64
+
+    def stale_record(self):
+        return pm_record("heavy", digest=self.STALE)
+
+    def test_an_unmatched_body_refuses_by_default(self):
+        folder = self.project()
+        self.refuse_view([self.stale_record(), engineer(2), qa_pass(3), close_comment(4)],
+                         "CLOSE_UNPROVEN_TIER", cwd=folder)
+
+    def test_an_unmatched_body_refuses_with_refuse(self):
+        folder = self.project("CLOSE_UNPROVEN_TIER=refuse")
+        self.refuse_view([self.stale_record(), engineer(2), qa_pass(3), close_comment(4)],
+                         "CLOSE_UNPROVEN_TIER", cwd=folder)
+
+    def test_an_unmatched_body_closes_as_standard_with_standard(self):
+        folder = self.project("CLOSE_UNPROVEN_TIER=standard")
+        self.close_ok([self.stale_record(), engineer(2), qa_pass(3), close_comment(4)], cwd=folder)
+
+    def test_no_pm_comment_at_all_follows_the_setting(self):
+        for setting in (None, "CLOSE_UNPROVEN_TIER=refuse"):
+            with self.subTest(setting=setting):
+                folder = self.project(*([setting] if setting else []))
+                self.refuse_view([engineer(2), qa_pass(3), close_comment(4)], "CLOSE_UNPROVEN_TIER",
+                                 record=False, cwd=folder)
+        folder = self.project("CLOSE_UNPROVEN_TIER=standard")
+        self.close_ok([engineer(2), qa_pass(3), close_comment(4)], record=False, cwd=folder)
+
+    def test_a_tier_label_never_reads_the_conf(self):
+        # CLOSE_UNPROVEN_TIER=heavy would make read_settings refuse, but a tier: label settles
+        # the tier and the checker must not read the conf.
+        folder = self.project("CLOSE_UNPROVEN_TIER=heavy")
+        self.close_ok([self.stale_record(), engineer(2), qa_pass(3), close_comment(4)],
+                      labels=("approved", "tier:standard"), cwd=folder)
+
+
+class CannotTellTierTest(CloseBase):
+    """#219 C4: each way of being unable to tell the tier refuses with nothing closed."""
+
+    STALE = "b" * 64
+
+    def test_a_malformed_proposal_refuses(self):
+        for value in ("Heavy", "heavy.", ""):
+            with self.subTest(value=value):
+                self.refuse_view([pm_record(value), engineer(2), qa_pass(3), close_comment(4)],
+                                 "Proposed tier")
+
+    def test_a_settings_refusal_is_passed_on(self):
+        folder = self.project("CLOSE_UNPROVEN_TIER=heavy")
+        stale = pm_record("heavy", digest=self.STALE)
+        self.refuse_view([stale, engineer(2), qa_pass(3), close_comment(4)],
+                         "CLOSE_UNPROVEN_TIER has 'heavy'", cwd=folder)
+
+    def test_a_settings_import_failure_refuses(self):
+        scripts = self.work / "scripts"
+        shutil.copytree(KIT / "scripts", scripts, ignore=shutil.ignore_patterns("__pycache__"))
+        (scripts / "settings.py").write_text("raise RuntimeError('settings unavailable')\n", encoding="utf-8")
+        folder = self.project()
+        self.config(view=issue([pm_record("heavy", digest=self.STALE), engineer(2), qa_pass(3),
+                                close_comment(4)]))
+        done = self.run_script("7", cwd=folder, script=scripts / "issue-close.sh")
+        self.assert_refused(done, "cannot tell")
+
+    def test_a_non_text_body_cannot_tell(self):
+        for body in (123, ["x"], {"a": 1}):
+            with self.subTest(body=body):
+                self.refuse_view([engineer(2), qa_pass(3), close_comment(4)], "cannot tell",
+                                 body=body, record=False)
 
 
 class PaginationTest(CloseBase):

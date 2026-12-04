@@ -108,11 +108,12 @@ SETTINGS = (
     # gate (the approved and tier: labels, the body hash, the tier, protected files, push,
     # QA itself) is not in it, so no level can name it.
     ("WAIVABLE_GATES", "heavy-second-qa,qa-recheck", ("subset", ("heavy-second-qa", "qa-recheck"))),
+    ("CLOSE_UNPROVEN_TIER", "refuse", ("choice", ("refuse", "standard"))),
 )
 
 # Settings only a project line in agent-kit.conf may set: refused as an issue override or
 # a session ruling, so an issue can't change its own rules.
-PROJECT_ONLY = frozenset(("PROFILE", "WAIVABLE_GATES"))
+PROJECT_ONLY = frozenset(("PROFILE", "WAIVABLE_GATES", "CLOSE_UNPROVEN_TIER"))
 
 # Bounds no level can cross (customizing.md): (setting, refused value, reason), applied
 # to the issue override and session ruling levels.

@@ -71,3 +71,6 @@ PROTECTED=( 'AGENTS.md' 'CLAUDE.md' 'Makefile' 'agent-kit.conf' '_docs/specs.md'
 # HEAVY_SECOND_QA=on
 # WAIVABLE_GATES (set here only, never per issue): the QA gates a recorded Waiver: may name.
 # WAIVABLE_GATES=heavy-second-qa,qa-recheck
+# CLOSE_UNPROVEN_TIER: what `make issue-close` does when an approved issue has no tier
+# label and its body matches no recorded PM: hash. `refuse` (default) or `standard`.
+# CLOSE_UNPROVEN_TIER=refuse

@@ -53,6 +53,8 @@ EXPECTED = (
     ("HEAVY_SECOND_QA", "on", ON_OFF),
     # Issue #197 C13.
     ("WAIVABLE_GATES", "heavy-second-qa,qa-recheck", ("subset", ("heavy-second-qa", "qa-recheck"))),
+    # Issue #219 C6.
+    ("CLOSE_UNPROVEN_TIER", "refuse", ("choice", ("refuse", "standard"))),
 )
 EXPECTED_SHIP_RULE_KEYS = (("impact", LMC), ("effort", ("choice", ("S", "R", "E"))), ("rounds", ("whole", 0, 99)))
 # The Design table's allowed-values cells, as customizing.md writes them.
@@ -75,6 +77,7 @@ TAKES_EFFECT = {
     "FINDINGS_GROUP_AT": "#200", "FINDINGS_KEEP_SWEEPS": "#200",
     "HEAVY_SECOND_QA": "no 1.11 issue wires `off` yet; `on` is what the kit does today",
     "WAIVABLE_GATES": "#197 checks `Waiver:` lines against it, #218 lets `make issue-close` accept them",
+    "CLOSE_UNPROVEN_TIER": "#219",
 }
 NAMES = [row[0] for row in EXPECTED]
 PROFILE_NAMES = ["GROOM_AHEAD", "LANES", "DELIVERY_LEAD", "STATUS_EVERY"]
@@ -189,6 +192,8 @@ class TableTest(unittest.TestCase):
                                 "heavy-second-qa,qa-recheck"],
                                ["", "none,qa-recheck", "qa-recheck,qa-recheck", "qa-recheck, heavy-second-qa",
                                 "qa-recheck,", ",qa-recheck", "QA-RECHECK", "None", "qa", "push", "approved"]),
+            # Issue #219 C6.
+            "CLOSE_UNPROVEN_TIER": (["refuse", "standard"], ["", "Refuse", "heavy", "light", "Standard"]),
         }
         for name, (good, bad) in cases.items():
             kind = settings.TABLE[name][2]
@@ -429,8 +434,8 @@ class OutputTest(Fixture):
         result = self.run_reader("PROFILE=team\nASK_AT=3\n")
         self.assertEqual(result.returncode, 0)
         lines = result.stdout.splitlines()
-        self.assertEqual(len(lines), 18)
-        self.assertEqual(lines[-1], "WAIVABLE_GATES=heavy-second-qa,qa-recheck (kit default)")
+        self.assertEqual(len(lines), 19)
+        self.assertEqual(lines[-1], "CLOSE_UNPROVEN_TIER=refuse (kit default)")
         self.assertEqual([line.split("=")[0] for line in lines], NAMES)
         self.assertIn("PROFILE=team (agent-kit.conf line 1)", lines)
         self.assertIn("ASK_AT=3 (agent-kit.conf line 2)", lines)
@@ -453,7 +458,7 @@ class OutputTest(Fixture):
         result = subprocess.run([sys.executable, "-B", str(SCRIPT), "5"], cwd=self.work,
                                 capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(len(result.stdout.splitlines()), 18)
+        self.assertEqual(len(result.stdout.splitlines()), 19)
 
     def test_both_makefiles_have_the_target(self):
         """#197 C3: N checked as issue-hash does, the dump written as issue-dump does, then the reader."""
@@ -670,7 +675,7 @@ class IssueLevelsTest(IssueFixture):
         self.assertEqual(found["ASK_AT"], ("3", "agent-kit.conf line 2"))
         self.assertEqual(found["QA_FAIL_AT"], ("C", "issue #5 body line 3"))
         self.assertEqual(found["RECHECK"], ("full", f"issue #5 ruling {STAMP} line 3"))
-        self.assertEqual(len(found), 18)
+        self.assertEqual(len(found), 19)
 
     def test_an_issue_without_overrides_or_rulings_gives_the_project_values(self):
         self.assert_all_defaults(self.issue_values(dump(body="Nothing here", labels=("approved",))))
@@ -842,7 +847,8 @@ class OverrideRefusalTest(IssueFixture):
         self.refused("Overrides: LIGHT_MAX_LINES=999", "unknown setting LIGHT_MAX_LINES")
 
     def test_project_only_names(self):
-        for item in ("PROFILE=team", "WAIVABLE_GATES=none", "WAIVABLE_GATES=qa-recheck"):
+        for item in ("PROFILE=team", "WAIVABLE_GATES=none", "WAIVABLE_GATES=qa-recheck",
+                     "CLOSE_UNPROVEN_TIER=standard"):
             with self.subTest(item=item):
                 self.refused(f"Overrides: {item}", "only by a project line")
 
@@ -891,7 +897,8 @@ class RulingRefusalTest(IssueFixture):
                 self.refused(line, reason="unknown setting")
 
     def test_project_only_names(self):
-        for line in ("Ruling: PROFILE=team", "Ruling: WAIVABLE_GATES=qa-recheck", "Ruling: WAIVABLE_GATES=none"):
+        for line in ("Ruling: PROFILE=team", "Ruling: WAIVABLE_GATES=qa-recheck", "Ruling: WAIVABLE_GATES=none",
+                     "Ruling: CLOSE_UNPROVEN_TIER=standard"):
             with self.subTest(line=line):
                 self.refused(line, reason="only by a project line")
 
@@ -990,7 +997,7 @@ class BoundsTest(Fixture):
     def test_the_bounds_table(self):
         self.assertEqual([row[:2] for row in settings.BOUNDS], [("HEAVY_SECOND_QA", "off")])
         self.assertTrue(all("bound" in row[2] or "drop" in row[2] for row in settings.BOUNDS))
-        self.assertEqual(settings.PROJECT_ONLY, frozenset(("PROFILE", "WAIVABLE_GATES")))
+        self.assertEqual(settings.PROJECT_ONLY, frozenset(("PROFILE", "WAIVABLE_GATES", "CLOSE_UNPROVEN_TIER")))
 
     def test_heavy_second_qa_off_stays_allowed_as_a_project_line(self):
         found = self.values("# c\nHEAVY_SECOND_QA=off\n")
@@ -1062,7 +1069,7 @@ class MakeTargetTest(unittest.TestCase):
             done, run = self.run_make(makefile, kit, "N=5")
             self.assertEqual(done.returncode, 0, done.stderr)
             lines = done.stdout.splitlines()
-            self.assertEqual(len(lines), 18, done.stdout)
+            self.assertEqual(len(lines), 19, done.stdout)
             self.assertIn("ASK_AT=3 (agent-kit.conf line 2)", lines)
             self.assertIn("QA_FAIL_AT=C (issue #5 body line 1)", lines)
             self.assertIn(f"DECISION_BUDGET=8 (issue #5 ruling {STAMP} line 3)", lines)
@@ -1073,7 +1080,7 @@ class MakeTargetTest(unittest.TestCase):
         for makefile, kit in self.each_makefile():
             done, run = self.run_make(makefile, kit)
             self.assertEqual(done.returncode, 0, done.stderr)
-            self.assertEqual(len(done.stdout.splitlines()), 18)
+            self.assertEqual(len(done.stdout.splitlines()), 19)
             self.assertEqual(self.calls(), [])
 
     def test_a_bad_n_stops_with_the_usage_line_before_anything_runs(self):
