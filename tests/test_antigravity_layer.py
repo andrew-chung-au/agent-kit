@@ -120,6 +120,7 @@ class AdapterSubprocessTest(unittest.TestCase):
         # The adapter passes the command on and the guard reads the environment it
         # inherits, so with the opt-in and a marker set the plain push of the current
         # issue branch is allowed, while `git push origin main` stays denied.
+        (REPO / ".scratch").mkdir(exist_ok=True)
         work = Path(tempfile.mkdtemp(prefix="antigravity-push-", dir=REPO / ".scratch"))
         self.addCleanup(shutil.rmtree, work, ignore_errors=True)
         config = ["-c", "user.name=T", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false",
