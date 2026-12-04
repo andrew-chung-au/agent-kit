@@ -11,7 +11,8 @@ Blocks, with the reason and the allowed alternative:
 - skipping hooks: `--no-verify` and unambiguous prefixes such as `--no-ver`, and
   `git commit -n` (also in clusters such as `-nm`)
 - `git push`, except the opt-in push of the agent's own issue branch (below)
-- merging a pull request: `gh pr merge`, a `gh api` call whose path ends in `/merge`
+- merging a pull request: `gh pr merge` (also with options before `merge`, such as
+  `gh pr -R o/r merge`), a `gh api` call whose path ends in `/merge`
   (before any `?query` or `#fragment`), and a `gh api` call naming the GraphQL mutation
   `mergePullRequest` or `enablePullRequestAutoMerge`, at any setting (only the human
   merges into the default branch)
@@ -96,7 +97,7 @@ MERGE_REFUSED = ("Don't merge a pull request (gh pr merge, a gh api call to a /m
                  "gh api graphql merge mutation). Only the human merges into the default branch.")
 RAW_RISK = (
     (re.compile(r"(?:^|[;&|()\s])git\s+push(?:[\s;&|()]|$)", re.IGNORECASE), PUSH_REFUSED),
-    (re.compile(r"(?:^|[;&|()\s])gh\s+(?:\S+\s+)*pr\s+merge(?:[\s;&|()]|$)", re.IGNORECASE),
+    (re.compile(r"(?:^|[;&|()\s])gh\s+(?:\S+\s+)*pr\s+(?:\S+\s+)*merge(?:[\s;&|()]|$)", re.IGNORECASE),
      MERGE_REFUSED),
     (re.compile(r"(?:^|[;&|()\s])gh\s+(?:\S+\s+)*api\s.*/merge\b", re.IGNORECASE), MERGE_REFUSED),
     (re.compile(r"(?:^|[;&|()\s])gh\s+(?:\S+\s+)*api\s.*(?:mergePullRequest|enablePullRequestAutoMerge)",
@@ -170,16 +171,37 @@ def strip_prefix(tokens):
 MERGE_MUTATIONS = re.compile(r"mergePullRequest|enablePullRequestAutoMerge", re.IGNORECASE)
 
 
+def pr_subcommand_may_be_merge(args) -> bool:
+    """True when `merge` may be the `gh pr` subcommand in `args` (the tokens after `pr`).
+
+    Options can come before the subcommand (`gh pr -R o/r merge`, `--repo o/r`, `--repo=o/r`).
+    An option without `=` may take the next word as its value, so a word after one isn't
+    taken as the subcommand: any `merge` up to the first word that can only be the
+    subcommand counts. That refuses some non-merges (`gh pr --help merge`), never misses one.
+    """
+    may_be_value = False
+    for arg in args:
+        if arg.startswith("-"):
+            may_be_value = "=" not in arg
+            continue
+        if arg == "merge":
+            return True
+        if not may_be_value:
+            return False
+        may_be_value = False
+    return False
+
+
 def merges_pull_request(tokens) -> bool:
     """True for `gh pr merge ...`, a `gh api` call whose path ends in `/merge` (before any
     `?query` or `#fragment`), and a `gh api graphql` call naming a merge mutation."""
     tokens = strip_prefix(tokens)
     if not tokens or tokens[0].rsplit("/", 1)[-1] != "gh":
         return False
-    words = [t for t in tokens[1:] if not t.startswith("-")]
-    # Any `pr merge` pair, so a global option's value (`gh -R o/r pr merge`) can't hide it.
-    if any(words[i:i + 2] == ["pr", "merge"] for i in range(len(words))):
-        return True
+    # Any `pr` word, so a global option's value (`gh -R o/r pr merge`) can't hide it.
+    for i, token in enumerate(tokens[1:], start=1):
+        if token == "pr" and pr_subcommand_may_be_merge(tokens[i + 1:]):
+            return True
     if "api" in tokens[1:]:
         rest = tokens[tokens.index("api") + 1:]
         for token in rest:

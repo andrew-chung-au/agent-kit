@@ -279,6 +279,10 @@ class GuardGitTest(unittest.TestCase):
         "gh api graphql -f query='mutation { mergePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }'",
         "gh api graphql -f query='mutation { enablePullRequestAutoMerge(input: {pullRequestId: \"x\"}) { clientMutationId } }'",
         "gh api graphql -f 'query=mutation{MERGEPULLREQUEST(input:{})}'",
+        # #257 fix round 2 (F-257-9): options between `pr` and `merge`.
+        "gh pr -R o/r merge 5", "gh pr --repo o/r merge 5", "gh pr --repo=o/r merge 5",
+        "gh pr -Ro/r merge 5", "gh pr --repo o/r --help merge", "gh -R o/r pr -R o/r merge 5",
+        "git status && gh pr --repo o/r merge 5",
     ]
 
     def test_pull_request_merge_refused_at_any_setting(self):
@@ -293,7 +297,9 @@ class GuardGitTest(unittest.TestCase):
     def test_merge_refused_in_the_raw_scan(self):
         for command in ('gh pr merge 12 "', 'gh api repos/o/r/pulls/12/merge "',
                         'gh api repos/o/r/pulls/12/merge#x "',
-                        "gh api graphql -f query='mutation { mergePullRequest(x) } \""):
+                        "gh api graphql -f query='mutation { mergePullRequest(x) } \"",
+                        'gh pr -R o/r merge 5 "', 'gh pr --repo o/r merge 5 "',
+                        'gh pr --repo=o/r merge 5 "'):
             with self.subTest(command=command):
                 result = self.run_command(command)
                 self.assertEqual(result.returncode, 2, result.stderr)
@@ -303,7 +309,11 @@ class GuardGitTest(unittest.TestCase):
         for command in ("gh pr view 12", "gh pr list", "gh api repos/o/r/pulls/12",
                         "gh api repos/o/r/merges-report", "gh issue view 12",
                         "gh api graphql -f query='{ viewer { login } }'",
-                        "gh api 'repos/o/r/pulls/12#merge'"):
+                        "gh api 'repos/o/r/pulls/12#merge'",
+                        # The subcommand isn't `merge` (F-257-9's widening keeps these).
+                        "gh pr -R o/r view 5", "gh pr --repo=o/r view 5 --json merge",
+                        "gh pr list --search merge", "gh pr view 5 --repo o/r merge",
+                        "gh issue view 12 --repo o/r"):
             with self.subTest(command=command):
                 self.assertEqual(self.run_command(command).returncode, 0, command)
 
