@@ -265,8 +265,11 @@ class GuardGitTest(unittest.TestCase):
                      "`AGENT_KIT_CLOUD_PUSH`", "no longer read", "gh pr merge",
                      "merge its own pull request through the API", "OpenCode and Kiro run no guard",
                      "mergePullRequest", "enablePullRequestAutoMerge", "remote.origin.push",
-                     "the default-branch ruleset is the boundary"):
+                     "the default-branch ruleset is the boundary",
+                     # #257 fix round 3: redirections refused, keywords and wrappers a known gap.
+                     "gh pr 2>/dev/null merge", "Shell keywords and wrappers `strip_prefix` doesn't know"):
             self.assertIn(text, doc)
+        self.assertNotIn("never misses one", GUARD.read_text(encoding="utf-8"))
 
     # Merging a pull request: refused at any setting.
 
@@ -283,6 +286,14 @@ class GuardGitTest(unittest.TestCase):
         "gh pr -R o/r merge 5", "gh pr --repo o/r merge 5", "gh pr --repo=o/r merge 5",
         "gh pr -Ro/r merge 5", "gh pr --repo o/r --help merge", "gh -R o/r pr -R o/r merge 5",
         "git status && gh pr --repo o/r merge 5",
+        # #257 fix round 3 (F-257-13): a redirection between or glued to `pr` and `merge`.
+        "gh pr 2>/dev/null merge 5", "gh pr > out.txt merge 5", "gh pr -R o/r 2>&1 merge 5",
+        "gh pr>out.txt merge 5", "gh pr merge>out.txt 5", "gh pr<<<y merge 5",
+        "gh pr <<< y merge 5", "gh pr >> log merge 5", "gh pr &>/dev/null merge 5",
+        "gh pr {fd}>x merge 5", "gh pr 2>&1 merge", "gh 2>x pr merge 5", "gh>x pr merge 5",
+        "gh pr >|x merge 5", "gh pr 2>&- merge 5", "gh pr <in merge 5", ">x gh pr merge 5",
+        "gh pr --repo o/r >x merge 5", "gh pr 'merge'>x 5",
+        "git status && gh pr 2>/dev/null merge 5",
     ]
 
     def test_pull_request_merge_refused_at_any_setting(self):
@@ -299,7 +310,10 @@ class GuardGitTest(unittest.TestCase):
                         'gh api repos/o/r/pulls/12/merge#x "',
                         "gh api graphql -f query='mutation { mergePullRequest(x) } \"",
                         'gh pr -R o/r merge 5 "', 'gh pr --repo o/r merge 5 "',
-                        'gh pr --repo=o/r merge 5 "'):
+                        'gh pr --repo=o/r merge 5 "',
+                        # F-257-13: redirections, separate or glued.
+                        'gh pr 2>/dev/null merge 5 "', 'gh pr>x merge 5 "',
+                        'gh pr merge>x 5 "', 'gh pr<<<y merge 5 "'):
             with self.subTest(command=command):
                 result = self.run_command(command)
                 self.assertEqual(result.returncode, 2, result.stderr)
@@ -313,7 +327,12 @@ class GuardGitTest(unittest.TestCase):
                         # The subcommand isn't `merge` (F-257-9's widening keeps these).
                         "gh pr -R o/r view 5", "gh pr --repo=o/r view 5 --json merge",
                         "gh pr list --search merge", "gh pr view 5 --repo o/r merge",
-                        "gh issue view 12 --repo o/r"):
+                        "gh issue view 12 --repo o/r",
+                        # F-257-13's redirection handling keeps these: the subcommand isn't
+                        # `merge`, or `merge` is a redirection's target or a quoted word.
+                        "gh pr view 5 2>&1 | grep merge", "gh pr view 5 > out.txt",
+                        "gh pr view 5 --json 'a>merge'", "gh pr > merge 5", "gh pr view 5 >merge",
+                        "gh pr list 2>/dev/null", "gh pr -R o/r view 5 2>&1"):
             with self.subTest(command=command):
                 self.assertEqual(self.run_command(command).returncode, 0, command)
 

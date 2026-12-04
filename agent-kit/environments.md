@@ -85,6 +85,7 @@ Known gaps:
 - The owner's token can merge its own pull request through the API, and no ruleset can stop it. What stops it is the git guard's refusal of `gh pr merge`, `gh api .../merge` and a `gh api graphql` merge mutation (Claude Code, CodeBuddy and Antigravity), each layer's ask on `gh api`, and your review.
 - The guard checks the branch name, not where the push lands. `git push origin <branch>` follows the repository's `remote.origin.push` setting (a refspec such as `refs/heads/<branch>:refs/heads/main`) and the remote's URL, which the guard doesn't read. On GitHub the default-branch ruleset is the boundary for that; a repository without the rulesets has none.
 - OpenCode and Kiro run no guard, so there the push prompt is the only check of the marker and the branch.
+- Shell keywords and wrappers the guard doesn't know, such as `time`, `nohup`, `env -i`, `{`, `!` and `$'...'` quoting, get past its checks (`time git push origin main`). A follow-up issue covers this.
 
 ## Fallback: the human pushes the issue branch
 

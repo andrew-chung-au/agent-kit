@@ -12,7 +12,8 @@ Blocks, with the reason and the allowed alternative:
   `git commit -n` (also in clusters such as `-nm`)
 - `git push`, except the opt-in push of the agent's own issue branch (below)
 - merging a pull request: `gh pr merge` (also with options before `merge`, such as
-  `gh pr -R o/r merge`), a `gh api` call whose path ends in `/merge`
+  `gh pr -R o/r merge`, and with a redirection between or glued to the words, such as
+  `gh pr 2>/dev/null merge` or `gh pr merge>out.txt`), a `gh api` call whose path ends in `/merge`
   (before any `?query` or `#fragment`), and a `gh api` call naming the GraphQL mutation
   `mergePullRequest` or `enablePullRequestAutoMerge`, at any setting (only the human
   merges into the default branch)
@@ -54,7 +55,10 @@ against habits, not a security boundary.
 Known gaps (documented, not fixed): wrappers and indirection the parser can't see
 (`bash -c "git push"`, `xargs git push`, `eval`, scripts, `GIT_CONFIG_*` variables,
 globs such as `cat .e*`, variables such as `f=.env; cat $f`, and a command that never
-names `.env` but reads it, such as `cat *` in a folder that has one). This is a habit
+names `.env` but reads it, such as `cat *` in a folder that has one). Shell keywords and
+wrappers `strip_prefix` doesn't know, such as `time`, `nohup`, `env -i`, `{`, `!` and
+`$'...'` quoting, get past every check (`time git push origin main`); a follow-up issue
+covers them (F-257-14). This is a habit
 guard, not a security boundary: the token's permissions, the repository's rulesets
 (`environments/local-sandbox/rulesets/`), the git hooks and the human's review are the
 boundary. A token that can push can also merge its own pull request through the API, and
@@ -97,7 +101,9 @@ MERGE_REFUSED = ("Don't merge a pull request (gh pr merge, a gh api call to a /m
                  "gh api graphql merge mutation). Only the human merges into the default branch.")
 RAW_RISK = (
     (re.compile(r"(?:^|[;&|()\s])git\s+push(?:[\s;&|()]|$)", re.IGNORECASE), PUSH_REFUSED),
-    (re.compile(r"(?:^|[;&|()\s])gh\s+(?:\S+\s+)*pr\s+(?:\S+\s+)*merge(?:[\s;&|()]|$)", re.IGNORECASE),
+    # `<` and `>` count as word breaks too, so a redirection glued to `pr` or `merge` matches.
+    (re.compile(r"(?:^|[;&|()<>\s])gh(?=[\s<>])[\s\S]*?(?<=[\s<>&])pr(?=[\s<>])[\s\S]*?"
+                r"(?<=[\s<>&])merge(?=[\s;&|()<>]|$)", re.IGNORECASE),
      MERGE_REFUSED),
     (re.compile(r"(?:^|[;&|()\s])gh\s+(?:\S+\s+)*api\s.*/merge\b", re.IGNORECASE), MERGE_REFUSED),
     (re.compile(r"(?:^|[;&|()\s])gh\s+(?:\S+\s+)*api\s.*(?:mergePullRequest|enablePullRequestAutoMerge)",
@@ -140,6 +146,52 @@ def segments(command: str):
     return result
 
 
+REDIRECT_CHARS = "<>"
+# The file-descriptor word before a redirection: `2>`, `{fd}>`.
+FD_WORD = re.compile(r"[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\}")
+
+
+def segments_without_redirections(command: str):
+    """Split a command like segments(), with shell redirections removed (#257, F-257-13).
+
+    `<` and `>` are read as operators here, so `gh pr 2>/dev/null merge 5`,
+    `gh pr merge>out.txt 5` and `gh pr<<<y merge 5` give `gh pr merge 5`, the words bash
+    passes to gh. A redirection drops its operator (`>`, `>>`, `>&`, `&>`, `>|`, `<<<`),
+    the file-descriptor word before it (`2`, `{fd}`) and the word after it. Both lean to
+    refusing: a digit word before an operator is dropped even with a space between them,
+    and an operator glued to `;`, `|` or `)` is read as a redirection, not a separator.
+    Quoted `<` and `>` stay in their word. Returns None if the command can't be parsed.
+    """
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=OPERATOR_CHARS + REDIRECT_CHARS)
+    lexer.whitespace = " \t\r"
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    try:
+        tokens = list(lexer)
+    except ValueError:
+        return None
+    result, current, skip_target = [], [], False
+    for token in tokens:
+        operator = bool(token) and all(ch in OPERATOR_CHARS + REDIRECT_CHARS for ch in token)
+        if operator and any(ch in REDIRECT_CHARS for ch in token):
+            if current and FD_WORD.fullmatch(current[-1]):
+                current.pop()
+            skip_target = True
+            continue
+        if operator:
+            if current:
+                result.append(current)
+            current, skip_target = [], False
+            continue
+        if skip_target:
+            skip_target = False
+            continue
+        current.append(token)
+    if current:
+        result.append(current)
+    return result
+
+
 def names_env_file(tokens) -> bool:
     """True if any token names a forbidden `.env` file.
 
@@ -177,7 +229,10 @@ def pr_subcommand_may_be_merge(args) -> bool:
     Options can come before the subcommand (`gh pr -R o/r merge`, `--repo o/r`, `--repo=o/r`).
     An option without `=` may take the next word as its value, so a word after one isn't
     taken as the subcommand: any `merge` up to the first word that can only be the
-    subcommand counts. That refuses some non-merges (`gh pr --help merge`), never misses one.
+    subcommand counts. That refuses some non-merges (`gh pr --help merge`). It sees only the
+    words it is given: run_checks also passes the words with redirections removed
+    (segments_without_redirections), and forms the parser can't see, the Known gaps in the
+    module docstring, still get past.
     """
     may_be_value = False
     for arg in args:
@@ -417,6 +472,10 @@ def run_checks(command: str) -> None:
         if reason:
             print(f"Blocked by the agent kit: {reason}", file=sys.stderr)
             sys.exit(2)
+    # A redirection between or glued to `pr` and `merge` (F-257-13): check the words gh gets.
+    if any(merges_pull_request(tokens) for tokens in segments_without_redirections(command) or []):
+        print(f"Blocked by the agent kit: {MERGE_REFUSED}", file=sys.stderr)
+        sys.exit(2)
     sys.exit(0)
 
 
