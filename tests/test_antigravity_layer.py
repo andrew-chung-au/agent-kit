@@ -11,9 +11,12 @@ Mirrors tests/test_codebuddy_settings.py:
 from __future__ import annotations
 
 import json
+import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -112,6 +115,37 @@ class AdapterSubprocessTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(data["decision"], "deny")
         self.assertIn("push", data.get("reason", "").lower())
+
+    def test_issue_branch_push_is_allowed_through_the_adapter(self):  # #257 C7
+        # The adapter passes the command on and the guard reads the environment it
+        # inherits, so with the opt-in and a marker set the plain push of the current
+        # issue branch is allowed, while `git push origin main` stays denied.
+        (REPO / ".scratch").mkdir(exist_ok=True)
+        work = Path(tempfile.mkdtemp(prefix="antigravity-push-", dir=REPO / ".scratch"))
+        self.addCleanup(shutil.rmtree, work, ignore_errors=True)
+        config = ["-c", "user.name=T", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false",
+                  "-c", "core.hooksPath=.git/no-hooks"]
+        for args in (["init", "-q", "-b", "main"], ["commit", "-q", "--allow-empty", "-m", "x"],
+                     ["checkout", "-q", "-b", "issue-12-x"]):
+            subprocess.run(["git", *config, *args], cwd=work, check=True, capture_output=True)
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("AGENT_KIT_CLOUD_PUSH", "AGENT_KIT_PUSH", "CLAUDE_CODE_REMOTE", "CODESPACES",
+                            "AGENT_KIT_SANDBOX")}
+        env.update({"AGENT_KIT_PUSH": "1", "AGENT_KIT_SANDBOX": "1"})
+
+        def decide(command):
+            payload = json.dumps({"hookEventName": "PreToolUse", "cwd": str(work),
+                                  "toolCall": {"id": "c1", "name": "run_command",
+                                               "args": {"CommandLine": command}}})
+            proc = subprocess.run([sys.executable, "-B", str(ADAPTER)], input=payload, text=True,
+                                  capture_output=True, timeout=15, cwd=work, env=env)
+            return json.loads(proc.stdout)
+
+        self.assertEqual(decide("git push -u origin issue-12-x")["decision"], "allow")
+        denied = decide("git push origin main")
+        self.assertEqual(denied["decision"], "deny")
+        self.assertIn("push", denied["reason"].lower())
+        self.assertEqual(decide("git push --force origin issue-12-x")["decision"], "deny")
 
     def test_broad_staging_git_add_dot_is_denied(self):
         code, data, _ = self.run_adapter(self.make_payload("run_command", "git add ."))

@@ -10,6 +10,11 @@
 # option after the target, a `$` in a command-line variable, and SHELL=,
 # .SHELLFLAGS= or MAKEFILES= ask. Kiro checks each command of a chain on its
 # own, and its priority is deny > ask > allow.
+#
+# Push (#257): no rule allows `git push`, so every agent push asks, and your
+# answer is the check of the environment marker and the branch (Kiro runs no
+# guard; PERMISSIONS.md). The denies refuse force, delete, mirror, all, tags,
+# `:` and `+` refspecs and the default branch. Change `main` if yours differs.
 rules:
   - capability: shell
     match: ["make *"]
@@ -32,3 +37,6 @@ rules:
   - capability: shell
     match: ["make *MAKEFILES=*"]
     effect: ask
+  - capability: shell
+    match: ["git push *--force*", "git push -f *", "git push * -f *", "git push *+*", "git push *--delete*", "git push -d *", "git push * -d *", "git push *--mirror*", "git push *--all*", "git push *--tags*", "git push *--follow-tags*", "git push *:*", "git push * main *"]
+    effect: deny

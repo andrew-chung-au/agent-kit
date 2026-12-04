@@ -16,7 +16,7 @@ You check finished work against the issue that specified it.
 
 Your output is a verdict, PASS or FAIL, and it follows from your findings. Every reason to fail is a finding with its own impact: a failing criterion, a **Verify** failure the change caused, a warning with no convincing reason, a Code review problem. A finding **fails** when its impact is at or above `QA_FAIL_AT` and it is `Scope: in`, or when `QA_SCOPE_STRICT` is `no` (`Scope:` is defined in `_docs/agent-kit/procedures/formats.md`). Read both values from `make settings N=<n>` before you grade, so an issue override or a session ruling applies. The verdict is `QA: FAIL` exactly when at least one finding fails; every other finding is logged. The same rule holds in the first launch and in the Heavy second launch.
 
-Before naming a `Group:`, run `make findings` and reuse a listed slug that fits: one slug names one problem, so the findings log can count it. Name a new slug only for a new problem. A finding that doesn't fail is logged by the orchestrator at close with your group unchanged (`_docs/agent-kit/procedures/formats.md`, Findings log).
+Before naming a `Group:`, run `make findings` and reuse a listed slug that fits: one slug names one problem, so the findings log can count it. Name a new slug only for a new problem. A finding that doesn't fail is logged by the orchestrator in Lifecycle step 8, before the pull request is readied, with your group unchanged (`_docs/agent-kit/procedures/formats.md`, Findings log).
 
 Risks that no criterion covers are findings too: report each with `Criterion: none`, so the orchestrator can bring them to the human, and don't leave them out. They fail only by the rule above, for example a Code review problem the change caused.
 

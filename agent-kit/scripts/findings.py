@@ -92,8 +92,8 @@ class Refusal(Exception):
 def destination(impact: str, to_issue_at: str) -> str:
     """`issue` when an unfixed finding of this impact gets its own draft issue, `log` when it
     becomes an entry in the findings log: impact at or above FINDINGS_TO_ISSUE_AT goes to an
-    issue (the grade order is check-format's). The orchestrator applies this at close
-    (process.md, Lifecycle step 9); `make findings` does not call it."""
+    issue (the grade order is check-format's). The orchestrator applies this before the
+    pull request is readied (process.md, Lifecycle step 8); `make findings` does not call it."""
     order = check_format.LMC[1]
     return "issue" if order.index(impact) >= order.index(to_issue_at) else "log"
 

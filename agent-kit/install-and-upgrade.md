@@ -22,7 +22,7 @@ Every command block below begins with a comment showing the place, for example `
 
 - **Kit repository:** the GitHub repository holding the kit, `https://github.com/andrew-chung-au/agent-kit.git`. The kit is its `agent-kit/` folder.
 - **Kit clone:** the KIT CLONE above. (Older docs also say "the clean clone of the kit".)
-- **Clean clone** and **sandbox:** your project's two clones, `<repo>` and `<repo>-sandbox`, side by side in `~/projects`. The agent works in the sandbox and cannot push.
+- **Clean clone** and **sandbox:** your project's two clones, `<repo>` and `<repo>-sandbox`, side by side in `~/projects`. The agent works in the sandbox, one branch per issue, and pushes only that branch after the push setup in `environments.md` (without it, you push the branch from the clean clone).
 - **Kit zip:** `agent-kit-<version>.zip`, built by you as in `releasing.md`. A GitHub "Download ZIP" or a release's source zip is not a kit zip: it holds a whole repo and no `MANIFEST.sha256`, and `procedures/kit-import.md` refuses it.
 
 ## Which situation are you in?

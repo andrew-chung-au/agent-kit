@@ -1,0 +1,15 @@
+{
+  "name": "agent-kit: issue branches no force",
+  "target": "branch",
+  "enforcement": "active",
+  "bypass_actors": [],
+  "conditions": {
+    "ref_name": {
+      "include": ["refs/heads/issue-*", "refs/heads/claude/*"],
+      "exclude": []
+    }
+  },
+  "rules": [
+    { "type": "non_fast_forward" }
+  ]
+}

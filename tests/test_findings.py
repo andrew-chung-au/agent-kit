@@ -440,7 +440,7 @@ class MigratedFilesTest(unittest.TestCase):
             for number in (196, 197, 198, 199):
                 for item in self.load(number)["findings"]:
                     self.assertIn(item["id"], done.stdout)
-            # No pinned counts: the live log grows when a new issue's file is written at close.
+            # No pinned counts: the live log grows when a new issue's file is written in Lifecycle step 8.
             self.assertRegex(done.stdout, r"(?m)^route-findings-settings-time: \d+ open, \d+ debt .*F-199-2")
             self.assertRegex(done.stdout, r"(?m)^total: (\d+) open")
 
@@ -484,10 +484,11 @@ class WiringAndDocsTest(unittest.TestCase):
                 self.assertIn(phrase, asking)
         self.assertIn("`Findings (<grade>: logged)` headings, one bullet each", close)
 
-    def test_process_logs_findings_at_close_without_naming_the_sweep(self):
+    def test_process_logs_findings_before_readying_without_naming_the_sweep(self):
         lines = [l for l in (KIT / "process.md").read_text(encoding="utf-8").splitlines() if "Findings log" in l]
         self.assertEqual(len(lines), 1)
-        self.assertTrue(lines[0].startswith("9. Close the issue."))
+        # #257 C5: the findings log moved to step 8, so it lands in the work's pull request.
+        self.assertTrue(lines[0].startswith("8. Write the issue's records on the issue branch"))
         self.assertNotIn("sweep", lines[0])
         self.assertIn("unlabelled PM draft issue", lines[0])
         self.assertIn("`_docs/records/findings/<number>.json`", lines[0])

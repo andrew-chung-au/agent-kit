@@ -23,7 +23,7 @@ Layout: <top-level folders and key files>.
 ## Project settings
 
 - **Environment:** <codespace / local sandbox (dev container; you can't push) / local checkout>, with anything not available there, for example "no Docker". See `_docs/agent-kit/environments.md`.
-- **Branching:** <e.g. commit directly to `main` / short-lived `feat/...` branches merged by PR>
+- **Branching:** one branch per issue, named `issue-<n>` or `issue-<n>-<slug>` (the whole name matches `issue-[1-9][0-9]*(-[a-z0-9]+)*`; a cloud session keeps its tool-given `claude/...` name), and only the human merges into `main`. <Or: commit directly to `main`. Then #242's continue rules don't apply, and the open-points rule for that setting in `_docs/agent-kit/process.md` (Commits and pushes) holds.>
 - **Dependencies:** <the command for adding each kind of dependency>
 - **Session summaries:** `_session-summaries/`, named per `_docs/agent-kit/procedures/session-summary.md`.
 - **Readable config:** <project config files agents may read as data, or "none". List one only if it holds no secrets, so check first.>
