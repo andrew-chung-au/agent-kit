@@ -34,16 +34,16 @@ Each doc opens with what it is for; the Reader column says who reads it. H is th
 
 No tool-agnostic equivalent of an AI tool's own hooks or permission system exists, so the kit layers four controls:
 
-1. **Instructions (primary).** `AGENTS.md` and the role files carry the rules: stage explicit paths only, don't push, don't edit protected files without approval, never skip hooks. Every tool reads these, so they do most of the work.
+1. **Instructions (primary).** `AGENTS.md` and the role files carry the rules: stage explicit paths only, push only the issue's own branch (the orchestrator, under the push opt-in), don't edit protected files without approval, never skip hooks. Every tool reads these, so they do most of the work.
 2. **Git hooks (safety net).** They run whichever tool commits or pushes:
    - **Pre-commit** refuses secrets and generated files, whitespace errors, and changes to protected files unless `HUMAN_APPROVED=1` is set.
    - **Pre-push** runs `make verify`, and blocks the push if tests fail or have been weakened.
-3. **Your review (the real control).** You approve protected changes, read the diff, and do every push yourself.
+3. **Your review (the real control).** You approve protected changes, read the pull request's diff, and do every merge into `main` yourself.
 4. **CI (optional backstop).** A GitHub Actions workflow running `make verify` is the only layer an agent can't bypass.
 
 **Limits, stated plainly:**
 - Any agent can skip git hooks with `--no-verify`, or set `HUMAN_APPROVED=1` itself. The instructions forbid both, which makes a breach a visible rule violation rather than an accident.
-- The Claude Code git guard blocks the common forms and now fails closed on its own errors, but a command written through a wrapper (`bash -c`, `xargs`, a script) can still get past it. The read-only token, the git hooks and your review remain the boundary.
+- The Claude Code git guard blocks the common forms and now fails closed on its own errors, but a command written through a wrapper (`bash -c`, `xargs`, a script) can still get past it. The token's permissions, the repository's rulesets (`environments.md`), the git hooks and your review remain the boundary.
 - The QA check (`make assert-clean`) detects changes after the fact; it doesn't prevent them.
 - Hooks don't run for commits made on the GitHub website.
 - All roles usually share one GitHub login, so GitHub can't stop one role editing another's comments or closing an issue. The rules forbid it, and GitHub's edit history shows if it happened.

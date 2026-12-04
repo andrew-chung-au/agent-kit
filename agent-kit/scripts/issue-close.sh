@@ -34,6 +34,11 @@
 # Nothing left outside the pull request (#257): with REASON completed (Standard, Heavy and
 # Light), after the comments pass, it also refuses, closing nothing, when
 #   - `git status --porcelain` prints anything (ignored files such as .scratch/ don't count);
+#   - HEAD is not on the issue's branch (`issue-<N>` or `issue-<N>-<slug>`, or a cloud
+#     session's `claude/...`), read from `git status --porcelain=v2 --branch`: a detached
+#     HEAD or the default branch is refused, because the HEAD check below means nothing there.
+#     A project whose Branching commits directly to the default branch can't pass this check;
+#     its closes need the issue branch flow;
 #   - the Close comment's Merge commit is not a commit in the local repository (run
 #     `git fetch origin` first);
 #   - that commit is not reachable from origin/<default branch>: `origin/HEAD` (the target of
@@ -229,8 +234,22 @@ esac
 if [ "$reason" = "completed" ]; then
   merge="$verdict"
   [[ "$merge" =~ ^[0-9a-f]{7,40}$ ]] || die 4 "cannot tell whether issue $number may be closed; nothing was closed"
-  status=$(git status --porcelain 2> /dev/null) || die 4 "refused: git status failed here (run make issue-close from the project folder); nothing was closed"
-  [ -z "$status" ] || die 4 "refused: the working tree has uncommitted or untracked files (git status --porcelain is not empty); commit them on the issue branch first; nothing was closed"
+  status=$(git status --porcelain=v2 --branch 2> /dev/null) || die 4 "refused: git status failed here (run make issue-close from the project folder); nothing was closed"
+  branch=""
+  dirty=""
+  while IFS= read -r line; do
+    case "$line" in
+      "# branch.head "*) branch="${line#"# branch.head "}" ;;
+      "# "* | "") ;;
+      *) dirty="yes" ;;
+    esac
+  done <<< "$status"
+  [ -z "$dirty" ] || die 4 "refused: the working tree has uncommitted or untracked files (git status --porcelain is not empty); commit them on the issue branch first; nothing was closed"
+  # The ancestor check below only means something on the issue's own branch (F-257-4): on
+  # the default branch, or a detached HEAD, a commit left on the issue branch is invisible.
+  if [[ ! "$branch" =~ ^issue-${number}(-[a-z0-9]+)*$ ]] && [[ ! "$branch" =~ ^claude/[A-Za-z0-9._/-]+$ ]]; then
+    die 4 "refused: HEAD is not on issue $number's branch (issue-$number or issue-$number-<slug>, or a cloud session's claude/...); git status says the branch is '${branch:-unknown}'; check out the issue branch first; nothing was closed"
+  fi
   git cat-file -e "$merge^{commit}" 2> /dev/null || die 4 "refused: the Merge commit $merge is not a commit in the local repository; run git fetch origin, then try again; nothing was closed"
   default_ref="origin/HEAD"
   git cat-file -e "$default_ref^{commit}" 2> /dev/null || default_ref="origin/main"

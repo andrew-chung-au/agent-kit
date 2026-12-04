@@ -11,8 +11,10 @@ Blocks, with the reason and the allowed alternative:
 - skipping hooks: `--no-verify` and unambiguous prefixes such as `--no-ver`, and
   `git commit -n` (also in clusters such as `-nm`)
 - `git push`, except the opt-in push of the agent's own issue branch (below)
-- merging a pull request: `gh pr merge`, and a `gh api` call whose path ends in `/merge`,
-  at any setting (only the human merges into the default branch)
+- merging a pull request: `gh pr merge`, a `gh api` call whose path ends in `/merge`
+  (before any `?query` or `#fragment`), and a `gh api` call naming the GraphQL mutation
+  `mergePullRequest` or `enablePullRequestAutoMerge`, at any setting (only the human
+  merges into the default branch)
 - changing `core.hooksPath`, including `git -c core.hooksPath=...`,
   `git -c core.hooksPath ...` and `git --config-env=core.hooksPath=...`, in any case
 
@@ -57,7 +59,13 @@ guard, not a security boundary: the token's permissions, the repository's rulese
 boundary. A token that can push can also merge its own pull request through the API, and
 no ruleset can stop that, because GitHub can't tell the agent's token from the human:
 this guard's merge refusal, each layer's ask on `gh api` and the human's review are what
-stop it. OpenCode and Kiro run no guard, so there the push prompt is the only check of
+stop it. A GraphQL merge whose query comes from a file (`gh api graphql --input f`,
+`-F query=@f`) isn't seen either; the ask on `gh api` still prompts. The guard checks the
+branch name, not where the push lands: `git push origin <b>` follows `remote.origin.push`
+(a refspec such as `refs/heads/<b>:refs/heads/main`) and the remote's URL, which it
+doesn't read, and it doesn't refuse `git config remote.origin.push ...`. On GitHub the
+default-branch ruleset is the boundary for that; a repository without the rulesets has
+none. OpenCode and Kiro run no guard, so there the push prompt is the only check of
 the marker and the branch. A wrapper can skip the pre-commit hook, so the `--no-verify`
 catch matters; a breach is a visible rule violation, not an accident. OpenCode's
 template denies `.env` shell commands by a text pattern instead (also not a boundary).
@@ -84,13 +92,15 @@ MESSAGE_OPTS = ("-m", "--message", "-F", "--file")
 PUSH_REFUSED = ("Don't push. Only the orchestrator pushes its own issue branch, as the plain "
                 "`git push -u origin <current branch>` under the project's push opt-in "
                 "(AGENT_KIT_PUSH=1 and an environment marker); the human merges.")
-MERGE_REFUSED = ("Don't merge a pull request (gh pr merge, or a gh api call to a /merge path). "
-                 "Only the human merges into the default branch.")
+MERGE_REFUSED = ("Don't merge a pull request (gh pr merge, a gh api call to a /merge path, or a "
+                 "gh api graphql merge mutation). Only the human merges into the default branch.")
 RAW_RISK = (
     (re.compile(r"(?:^|[;&|()\s])git\s+push(?:[\s;&|()]|$)", re.IGNORECASE), PUSH_REFUSED),
     (re.compile(r"(?:^|[;&|()\s])gh\s+(?:\S+\s+)*pr\s+merge(?:[\s;&|()]|$)", re.IGNORECASE),
      MERGE_REFUSED),
     (re.compile(r"(?:^|[;&|()\s])gh\s+(?:\S+\s+)*api\s.*/merge\b", re.IGNORECASE), MERGE_REFUSED),
+    (re.compile(r"(?:^|[;&|()\s])gh\s+(?:\S+\s+)*api\s.*(?:mergePullRequest|enablePullRequestAutoMerge)",
+                re.IGNORECASE), MERGE_REFUSED),
     (re.compile(r"--no-ver", re.IGNORECASE),
      "Never skip git hooks (--no-verify). If a hook blocks you, fix the cause or ask the human."),
     (re.compile(r"core\.hookspath", re.IGNORECASE),
@@ -157,8 +167,12 @@ def strip_prefix(tokens):
     return tokens
 
 
+MERGE_MUTATIONS = re.compile(r"mergePullRequest|enablePullRequestAutoMerge", re.IGNORECASE)
+
+
 def merges_pull_request(tokens) -> bool:
-    """True for `gh pr merge ...` and a `gh api` call whose path ends in `/merge`."""
+    """True for `gh pr merge ...`, a `gh api` call whose path ends in `/merge` (before any
+    `?query` or `#fragment`), and a `gh api graphql` call naming a merge mutation."""
     tokens = strip_prefix(tokens)
     if not tokens or tokens[0].rsplit("/", 1)[-1] != "gh":
         return False
@@ -167,10 +181,14 @@ def merges_pull_request(tokens) -> bool:
     if any(words[i:i + 2] == ["pr", "merge"] for i in range(len(words))):
         return True
     if "api" in tokens[1:]:
-        for token in tokens[tokens.index("api") + 1:]:
-            path = token.split("?", 1)[0].rstrip("/")
+        rest = tokens[tokens.index("api") + 1:]
+        for token in rest:
+            path = re.split(r"[?#]", token, maxsplit=1)[0].rstrip("/")
             if path.endswith("/merge"):
                 return True
+        # `gh api graphql -f query='mutation { mergePullRequest(...) }'`, in any argument.
+        if any(MERGE_MUTATIONS.search(token) for token in rest):
+            return True
     return False
 
 

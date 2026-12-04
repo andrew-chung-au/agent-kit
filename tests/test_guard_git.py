@@ -263,7 +263,9 @@ class GuardGitTest(unittest.TestCase):
         for text in ("AGENT_KIT_PUSH=1", "CLAUDE_CODE_REMOTE=true", "CODESPACES=true",
                      "AGENT_KIT_SANDBOX=1", "claude/", "issue-[1-9][0-9]*(-[a-z0-9]+)*",
                      "`AGENT_KIT_CLOUD_PUSH`", "no longer read", "gh pr merge",
-                     "merge its own pull request through the API", "OpenCode and Kiro run no guard"):
+                     "merge its own pull request through the API", "OpenCode and Kiro run no guard",
+                     "mergePullRequest", "enablePullRequestAutoMerge", "remote.origin.push",
+                     "the default-branch ruleset is the boundary"):
             self.assertIn(text, doc)
 
     # Merging a pull request: refused at any setting.
@@ -272,6 +274,11 @@ class GuardGitTest(unittest.TestCase):
         "gh pr merge 12", "gh pr merge --merge 12", "gh -R o/r pr merge 12", "FOO=1 gh pr merge",
         "gh api repos/o/r/pulls/12/merge -X PUT", "gh api --method PUT repos/o/r/pulls/12/merge",
         "gh api repos/o/r/pulls/12/merge/", "git status && gh pr merge 12",
+        # #257 fix round (F-257-3): a URL fragment or query after /merge, and GraphQL mutations.
+        "gh api -X PUT repos/o/r/pulls/5/merge#x", "gh api -X PUT 'repos/o/r/pulls/5/merge?x=1'",
+        "gh api graphql -f query='mutation { mergePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }'",
+        "gh api graphql -f query='mutation { enablePullRequestAutoMerge(input: {pullRequestId: \"x\"}) { clientMutationId } }'",
+        "gh api graphql -f 'query=mutation{MERGEPULLREQUEST(input:{})}'",
     ]
 
     def test_pull_request_merge_refused_at_any_setting(self):
@@ -284,7 +291,9 @@ class GuardGitTest(unittest.TestCase):
                     self.assertIn("Don't merge a pull request", result.stderr)
 
     def test_merge_refused_in_the_raw_scan(self):
-        for command in ('gh pr merge 12 "', 'gh api repos/o/r/pulls/12/merge "'):
+        for command in ('gh pr merge 12 "', 'gh api repos/o/r/pulls/12/merge "',
+                        'gh api repos/o/r/pulls/12/merge#x "',
+                        "gh api graphql -f query='mutation { mergePullRequest(x) } \""):
             with self.subTest(command=command):
                 result = self.run_command(command)
                 self.assertEqual(result.returncode, 2, result.stderr)
@@ -292,7 +301,9 @@ class GuardGitTest(unittest.TestCase):
 
     def test_other_gh_calls_are_not_merges(self):
         for command in ("gh pr view 12", "gh pr list", "gh api repos/o/r/pulls/12",
-                        "gh api repos/o/r/merges-report", "gh issue view 12"):
+                        "gh api repos/o/r/merges-report", "gh issue view 12",
+                        "gh api graphql -f query='{ viewer { login } }'",
+                        "gh api 'repos/o/r/pulls/12#merge'"):
             with self.subTest(command=command):
                 self.assertEqual(self.run_command(command).returncode, 0, command)
 

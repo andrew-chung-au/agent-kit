@@ -563,6 +563,30 @@ class CloseCheckTest(CloseBase):
         self.git("commit", "-q", "-m", "late record")
         self.assert_refused(self.run_script("7"), "HEAD is not an ancestor of the Merge commit")
 
+    # #257 fix round (F-257-4): the HEAD check needs HEAD on the issue's own branch.
+
+    def test_default_branch_refused(self):
+        # Local main sits at the merge commit, so HEAD is its ancestor; the branch check refuses.
+        self.git("checkout", "-q", "main")
+        self.assert_refused(self.run_script("7"), "HEAD is not on issue 7's branch")
+        self.assertIn("'main'", self.run_script("7").stderr)
+
+    def test_detached_head_refused(self):
+        self.git("checkout", "-q", "--detach", "issue-7")
+        self.assert_refused(self.run_script("7"), "HEAD is not on issue 7's branch")
+
+    def test_another_issues_branch_refused(self):
+        self.git("checkout", "-q", "-b", "issue-70")
+        self.assert_refused(self.run_script("7"), "HEAD is not on issue 7's branch")
+        self.git("checkout", "-q", "-b", "issue-8-x", "issue-7")
+        self.assert_refused(self.run_script("7"), "HEAD is not on issue 7's branch")
+
+    def test_slugged_and_cloud_branches_accepted(self):
+        for branch in ("issue-7-close-check", "claude/session-x"):
+            with self.subTest(branch=branch):
+                self.git("checkout", "-q", "-b", branch, "issue-7")
+                self.close_ok(STANDARD)
+
     def test_not_planned_closes_in_a_dirty_tree(self):
         (self.proj / "work.txt").write_text("changed\n", encoding="utf-8")
         (self.proj / "untracked.txt").write_text("x\n", encoding="utf-8")
