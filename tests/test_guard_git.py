@@ -267,9 +267,16 @@ class GuardGitTest(unittest.TestCase):
                      "mergePullRequest", "enablePullRequestAutoMerge", "remote.origin.push",
                      "the default-branch ruleset is the boundary",
                      # #257 fix round 3: redirections refused, keywords and wrappers a known gap.
-                     "gh pr 2>/dev/null merge", "Shell keywords and wrappers `strip_prefix` doesn't know"):
+                     "gh pr 2>/dev/null merge", "Shell keywords and wrappers `strip_prefix` doesn't know",
+                     # #257 fix round 4 (F-257-18): the gap names #264 and its other forms.
+                     "#264 covers these", "`git push>log origin main`", "a path before the command"):
             self.assertIn(text, doc)
+        self.assertNotIn("a follow-up issue", doc)
+        self.assertNotIn("F-257-14", doc)
         self.assertNotIn("never misses one", GUARD.read_text(encoding="utf-8"))
+        # F-257-15: the glued separator is split, not read as "leaning to refusing".
+        self.assertNotIn("glued to `;`, `|` or `)` is read as a redirection",
+                         " ".join(GUARD.read_text(encoding="utf-8").split()))
 
     # Merging a pull request: refused at any setting.
 
@@ -294,6 +301,11 @@ class GuardGitTest(unittest.TestCase):
         "gh pr >|x merge 5", "gh pr 2>&- merge 5", "gh pr <in merge 5", ">x gh pr merge 5",
         "gh pr --repo o/r >x merge 5", "gh pr 'merge'>x 5",
         "git status && gh pr 2>/dev/null merge 5",
+        # #257 fix round 4 (F-257-15): a redirection glued to the separator before `gh`.
+        "true;>x gh pr merge 5", "true&&>x gh pr merge 5", "true|>x gh pr merge 5",
+        "true\n>x gh pr merge 5", "true||>x gh pr merge 5", "true;2>x gh pr merge 5",
+        "true;<in gh pr merge 5", "true;&>x gh pr merge 5", "true&>x;>y gh pr merge 5",
+        "(true)>x;>y gh pr merge 5",
     ]
 
     def test_pull_request_merge_refused_at_any_setting(self):
@@ -332,7 +344,12 @@ class GuardGitTest(unittest.TestCase):
                         # `merge`, or `merge` is a redirection's target or a quoted word.
                         "gh pr view 5 2>&1 | grep merge", "gh pr view 5 > out.txt",
                         "gh pr view 5 --json 'a>merge'", "gh pr > merge 5", "gh pr view 5 >merge",
-                        "gh pr list 2>/dev/null", "gh pr -R o/r view 5 2>&1"):
+                        "gh pr list 2>/dev/null", "gh pr -R o/r view 5 2>&1",
+                        # F-257-15's split keeps a separator glued to a redirection apart.
+                        "true;>x gh pr view 5", "true&&>x gh pr list --search merge",
+                        "gh pr view 5|>x grep merge", "make test&>x;gh pr view 5",
+                        # bash reads `&>` as a redirection of `true`, so gh never runs.
+                        "true&>x gh pr merge 5"):
             with self.subTest(command=command):
                 self.assertEqual(self.run_command(command).returncode, 0, command)
 

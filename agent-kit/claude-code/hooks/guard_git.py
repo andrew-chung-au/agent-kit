@@ -57,9 +57,10 @@ Known gaps (documented, not fixed): wrappers and indirection the parser can't se
 globs such as `cat .e*`, variables such as `f=.env; cat $f`, and a command that never
 names `.env` but reads it, such as `cat *` in a folder that has one). Shell keywords and
 wrappers `strip_prefix` doesn't know, such as `time`, `nohup`, `env -i`, `{`, `!` and
-`$'...'` quoting, get past every check (`time git push origin main`); a follow-up issue
-covers them (F-257-14). This is a habit
-guard, not a security boundary: the token's permissions, the repository's rulesets
+`$'...'` quoting, get past every check (`time git push origin main`), and so do a
+redirection glued after the subcommand (`git push>log origin main`) and, in the raw scan
+of a command that can't be parsed, a path before the command (`/usr/bin/git push`);
+#264 covers these. This is a habit guard, not a security boundary: the token's permissions, the repository's rulesets
 (`environments/local-sandbox/rulesets/`), the git hooks and the human's review are the
 boundary. A token that can push can also merge its own pull request through the API, and
 no ruleset can stop that, because GitHub can't tell the agent's token from the human:
@@ -157,10 +158,14 @@ def segments_without_redirections(command: str):
     `<` and `>` are read as operators here, so `gh pr 2>/dev/null merge 5`,
     `gh pr merge>out.txt 5` and `gh pr<<<y merge 5` give `gh pr merge 5`, the words bash
     passes to gh. A redirection drops its operator (`>`, `>>`, `>&`, `&>`, `>|`, `<<<`),
-    the file-descriptor word before it (`2`, `{fd}`) and the word after it. Both lean to
-    refusing: a digit word before an operator is dropped even with a space between them,
-    and an operator glued to `;`, `|` or `)` is read as a redirection, not a separator.
-    Quoted `<` and `>` stay in their word. Returns None if the command can't be parsed.
+    the file-descriptor word before it (`2`, `{fd}`) and the word after it. A digit word
+    before an operator is dropped even with a space between them, which leans to refusing.
+    shlex joins a separator and a redirection written together (`;>`, `&&>`, `|>`, a
+    newline then `>`) into one token; such a token is split at its first `<` or `>` (an
+    `&` right before `>` stays with the redirection, as in `&>`), so the part before still
+    separates the simple commands (#257, F-257-15): `true;>x gh pr merge 5` gives
+    `true` and `gh pr merge 5`. Quoted `<` and `>` stay in their word. Returns None if the
+    command can't be parsed.
     """
     lexer = shlex.shlex(command, posix=True, punctuation_chars=OPERATOR_CHARS + REDIRECT_CHARS)
     lexer.whitespace = " \t\r"
@@ -174,6 +179,14 @@ def segments_without_redirections(command: str):
     for token in tokens:
         operator = bool(token) and all(ch in OPERATOR_CHARS + REDIRECT_CHARS for ch in token)
         if operator and any(ch in REDIRECT_CHARS for ch in token):
+            start = min(token.index(ch) for ch in REDIRECT_CHARS if ch in token)
+            if start and token[start - 1] == "&" and token[start] == ">":
+                start -= 1
+            if start:
+                # A separator glued to the redirection (F-257-15): end the simple command.
+                if current:
+                    result.append(current)
+                current = []
             if current and FD_WORD.fullmatch(current[-1]):
                 current.pop()
             skip_target = True
