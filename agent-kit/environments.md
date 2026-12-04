@@ -77,7 +77,7 @@ Once per repository, on GitHub, for a sandbox whose agent should push its issue 
   - `tags.json`: tag creation, update and deletion are refused.
   - `issue-branches.json`: a force-push to an `issue-*` or `claude/*` branch is refused, so the agent's branch history can't be rewritten on GitHub (D-257-3). Deleting such a branch after its merge stays allowed.
 
-  None has a bypass actor, because GitHub can't tell your token from the agent's: both act as the owner. So the rulesets bind you too. To cut a release, switch the tag ruleset off (Settings, Rules, Rulesets, "agent-kit: tags", Enforcement status: Disabled), push the tag, then set it back to Active.
+  None has a bypass actor, because GitHub can't tell your token from the agent's: both act as the owner. So the rulesets bind you too. To cut a release, switch the tag ruleset off (Settings, Rules, Rulesets, "agent-kit: tags", Enforcement status: Disabled), push the tag, then set it back to Active. The other-branches ruleset may also refuse branches created by Dependabot, GitHub Apps or workflows (not tested against GitHub), so check this when you apply it.
 - **The marker and the opt-in.** The dev container sets `AGENT_KIT_SANDBOX=1` in its `containerEnv` (a `.devcontainer/` change only you make), and the project sets `AGENT_KIT_PUSH=1` (for Claude Code in `.claude/settings.json` `env`).
 - **Check it once** with the task file `_human-tasks/2026-12-03T1900Z-human-task-257-engineer-sandbox-push-setup.md`, which records each refused and allowed case.
 

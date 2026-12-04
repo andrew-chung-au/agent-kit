@@ -132,7 +132,7 @@ How found: .scratch/qa-198-probe.py, case 3.
 
 Where an unfixed finding goes (`process.md`, Lifecycle step 8): at or above `FINDINGS_TO_ISSUE_AT` (default `C`), an unlabelled draft issue; below it, one entry in `_docs/records/findings/<issue>.json`. A finding the human shipped gets its follow-up issue and is not logged; a fixed finding is not logged. Debt is a finding with `Category: debt`. `Group:` names one problem: QA runs `make findings` first and reuses a listed slug that fits.
 
-The orchestrator writes the file once, at close, after the last QA PASS, from the QA comments' finding blocks, and never edits it. The `group` is QA's, copied unchanged.
+The orchestrator writes the file once, in Lifecycle step 8, after the last QA PASS, from the last QA comments' finding blocks, commits it on the issue branch before the pull request is readied, so it lands in the work's pull request, and never edits it. The `group` is QA's, copied unchanged.
 
 ```
 {"issue": 199, "logged": "2026-11-22T21:40Z", "findings": [{"id": "F-199-2", "impact": "L", ... "how_found": "First QA launch."}]}
