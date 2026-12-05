@@ -7,7 +7,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # full history, so verify can diff against the pushed range
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
       - run: if grep -q '^install:' Makefile; then make install; fi
-      - run: make verify
+      - run: make verify BASE="${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || github.event.before }}"

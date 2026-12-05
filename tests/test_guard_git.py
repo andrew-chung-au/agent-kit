@@ -52,7 +52,7 @@ class GuardGitTest(unittest.TestCase):
         cls.git("add", "README.md")
         cls.git("commit", "-q", "-m", "initial")
         for branch in ("claude/x", "feature", "issue-12-x", "issue-12-maintain-docs",
-                       "issue-12/x", "issue-0", "issue-7"):
+                       "issue-12/x", "issue-0", "issue-7", "issue-1"):
             cls.git("branch", branch)
 
     @classmethod
@@ -553,6 +553,168 @@ class GuardGitTest(unittest.TestCase):
         self.assertIn(".env", doc)
         self.assertIn("Known gaps", doc)
         self.assertIn("bash -c", doc)
+
+    # Issue #266: a backslash-newline line continuation is joined, as bash joins it.
+    # `\\\n` below is a backslash followed by a newline in the command text.
+
+    NO_VERIFY = "Never skip git hooks"
+    BROAD_ADD = "Stage explicit paths only"
+    COMMIT_ALL = "git commit -a"
+    HOOKS_PATH = "core.hooksPath"
+    PUSH = "Don't push"
+    MERGE = "Don't merge a pull request"
+
+    CONTINUED_REFUSED = [
+        # C1: a continuation between words.
+        ("git commit -m x \\\n  --no-verify", NO_VERIFY),
+        ("git commit \\\n  --no-verify -m x", NO_VERIFY),
+        ("git commit -m x \\\n  -n", NO_VERIFY),
+        ("git commit \\\n  -am x", COMMIT_ALL),
+        ("git add \\\n  -A", BROAD_ADD),
+        ("git add \\\n  .", BROAD_ADD),
+        ("git -c \\\n  core.hooksPath=/x commit -m x", HOOKS_PATH),
+        ("git \\\n  push origin main", PUSH),
+        ("git push \\\n  origin main", PUSH),
+        ("gh pr \\\n  merge 5", MERGE),
+        ("gh \\\n  pr merge 5", MERGE),
+        ("gh pr -R o/r \\\n  merge 5", MERGE),
+        ("gh api -X PUT \\\n  repos/o/r/pulls/5/merge", MERGE),
+        # C2: a continuation inside a word joins it, also inside double quotes.
+        ("git com\\\nmit --no-verify -m x", NO_VERIFY),
+        ("git commit --no-\\\nverify -m x", NO_VERIFY),
+        ("git ad\\\nd -A", BROAD_ADD),
+        ("gh pr mer\\\nge 5", MERGE),
+        ("git pu\\\nsh origin main", PUSH),
+        ('git "com\\\nmit" --no-verify -m x', NO_VERIFY),
+        # C3: several continuations, chains, a subshell and a redirection.
+        ("git commit \\\n  -m x \\\n  --no-verify", NO_VERIFY),
+        ("true && \\\n  git add -A", BROAD_ADD),
+        ("git status; \\\n  gh pr merge 5", MERGE),
+        ("(gh pr \\\n  merge 5)", MERGE),
+        ("gh pr 2>/dev/null \\\n  merge 5", MERGE),
+        # C4: a plain newline separates; an escaped backslash before a newline isn't a continuation.
+        ("git status\ngit add -A", BROAD_ADD),
+        ("echo x \\\\\ngit add -A", BROAD_ADD),
+        # C11: a backslash-newline ending a comment is not a continuation; `#` inside a word
+        # or quotes doesn't start a comment.
+        ("echo a # note \\\ngit add -A", BROAD_ADD),
+        ("true # x \\\ngh pr merge 5", MERGE),
+        ("git commit -m a#b \\\n  --no-verify", NO_VERIFY),
+        ("true;# x \\\ngit add -A", BROAD_ADD),
+        ("echo a # note \\\n  git add -A", BROAD_ADD),
+        ("git commit -m a\\ #b \\\n  --no-verify", NO_VERIFY),
+        ('git commit -m "a #b" \\\n  --no-verify', NO_VERIFY),
+        ("git commit -m a\\\n#b \\\n  --no-verify", NO_VERIFY),
+    ]
+
+    def test_continued_commands_refused(self):
+        self.checkout("issue-12-x")
+        for command, message in self.CONTINUED_REFUSED:
+            with self.subTest(command=command):
+                result = self.run_command(command)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("Blocked by the agent kit", result.stderr)
+                self.assertIn(message, result.stderr)
+                self.assertNotIn("could not be parsed", result.stderr)
+
+    CONTINUED_ALLOWED = [
+        # C4: inside single quotes bash keeps both characters; a plain newline separates.
+        "git commit -m 'a \\\n --no-verify'",
+        "echo 'gh pr \\\n merge 5'",
+        "git status\ngit log",
+        # C6: commands allowed today stay allowed when continued.
+        "git commit \\\n  -m x",
+        "git log \\\n  --oneline",
+        "gh pr view 5 \\\n  --json state",
+        "make verify \\\n  > .scratch/x.log 2>&1",
+        "HUMAN_APPROVED=1 git commit \\\n  -m x",
+    ]
+
+    def test_continued_commands_allowed(self):
+        self.checkout("issue-12-x")
+        for command in self.CONTINUED_ALLOWED:
+            with self.subTest(command=command):
+                result = self.run_command(command)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stderr, "")
+
+    def test_raw_scan_joins_continuations(self):
+        # C5: an unclosed quote sends the command to the raw scan, which reads the joined text.
+        for command, message in (("git add \\\n  -A 'x", self.BROAD_ADD),
+                                 ("gh pr \\\n  merge 5 'x", self.MERGE),
+                                 ("git \\\n  push origin main 'x", self.PUSH)):
+            with self.subTest(command=command):
+                result = self.run_command(command)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(message, result.stderr)
+                self.assertIn("could not be parsed", result.stderr)
+        result = self.run_command("git status \\\n  --short 'x")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_raw_scan_sees_a_continuation_after_an_apostrophe_heredoc(self):
+        # F-266-1: an apostrophe in a heredoc body leaves a single quote open, so the join
+        # stops; the raw scan also reads the text with every backslash-newline removed.
+        heredoc = "cat <<EOF\nit's done\nEOF\n"
+        message = "git commit -F - <<'EOF'\ndon't\nEOF\n"
+        for command, reason in ((heredoc + "git \\\n  push origin main", self.PUSH),
+                                (heredoc + "git add \\\n  -A", self.BROAD_ADD),
+                                (heredoc + "git commit -m x \\\n  --no-verify", self.NO_VERIFY),
+                                (message + "git add \\\n  -A", self.BROAD_ADD),
+                                (message + "gh pr \\\n  merge 5", self.MERGE)):
+            with self.subTest(command=command):
+                result = self.run_command(command)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(reason, result.stderr)
+                self.assertIn("could not be parsed", result.stderr)
+        # The raw scan has no pattern for `git commit -n`, so after such a heredoc the
+        # continued form gets exactly the one-line form's result.
+        continued = heredoc + "git commit -m x \\\n  -n"
+        self.assertEqual(self.run_command(continued).returncode,
+                         self.run_command(heredoc + "git commit -m x -n").returncode)
+        for command in (message + "git log \\\n  --oneline",
+                        message + "git status --short",
+                        heredoc + "git add \\\n  README.md"):
+            with self.subTest(command=command):
+                result = self.run_command(command)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stderr, "")
+
+    def test_continued_push_gets_the_one_line_result(self):
+        # C7: the opt-in stays exactly as narrow; a continued push matches its one-line form.
+        self.checkout("issue-1")
+        for command, allowed in (("git push -u origin \\\n  issue-1", True),
+                                 ("git push origin \\\n  main", False),
+                                 ("git push --force \\\n  origin issue-1", False),
+                                 ("git push origin issue-1 \\\n  && git push origin main", False)):
+            with self.subTest(command=command):
+                one_line = " ".join(command.replace("\\\n", " ").split())
+                result = self.run_command(command, SANDBOX)
+                self.assertEqual(result.returncode, self.run_command(one_line, SANDBOX).returncode)
+                if allowed:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stderr, "")
+                else:
+                    self.assert_push_blocked(result)
+
+    def test_env_file_refused_across_a_continuation(self):
+        # C8
+        for command in ("cat \\\n.env", "cat \\\n  .env"):
+            with self.subTest(command=command):
+                result = self.run_command(command)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("don't open, print or copy `.env` files", result.stderr)
+        for command in ("cat \\\n.env.example", "cat \\\n  .env.example"):
+            with self.subTest(command=command):
+                self.assertEqual(self.run_command(command).returncode, 0)
+
+    def test_hook_docstring_describes_continuations(self):
+        # C12: the docstring states the join and names the continuation forms left open.
+        doc = " ".join(GUARD.read_text(encoding="utf-8").split('"""')[1].split())
+        for text in ("a backslash-newline outside single quotes and comments is joined before any check, as bash does",
+                     "A line continuation inside a heredoc body"):
+            self.assertIn(text, doc)
+        known_gaps = doc[doc.index("Known gaps"):]
+        self.assertIn("A line continuation inside a heredoc body", known_gaps)
 
 
 if __name__ == "__main__":
