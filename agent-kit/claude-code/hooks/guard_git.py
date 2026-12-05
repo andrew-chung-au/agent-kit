@@ -20,6 +20,15 @@ Blocks, with the reason and the allowed alternative:
 - changing `core.hooksPath`, including `git -c core.hooksPath=...`,
   `git -c core.hooksPath ...` and `git --config-env=core.hooksPath=...`, in any case
 
+Line continuations (#266): a backslash-newline outside single quotes and comments is
+joined before any check, as bash does, so every check (the parsed ones and the raw scan)
+sees the line bash runs: `gh pr` and `merge 5` written on two lines with a backslash
+ending the first are read as `gh pr merge 5`, and a backslash-newline inside a word or
+double quotes joins the word. A backslash-newline inside single quotes stays, as bash
+keeps it; one ending a comment (an unquoted `#` at the start of a word) is not a
+continuation, so the next line stays its own command; an escaped backslash before a
+newline is not one either.
+
 Fails closed: invalid JSON, an unexpected payload, or an internal error exits 2 with a
 message. `claude-code/settings.json` registers the hook as
 `python3 .../guard_git.py || exit 2`, so a crash blocks instead of letting the command run.
@@ -60,7 +69,9 @@ wrappers `strip_prefix` doesn't know, such as `time`, `nohup`, `env -i`, `{`, `!
 `$'...'` quoting, get past every check (`time git push origin main`), and so do a
 redirection glued after the subcommand (`git push>log origin main`) and, in the raw scan
 of a command that can't be parsed, a path before the command (`/usr/bin/git push`);
-#264 covers these. This is a habit guard, not a security boundary: the token's permissions, the repository's rulesets
+#264 covers these. A line continuation inside a heredoc body or inside a string that a
+shell runs later (`bash -c '...'`, `eval`) is read as the rest of the command text, not
+as the shell that runs it would read it. This is a habit guard, not a security boundary: the token's permissions, the repository's rulesets
 (`environments/local-sandbox/rulesets/`), the git hooks and the human's review are the
 boundary. A token that can push can also merge its own pull request through the API, and
 no ruleset can stop that, because GitHub can't tell the agent's token from the human:
@@ -119,6 +130,69 @@ RAW_RISK = (
     (re.compile(r"\.env(?!\.example)(?:$|[\s;&|)'\"])", re.IGNORECASE),
      "don't open, print or copy `.env` files from the shell. Use `.env.example`, or ask the human."),
 )
+
+
+# The characters after which an unquoted `#` starts a word, and so a comment.
+WORD_BREAKS = " \t\n;&|()<>"
+
+
+def join_continuations(command: str) -> str:
+    """Remove each backslash-newline pair that bash reads as a line continuation (#266).
+
+    bash removes a backslash followed by a newline before it splits the line into words,
+    unquoted or inside double quotes. It keeps both characters inside single quotes, and
+    in a comment (an unquoted `#` at the start of a word, up to the newline), where the
+    newline still ends the comment. An escaped backslash (`\\\\`) is not a continuation.
+    The text is read once, left to right, so a pair removed before a `#` decides whether
+    that `#` starts a word, as in bash (`a\\<newline>#b` is the word `a#b`). A backslash
+    right before the newline that ends a comment is dropped and the newline kept, so the
+    next line stays its own command for segments(), as bash runs it (shlex would read the
+    pair as an escaped newline and glue it to the next word). Everything else is returned
+    unchanged; an unclosed quote keeps its text as it is.
+    """
+    out = []
+    quote = None
+    comment = False
+    word_start = True
+    i, length = 0, len(command)
+    while i < length:
+        ch = command[i]
+        if comment:
+            if ch == "\\" and command[i + 1:i + 2] == "\n":
+                # bash ignores the comment, so the backslash means nothing; dropped, it
+                # can't make the newline part of a word for segments().
+                i += 1
+                continue
+            out.append(ch)
+            comment = ch != "\n"
+            word_start = not comment
+            i += 1
+            continue
+        if quote == "'":
+            out.append(ch)
+            if ch == "'":
+                quote = None
+            i += 1
+            continue
+        if ch == "\\":
+            if command[i + 1:i + 2] == "\n":
+                i += 2
+                continue
+            out.append(command[i:i + 2])
+            word_start = False
+            i += 2
+            continue
+        if quote == '"':
+            if ch == '"':
+                quote = None
+        elif ch in "'\"":
+            quote = ch
+        elif ch == "#" and word_start:
+            comment = True
+        out.append(ch)
+        word_start = quote is None and not comment and ch in WORD_BREAKS
+        i += 1
+    return "".join(out)
 
 
 def segments(command: str):
@@ -456,6 +530,8 @@ def check(sub: str, args) -> str | None:
 
 
 def run_checks(command: str) -> None:
+    # Every reading below, the raw scan included, sees the line bash runs (#266).
+    command = join_continuations(command)
     parsed = segments(command)
     if parsed is None:
         for pattern, reason in RAW_RISK:

@@ -153,6 +153,15 @@ class AdapterSubprocessTest(unittest.TestCase):
         self.assertEqual(data["decision"], "deny")
         self.assertIn("explicit paths", data.get("reason", "").lower())
 
+    def test_continued_commands_are_denied(self):  # #266 C9
+        # A backslash-newline continuation is joined by the shared guard, as bash joins it.
+        for command, reason in (("gh pr \\\n merge 5", "merge"), ("git add \\\n -A", "explicit paths")):
+            with self.subTest(command=command):
+                code, data, _ = self.run_adapter(self.make_payload("run_command", command))
+                self.assertEqual(code, 0)
+                self.assertEqual(data["decision"], "deny")
+                self.assertIn(reason, data.get("reason", "").lower())
+
     def test_commit_all_flag_is_denied(self):
         code, data, _ = self.run_adapter(self.make_payload("run_command", "git commit -a -m 'wip'"))
         self.assertEqual(code, 0)
