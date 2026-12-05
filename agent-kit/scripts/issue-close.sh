@@ -133,7 +133,7 @@ if state != "OPEN":
 
 HEX = r"[0-9a-f]{7,40}"
 HASH_LINE = re.compile(r"Body sha256: ([0-9a-f]{64})")
-PROPOSED = re.compile(r"^Proposed tier:[ \t]*(.*?)[ \t]*$", re.M)
+PROPOSED = re.compile(r"Proposed tier:[ \t]*(.*?)[ \t]*$")
 TIERS = ("light", "standard", "heavy")
 
 def body_digest(text):
@@ -151,8 +151,13 @@ def recorded_hash(text):
 
 def proposed_tier(text):
     # The value of the first `Proposed tier:` line, or None when the comment has none.
-    match = PROPOSED.search(text)
-    return match.group(1) if match else None
+    # splitlines() reads CRLF and bare CR as line endings, as recorded_hash does, so a
+    # carriage return is never kept in the value and a bare-CR line is still found.
+    for line in text.splitlines():
+        match = PROPOSED.fullmatch(line)
+        if match:
+            return match.group(1)
+    return None
 
 def line_value(body, label, pattern=r".+"):
     match = re.search(r"^" + re.escape(label) + r": (" + pattern + r")[ \t]*$", body, re.M)

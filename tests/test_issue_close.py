@@ -502,6 +502,22 @@ class ProposalTierTest(CloseBase):
                 self.close_ok([pm_record("standard", body=body), engineer(2), qa_pass(3), close_comment(4)],
                               body=body)
 
+    def test_a_crlf_proposal_is_read_for_heavy_and_standard(self):
+        for tier in ("heavy", "standard"):
+            with self.subTest(line_ending="CRLF", tier=tier):
+                record = pm_record(tier)
+                record["body"] = record["body"].replace("\n", "\r\n")
+                comments = [record, engineer(2), qa_pass(3), close_comment(4)]
+                if tier == "heavy":
+                    self.refuse_view(comments, "needs 2 owner QA PASS")
+                else:
+                    self.close_ok(comments)
+
+    def test_a_bare_cr_heavy_proposal_is_not_dropped(self):
+        record = pm_record("heavy")
+        record["body"] = record["body"].replace("\n", "\r")
+        self.refuse_view([record, engineer(2), qa_pass(3), close_comment(4)], "needs 2 owner QA PASS")
+
 
 class UnprovenTierTest(CloseBase):
     """#219 C3: no owner PM: comment names the body's hash, so CLOSE_UNPROVEN_TIER decides."""
