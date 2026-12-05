@@ -651,6 +651,34 @@ class GuardGitTest(unittest.TestCase):
         result = self.run_command("git status \\\n  --short 'x")
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_raw_scan_sees_a_continuation_after_an_apostrophe_heredoc(self):
+        # F-266-1: an apostrophe in a heredoc body leaves a single quote open, so the join
+        # stops; the raw scan also reads the text with every backslash-newline removed.
+        heredoc = "cat <<EOF\nit's done\nEOF\n"
+        message = "git commit -F - <<'EOF'\ndon't\nEOF\n"
+        for command, reason in ((heredoc + "git \\\n  push origin main", self.PUSH),
+                                (heredoc + "git add \\\n  -A", self.BROAD_ADD),
+                                (heredoc + "git commit -m x \\\n  --no-verify", self.NO_VERIFY),
+                                (message + "git add \\\n  -A", self.BROAD_ADD),
+                                (message + "gh pr \\\n  merge 5", self.MERGE)):
+            with self.subTest(command=command):
+                result = self.run_command(command)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(reason, result.stderr)
+                self.assertIn("could not be parsed", result.stderr)
+        # The raw scan has no pattern for `git commit -n`, so after such a heredoc the
+        # continued form gets exactly the one-line form's result.
+        continued = heredoc + "git commit -m x \\\n  -n"
+        self.assertEqual(self.run_command(continued).returncode,
+                         self.run_command(heredoc + "git commit -m x -n").returncode)
+        for command in (message + "git log \\\n  --oneline",
+                        message + "git status --short",
+                        heredoc + "git add \\\n  README.md"):
+            with self.subTest(command=command):
+                result = self.run_command(command)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stderr, "")
+
     def test_continued_push_gets_the_one_line_result(self):
         # C7: the opt-in stays exactly as narrow; a continued push matches its one-line form.
         self.checkout("issue-1")

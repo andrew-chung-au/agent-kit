@@ -34,7 +34,9 @@ message. `claude-code/settings.json` registers the hook as
 `python3 .../guard_git.py || exit 2`, so a crash blocks instead of letting the command run.
 When the command cannot be parsed, a raw scan still blocks the high-risk patterns (`git
 push`, `gh pr merge`, a `gh api` `/merge` path, `--no-ver`, `core.hooksPath`, broad
-`git add`, `.env`).
+`git add`, `.env`). It reads the joined text and also the text with every
+backslash-newline removed, since a quote that never closes (an apostrophe in a heredoc
+body, such as `don't`) stops the join for the rest of the command.
 
 Agent push (opt-in, #257): a push is let through only when all of these hold:
 - `AGENT_KIT_PUSH=1` (the project opts in, for example in `.claude/settings.json` `env`);
@@ -534,8 +536,11 @@ def run_checks(command: str) -> None:
     command = join_continuations(command)
     parsed = segments(command)
     if parsed is None:
+        # An unclosed quote (an apostrophe in a heredoc body) stops the join, so the scan
+        # also reads the text with every backslash-newline removed (F-266-1). It only refuses.
+        stripped = command.replace("\\\n", "")
         for pattern, reason in RAW_RISK:
-            if pattern.search(command):
+            if pattern.search(command) or pattern.search(stripped):
                 print(f"Blocked by the agent kit: {reason} The command could not be parsed, so it "
                       "was checked for high-risk patterns; simplify it and try again.", file=sys.stderr)
                 sys.exit(2)
