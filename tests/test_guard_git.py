@@ -976,7 +976,6 @@ class GuardGitTest(unittest.TestCase):
     ]
     COMMENT_IN_SUBSTITUTION_ALLOWED = [
         "x=`echo #`; git status", "echo ${x:- #}; git log --oneline",
-        "x=`echo a`; true # git push origin main", "echo ${x}; true # gh pr merge 5",
     ]
 
     def test_a_hash_inside_backticks_or_braces_is_not_a_comment(self):
@@ -987,6 +986,42 @@ class GuardGitTest(unittest.TestCase):
         for command in self.COMMENT_IN_SUBSTITUTION_ALLOWED:
             with self.subTest(command=command):
                 self.assert_allowed(command)
+
+    NESTED_QUOTE_COMMENT_REFUSED = [  # #264 fix 2 (F-264-5): no comment after a substitution
+        ('echo "$(echo " #")";git push origin main', PUSH),
+        ('git commit -m "$(printf "%s #1" x)"; git push origin main', PUSH),
+        ('echo "`echo " #"`";gh pr merge 5', MERGE),
+        ('x="$(echo " #")"; gh pr merge 5', MERGE),
+        ("echo ${x:-$(echo }) #};git push origin main", PUSH),
+        ("echo ${x:-`echo }` #};git push origin main", PUSH),
+        # The continuation read with the same rule, and a kept comment that can't be parsed.
+        ('echo "$(echo " #")"; git commit -m x \\\n  --no-verify', NO_VERIFY),
+        ("x=$(date) # it's\ngit -C . push origin main", PUSH),
+    ]
+    NESTED_QUOTE_COMMENT_ALLOWED = [
+        'echo "$(echo " #")"; git status', 'git commit -m "$(printf "%s #1" x)"',
+        "x=$(git rev-parse HEAD) # note", "echo ${x:-a} # note", "x=`date` # note",
+        "true # git push origin main\nx=$(date)",
+    ]
+
+    def test_no_comment_is_dropped_after_a_substitution_opens(self):
+        self.checkout("issue-12-x")
+        for command, message in self.NESTED_QUOTE_COMMENT_REFUSED:
+            with self.subTest(command=command):
+                self.assert_refused(command, message=message)
+        for command in self.NESTED_QUOTE_COMMENT_ALLOWED:
+            with self.subTest(command=command):
+                self.assert_allowed(command)
+        # The over-refusal this causes, failing closed, is named in the docstring. The last
+        # two were fix 1's allowed controls; fix 2 keeps comments after a substitution.
+        for command, message in (("x=$(date) # then git push origin main", self.PUSH),
+                                 ("x=`echo a`; true # git push origin main", self.PUSH),
+                                 ("echo ${x}; true # gh pr merge 5", self.MERGE)):
+            with self.subTest(command=command):
+                self.assert_refused(command, message=message)
+        doc = " ".join(GUARD.read_text(encoding="utf-8").split('"""')[1].split())
+        over_refused = doc[doc.index("Over-refused by design"):doc.index("Line continuations")]
+        self.assertIn("x=$(date) # then git push origin main", over_refused)
 
     def test_commands_allowed_today_stay_allowed_wrapped_or_not(self):
         self.checkout("issue-12-x")

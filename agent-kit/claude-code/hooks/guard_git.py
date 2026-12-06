@@ -28,8 +28,10 @@ wrapper before it doesn't hide it: `time`, `if ...; then`, `do`, `{`, `!`, `copr
 assignment. Before the checks, `$'...'` is decoded as bash decodes ANSI-C quoting
 (hex, octal, `u` and `U` Unicode, control and letter escapes; decode_ansi_c) and
 `$"..."` is read as `"..."`, so `git $'push'` and its hex-escaped form are `git push`;
-an unquoted `#` comment is dropped, as bash ignores it (a `#` inside backticks or
-`${...}` doesn't start one). The git and gh checks read each
+an unquoted `#` comment is dropped, as bash ignores it, until a `$(`, a backtick or a
+`${` has appeared outside single quotes. After one, comments are kept and checked as
+words, because the guard's flat reading can't follow the quotes nested inside them; the
+command is also checked with every comment dropped, and either reading refuses. The git and gh checks read each
 simple command twice, as written and with its redirections removed, and refuse if either
 reading refuses, so a redirection glued to a word (`git push>log origin main`) doesn't
 hide it. The text inside backticks
@@ -41,7 +43,9 @@ forbidden subcommand as plain arguments, such as `echo git push origin main`,
 `man git push`, `rg git push`, `git log --grep git push` and `true &>x gh pr merge 5`
 (bash runs `true` with those words as arguments); a heredoc body line naming one, such
 as a commit message line `Refuse time git push origin main` or a backticked command in
-`git commit -F - <<'EOF'`, because heredoc bodies are read as commands. Quote the
+`git commit -F - <<'EOF'`, because heredoc bodies are read as commands; and a comment
+naming one after a `$(`, a backtick or a `${` earlier in the command, such as
+`x=$(date) # then git push origin main` (comments are kept there, above). Quote the
 words, or write the message to a file and use `git commit -F <file>`.
 
 Line continuations (#266): a backslash-newline outside single quotes and comments is
@@ -182,6 +186,11 @@ RAW_RISK = (
 WORD_BREAKS = " \t\n;&|()<>"
 
 
+def opens_substitution(text: str, i: int) -> bool:
+    """True when a `$(`, a backtick or a `${` starts at `text[i]` (F-264-5)."""
+    return text[i] == "`" or (text[i] == "$" and text[i + 1:i + 2] in ("(", "{"))
+
+
 def join_continuations(command: str) -> str:
     """Remove each backslash-newline pair that bash reads as a line continuation (#266).
 
@@ -195,16 +204,16 @@ def join_continuations(command: str) -> str:
     next line stays its own command for segments(), as bash runs it (shlex would read the
     pair as an escaped newline and glue it to the next word). Inside ANSI-C quoting
     (`$'...'`) a backslash escapes the next character, so `\\'` doesn't close it (#264).
-    A `#` inside an unquoted backtick substitution or `${...}` doesn't start a comment
-    (F-264-1), as normalize() reads it.
+    Once a `$(`, a backtick or a `${` has appeared outside single quotes, no later `#`
+    starts a comment (F-264-1, F-264-5), as in normalize(): this flat reading can't follow
+    the quotes nested inside them, so it fails closed and joins.
     Everything else is returned unchanged; an unclosed quote keeps its text as it is.
     """
     out = []
     quote = None
     comment = False
     word_start = True
-    backtick = False
-    braces = 0
+    opened = False
     i, length = 0, len(command)
     while i < length:
         ch = command[i]
@@ -246,6 +255,8 @@ def join_continuations(command: str) -> str:
         if quote == '"':
             if ch == '"':
                 quote = None
+            elif opens_substitution(command, i):
+                opened = True
         elif ch == "$" and command[i + 1:i + 2] == "'":
             out.append("$'")
             quote = "$'"
@@ -254,17 +265,9 @@ def join_continuations(command: str) -> str:
             continue
         elif ch in "'\"":
             quote = ch
-        elif ch == "`":
-            backtick = not backtick
-        elif ch == "$" and command[i + 1:i + 2] == "{":
-            out.append("${")
-            braces += 1
-            word_start = False
-            i += 2
-            continue
-        elif ch == "}" and braces:
-            braces -= 1
-        elif ch == "#" and word_start and not backtick and not braces:
+        elif opens_substitution(command, i):
+            opened = True
+        elif ch == "#" and word_start and not opened:
             comment = True
         out.append(ch)
         word_start = quote is None and not comment and ch in WORD_BREAKS
@@ -325,24 +328,28 @@ def single_quoted(text: str) -> str:
     return "'" + text.replace("'", "'\\''") + "'"
 
 
-def normalize(command: str) -> str:
+def normalize(command: str, drop_all: bool = False) -> str:
     """Read the quoting and comments bash reads before the checks (#264 C3, C11).
 
     Drops each unquoted `#` comment up to its newline (the newline stays), rewrites
     `$'...'` as the single-quoted word bash decodes it to, and reads `$"..."` as `"..."`.
     Single quotes, double quotes and backslash escapes are copied as they are, so the
     result splits into the words bash passes. An unclosed quote keeps the rest of the text
-    as it is, so the command stays unparseable and goes to the raw scan. A `#` inside an
-    unquoted backtick substitution or a `${...}` expansion never starts a comment here
-    (F-264-1): bash reads the outer line on past it, and the backtick text is checked on its
-    own by substitutions(), where its own comments are dropped.
+    as it is, so the command stays unparseable and goes to the raw scan.
+
+    This reading is flat: it can't follow the quotes nested inside a `$(...)`, a backtick
+    or a `${...}` (F-264-1, F-264-5). So once one of them has opened outside single quotes,
+    no later `#` starts a comment: the rest of the text is kept and checked, failing
+    closed. The text inside each substitution is still checked on its own by
+    substitutions(), where its own comments are dropped. With `drop_all`, every `#` at the
+    start of a word drops its line, as before #264's fix 1; check_text() also reads that
+    form, so a kept comment that makes the command unparseable can't hide what follows.
     """
     out = []
     i, length = 0, len(command)
     word_start = True
     dquote = False
-    backtick = False
-    braces = 0
+    opened = False
     while i < length:
         ch = command[i]
         if dquote:
@@ -350,6 +357,8 @@ def normalize(command: str) -> str:
                 out.append(command[i:i + 2])
                 i += 2
                 continue
+            if opens_substitution(command, i):
+                opened = True
             out.append(ch)
             if ch == '"':
                 dquote = False
@@ -392,17 +401,9 @@ def normalize(command: str) -> str:
             word_start = False
             i += 1
             continue
-        if ch == "`":
-            backtick = not backtick
-        elif ch == "$" and command[i + 1:i + 2] == "{":
-            out.append("${")
-            braces += 1
-            word_start = False
-            i += 2
-            continue
-        elif ch == "}" and braces:
-            braces -= 1
-        elif ch == "#" and word_start and not backtick and not braces:
+        if opens_substitution(command, i):
+            opened = True
+        elif ch == "#" and word_start and (drop_all or not opened):
             end = command.find("\n", i)
             if end < 0:
                 break
@@ -878,32 +879,47 @@ def check_text(text: str, cwd: str | None, top: bool, depth: int = 0) -> None:
     """
     if depth > MAX_DEPTH:
         raise ValueError("substitutions nested too deeply")
+    # Two readings, each refusing on its own (F-264-5): comments kept once a substitution
+    # has opened (normalize()), and every comment dropped. The raw scan runs only when the
+    # first reading, the one that keeps more, can't be parsed.
+    readings = []
     normal = normalize(text)
     parsed = segments(normal)
     if parsed is None:
         raw_scan(text)
+    else:
+        readings.append((normal, parsed))
+    loose = normalize(text, drop_all=True)
+    if loose != normal:
+        loose_parsed = segments(loose)
+        if loose_parsed is not None:
+            readings.append((loose, loose_parsed))
+    if not readings:
         return
     # The push opt-in reads the words as written, before any decoding (#264 C9), so
     # `git $'push' origin <b>` or a trailing comment still refuses the push.
     as_written = segments(text) if top else None
     push_ok = as_written is not None and push_allowed(as_written, cwd)
-    for tokens in parsed:
-        if names_env_file(tokens):
-            block(ENV_REFUSED)
-        if hooks_path_override(tokens):
-            block(HOOKS_PATH_REFUSED)
-        for start in command_starts(tokens):
-            reason = refusal(start, push_ok)
-            if reason:
-                block(reason)
-    # The words bash passes, with redirections removed (F-257-13, #264 C4 and C5). The push
-    # opt-in was decided on the words as written above, so any redirection refuses a push.
-    for tokens in segments_without_redirections(normal) or []:
-        for start in command_starts(tokens):
-            reason = refusal(start, push_ok)
-            if reason:
-                block(reason)
-    for body in substitutions(normal):
+    bodies = []
+    for reading, parsed in readings:
+        for tokens in parsed:
+            if names_env_file(tokens):
+                block(ENV_REFUSED)
+            if hooks_path_override(tokens):
+                block(HOOKS_PATH_REFUSED)
+            for start in command_starts(tokens):
+                reason = refusal(start, push_ok)
+                if reason:
+                    block(reason)
+        # The words bash passes, with redirections removed (F-257-13, #264 C4 and C5). The
+        # push opt-in was decided on the words as written, so any redirection refuses a push.
+        for tokens in segments_without_redirections(reading) or []:
+            for start in command_starts(tokens):
+                reason = refusal(start, push_ok)
+                if reason:
+                    block(reason)
+        bodies += [body for body in substitutions(reading) if body not in bodies]
+    for body in bodies:
         check_text(body, cwd, top=False, depth=depth + 1)
 
 
