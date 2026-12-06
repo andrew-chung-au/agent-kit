@@ -28,10 +28,13 @@ wrapper before it doesn't hide it: `time`, `if ...; then`, `do`, `{`, `!`, `copr
 assignment. Before the checks, `$'...'` is decoded as bash decodes ANSI-C quoting
 (hex, octal, `u` and `U` Unicode, control and letter escapes; decode_ansi_c) and
 `$"..."` is read as `"..."`, so `git $'push'` and its hex-escaped form are `git push`;
-an unquoted `#` comment is dropped, as bash ignores it, until a `$(`, a backtick or a
-`${` has appeared outside single quotes. After one, comments are kept and checked as
-words, because the guard's flat reading can't follow the quotes nested inside them; the
-command is also checked with every comment dropped, and either reading refuses. The git and gh checks read each
+an unquoted `#` comment is dropped, as bash ignores it, until a `$(`, a backtick, a
+`${` or a `$[` has appeared outside single quotes, or, outside any quotes, a part where
+bash reads a `#` at the start of a word as text: an arithmetic command `((` (also
+`for ((`), a compound assignment `=(`, the regex word after `=~`, an extglob pattern
+(`@(` and the like) or an array subscript (`a[`). After one, comments are kept and
+checked as words, because the guard's flat reading can't follow what is nested inside
+them; the command is also checked with every comment dropped, and either reading refuses. The git and gh checks read each
 simple command twice, as written and with its redirections removed, and refuse if either
 reading refuses, so a redirection glued to a word (`git push>log origin main`) doesn't
 hide it. The text inside backticks
@@ -44,8 +47,9 @@ forbidden subcommand as plain arguments, such as `echo git push origin main`,
 (bash runs `true` with those words as arguments); a heredoc body line naming one, such
 as a commit message line `Refuse time git push origin main` or a backticked command in
 `git commit -F - <<'EOF'`, because heredoc bodies are read as commands; and a comment
-naming one after a `$(`, a backtick or a `${` earlier in the command, such as
-`x=$(date) # then git push origin main` (comments are kept there, above). Quote the
+naming one after a `$(`, a backtick, a `${`, a `((` or another part listed above
+earlier in the command, such as `x=$(date) # then git push origin main` or
+`(( n++ )) # then git push origin main` (comments are kept there, above). Quote the
 words, or write the message to a file and use `git commit -F <file>`.
 
 Line continuations (#266): a backslash-newline outside single quotes and comments is
@@ -187,8 +191,34 @@ WORD_BREAKS = " \t\n;&|()<>"
 
 
 def opens_substitution(text: str, i: int) -> bool:
-    """True when a `$(`, a backtick or a `${` starts at `text[i]` (F-264-5)."""
-    return text[i] == "`" or (text[i] == "$" and text[i + 1:i + 2] in ("(", "{"))
+    """True when a `$(`, a backtick, a `${` or a `$[` starts at `text[i]` (F-264-5, F-264-7)."""
+    return text[i] == "`" or (text[i] == "$" and text[i + 1:i + 2] in ("(", "{", "["))
+
+
+# A name and `[` at the start of a word: an array subscript, which bash reads up to its
+# `]` as one word, `#` and blanks included (`declare -A a; a[x #]=1`).
+SUBSCRIPT_START = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\[")
+
+
+def opens_nesting(text: str, i: int, word_start: bool) -> bool:
+    """True when, outside quotes, `text[i]` starts a part of the command where bash may
+    read a later `#` at the start of a word as text, not as a comment (F-264-5, F-264-7).
+
+    Besides opens_substitution(): an arithmetic command `((` (also `for ((`), a compound
+    assignment `=(` (its `[...]` subscripts), the regex word after `=~` in `[[ ... ]]`, an
+    extglob pattern (`?(`, `*(`, `+(`, `@(`, `!(`) and a name followed by `[` at the start
+    of a word. bash reads each of these up to its closing character, where a `#` is text.
+    """
+    if opens_substitution(text, i):
+        return True
+    pair = text[i:i + 2]
+    if pair in ("((", "=(") or (pair[1:] == "(" and pair[0] in "?*+@!"):
+        return True
+    if not word_start:
+        return False
+    if pair == "=~" and text[i + 2:i + 3] in ("", " ", "\t", "\n"):
+        return True
+    return SUBSCRIPT_START.match(text, i) is not None
 
 
 def join_continuations(command: str) -> str:
@@ -204,9 +234,10 @@ def join_continuations(command: str) -> str:
     next line stays its own command for segments(), as bash runs it (shlex would read the
     pair as an escaped newline and glue it to the next word). Inside ANSI-C quoting
     (`$'...'`) a backslash escapes the next character, so `\\'` doesn't close it (#264).
-    Once a `$(`, a backtick or a `${` has appeared outside single quotes, no later `#`
-    starts a comment (F-264-1, F-264-5), as in normalize(): this flat reading can't follow
-    the quotes nested inside them, so it fails closed and joins.
+    Once a `$(`, a backtick, a `${` or a `$[` has appeared outside single quotes, or
+    another part opens_nesting() names (such as `((`) outside quotes, no later `#` starts
+    a comment (F-264-1, F-264-5, F-264-7), as in normalize(): this flat reading can't
+    follow what is nested inside them, so it fails closed and joins.
     Everything else is returned unchanged; an unclosed quote keeps its text as it is.
     """
     out = []
@@ -265,7 +296,7 @@ def join_continuations(command: str) -> str:
             continue
         elif ch in "'\"":
             quote = ch
-        elif opens_substitution(command, i):
+        elif opens_nesting(command, i, word_start):
             opened = True
         elif ch == "#" and word_start and not opened:
             comment = True
@@ -337,10 +368,12 @@ def normalize(command: str, drop_all: bool = False) -> str:
     result splits into the words bash passes. An unclosed quote keeps the rest of the text
     as it is, so the command stays unparseable and goes to the raw scan.
 
-    This reading is flat: it can't follow the quotes nested inside a `$(...)`, a backtick
-    or a `${...}` (F-264-1, F-264-5). So once one of them has opened outside single quotes,
-    no later `#` starts a comment: the rest of the text is kept and checked, failing
-    closed. The text inside each substitution is still checked on its own by
+    This reading is flat: it can't follow the quotes nested inside a `$(...)`, a backtick,
+    a `${...}` or a `$[...]` (F-264-1, F-264-5), nor where bash reads a `#` at the start of
+    a word as text, such as inside `(( ... ))` (F-264-7; opens_nesting() has the list). So
+    once one of them has opened outside single quotes (the others outside any quotes), no
+    later `#` starts a comment: the rest of the text is kept and checked, failing closed.
+    The text inside each substitution is still checked on its own by
     substitutions(), where its own comments are dropped. With `drop_all`, every `#` at the
     start of a word drops its line, as before #264's fix 1; check_text() also reads that
     form, so a kept comment that makes the command unparseable can't hide what follows.
@@ -401,7 +434,7 @@ def normalize(command: str, drop_all: bool = False) -> str:
             word_start = False
             i += 1
             continue
-        if opens_substitution(command, i):
+        if opens_nesting(command, i, word_start):
             opened = True
         elif ch == "#" and word_start and (drop_all or not opened):
             end = command.find("\n", i)

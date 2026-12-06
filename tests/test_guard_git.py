@@ -1023,6 +1023,46 @@ class GuardGitTest(unittest.TestCase):
         over_refused = doc[doc.index("Over-refused by design"):doc.index("Line continuations")]
         self.assertIn("x=$(date) # then git push origin main", over_refused)
 
+    # #264 fix 3 (F-264-7): places where bash reads a `#` at the start of a word as text.
+    HASH_AS_TEXT_REFUSED = [
+        ("(( 1 #)); gh pr merge 5", MERGE), ("(( 1 #)); git push origin main", PUSH),
+        ("for (( i=0 #; i<1; i++ )); do :; done; gh pr merge 5", MERGE),
+        ("let '1'; (( #)) ; gh pr merge 5", MERGE),
+        ("if (( #)); then :; fi; gh pr merge 5", MERGE), ("f() (( #)); gh pr merge 5", MERGE),
+        ("echo $[ 1 #]; gh pr merge 5", MERGE), ('echo "$[ 1 #]"; gh pr merge 5', MERGE),
+        # Array subscripts: an associative array's key may hold `#` and blanks.
+        ("declare -A a; a[x #]=1; gh pr merge 5", MERGE),
+        ("declare -A a; a[ #]+=1; git push origin main", PUSH),
+        ("declare -A a=([x #]=1); gh pr merge 5", MERGE),
+        # The regex word after `=~`, and extglob patterns (always on inside `[[ ]]`).
+        ("[[ x =~ ( #) ]]; gh pr merge 5", MERGE), ("[[ x =~ a( #) ]]; gh pr merge 5", MERGE),
+        ("[[ x == @( #) ]]; gh pr merge 5", MERGE), ("echo !( #); gh pr merge 5", MERGE),
+        ("echo *( #); gh pr merge 5", MERGE), ("echo ?( #); gh pr merge 5", MERGE),
+        ("echo +( #); gh pr merge 5", MERGE),
+        # The continuation read with the same rule.
+        ("for (( i=0 #; i<1; i++ )); do :; done; git commit -m x \\\n  --no-verify", NO_VERIFY),
+    ]
+    HASH_AS_TEXT_ALLOWED = [
+        "(( n++ )) # note", "(( n++ )); git status", "for (( i=0; i<3; i++ )); do git status; done",
+        "let n=1 # git push origin main", "[[ x =~ ^a ]] # note", "a[1]=x # note",
+        '[ -f x ] # gh pr merge 5', 'echo "((" # git push origin main', "echo '@(' # gh pr merge 5",
+        "x=~/bin # gh pr merge 5", "true # git push origin main\n(( n++ ))",
+    ]
+
+    def test_no_comment_is_dropped_where_bash_reads_a_hash_as_text(self):
+        self.checkout("issue-12-x")
+        for command, message in self.HASH_AS_TEXT_REFUSED:
+            with self.subTest(command=command):
+                self.assert_refused(command, message=message)
+        for command in self.HASH_AS_TEXT_ALLOWED:
+            with self.subTest(command=command):
+                self.assert_allowed(command)
+        # The over-refusal this causes, failing closed, is named in the docstring.
+        self.assert_refused("(( n++ )) # then git push origin main", message=self.PUSH)
+        doc = " ".join(GUARD.read_text(encoding="utf-8").split('"""')[1].split())
+        over_refused = doc[doc.index("Over-refused by design"):doc.index("Line continuations")]
+        self.assertIn("(( n++ )) # then git push origin main", over_refused)
+
     def test_commands_allowed_today_stay_allowed_wrapped_or_not(self):
         self.checkout("issue-12-x")
         for command in self.ALLOWED_264:
