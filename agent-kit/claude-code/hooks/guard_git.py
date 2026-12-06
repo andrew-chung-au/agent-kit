@@ -40,7 +40,11 @@ checked as words, since bash may read a `#` as text in a place the guard doesn't
 backslash-newline removed, comments or not (F-264-11). When it can't be parsed, as when
 a comment holds an apostrophe (`# it's`), it fails closed without refusing plain
 comments: the text from the first comment to the end gets the raw scan below, and the
-command is also read with only the comments whose quotes don't close dropped. The git and gh checks read each
+command is also read with only the comments whose quotes don't close dropped. When it
+can be parsed but a comment holds a quote (`'` or `"`), the whole text gets the raw scan
+(F-264-12, D-264-10): bash ignores the quotes in a real comment, but every reading pairs
+them, so a quote in one comment can pair with one in a later comment and hide the lines
+between in every reading while bash runs them. The git and gh checks read each
 simple command twice, as written and with its redirections removed, and refuse if either
 reading refuses, so a redirection glued to a word (`git push>log origin main`) doesn't
 hide it. The text inside backticks
@@ -62,9 +66,14 @@ comment after a git command that names a forbidden option of it (`git status # n
 as they were before #264. After a comment whose quotes don't close
 (`# it's`), the rest of the command gets the raw scan, which can't trust quotes, so a
 later line naming a forbidden command or option even in quotes is refused, such as
-`git status # it's` followed by `git commit -m 'fix -n handling'`. A comment that names
-none stays allowed, apostrophes included. Quote the words, or write the message to a
-file and use `git commit -F <file>`.
+`git status # it's` followed by `git commit -m 'fix -n handling'`. After a comment
+whose quotes do close (`# a "quoted" note`), the whole command gets the raw scan
+(D-264-10), so a forbidden command or option named anywhere in it, even in quotes or in a
+heredoc body, is refused, such as `git commit -m "Fix --no-verify docs" # see "notes"`,
+`git config --get core.hooksPath # the 'value'`, or a heredoc commit message with a line
+`Guard fix (#264, "fix 5")` and a line naming `--no-verify`. A comment that names none
+stays allowed, apostrophes included. Quote the words, or write the message to a file and
+use `git commit -F <file>`.
 
 Line continuations (#266): a backslash-newline outside single quotes and comments is
 joined before any check, as bash does, so every check (the parsed ones and the raw scan)
@@ -124,7 +133,11 @@ holding the command or a word of it (`$cmd`, `git $sub`) or the env file's name
 (`f=.env; cat $f`); globs such as `cat .e*`; a command that never names the env file but
 reads it, such as `cat *` in a folder that has one; `GIT_CONFIG_*` variables; in the raw
 scan of a command that can't be parsed, quoting read literally (`git $'push'` is not
-decoded there). Heredoc bodies are read as commands, not as data (the over-refusal
+decoded there); so the F-264-12 forms whose forbidden word is quoted (D-264-10): when a
+quote in a real comment pairs with a later quote in every reading, the lines between get
+only that raw scan, so `"git" push origin main`, `git $'push' origin main`,
+`gh pr "merge" 5`, `git commit --no-v''erify` and `git add "-A"` there get past, whether
+every reading parses or the no-drop reading can't. Heredoc bodies are read as commands, not as data (the over-refusal
 above; #273). Under Antigravity the branch is read in the adapter's run folder (its first
 workspace folder), because the adapter forwards no `cwd`. A line continuation inside a heredoc body or inside a string that a
 shell runs later (`bash -c '...'`, `eval`) is read as the rest of the command text, not
@@ -411,6 +424,14 @@ def comment_leaves_quote_open(text: str, start: int) -> bool:
         word_start = quote is None and ch in WORD_BREAKS
         i += 1
     return quote is not None
+
+
+def comment_has_quote(text: str, start: int) -> bool:
+    """True when the line of the comment whose `#` is at `text[start]` holds a `'` or a `"`
+    after the `#` (F-264-12)."""
+    end = text.find("\n", start)
+    line = text[start:] if end < 0 else text[start:end]
+    return "'" in line or '"' in line
 
 
 def normalize(command: str, comments: str = "auto", found: list | None = None) -> str:
@@ -977,7 +998,7 @@ def check_text(text: str, cwd: str | None, top: bool, depth: int = 0) -> None:
     # Three readings of the comments, each refusing on its own (F-264-5, D-264-9): kept
     # once a substitution or another opener has appeared (normalize()), every comment
     # dropped, and no comment dropped. The raw scan of the whole text runs when the first
-    # can't be parsed.
+    # can't be parsed, or when a comment the last keeps holds a quote (D-264-10).
     readings = []
     normal = normalize(text)
     parsed = segments(normal)
@@ -994,6 +1015,11 @@ def check_text(text: str, cwd: str | None, top: bool, depth: int = 0) -> None:
         # text from the first comment on, and the comments whose quotes close stay kept.
         raw_scan(text[starts[0]:])
         others.append(normalize(text, comments="balanced"))
+    elif any(comment_has_quote(text, start) for start in starts):
+        # A kept comment holds a quote (F-264-12, D-264-10): bash ignores a real comment's
+        # quotes, but every reading here pairs them, so they can swallow a later line in
+        # each reading while bash runs it. Fail closed: the raw scan reads the whole text.
+        raw_scan(text)
     for other in others:
         if any(other == reading for reading, _ in readings):
             continue

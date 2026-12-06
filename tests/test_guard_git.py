@@ -1120,6 +1120,81 @@ class GuardGitTest(unittest.TestCase):
                      "git commit -m 'fix -n handling'"):
             self.assertIn(text, over_refused)
 
+    # #264 fix 5 (D-264-10 B, F-264-12): bash ignores the quotes in a real comment, but
+    # every reading pairs them, so a quote in one comment can pair with a later one and
+    # hide the lines between. When a kept comment holds a quote, the whole text also gets
+    # the raw scan.
+    @staticmethod
+    def comment_quotes_swallow(command, opener="=~("):
+        """F-264-12 shape 1: every reading parses, and `command` sits inside a quote in each."""
+        return ("[[ x %s #'\n') ]]; x=1 #'\n[[ x %s #'\n') ]]\n%s\n#'"
+                % (opener, opener, command))
+
+    @staticmethod
+    def comment_quotes_two_lines(command):
+        """F-264-12 shape 2: the no-drop reading can't be parsed (the fallback)."""
+        return "[[ x =~( #) ]]; echo it's\n'; %s #'" % command
+
+    COMMENT_QUOTE_REFUSED = [
+        ("git push origin main", PUSH), ("gh pr merge 5", MERGE),
+        ("git commit --no-verify -m x", NO_VERIFY), ("git add -A", BROAD_ADD),
+        ("git commit -n -m x", NO_VERIFY), ("git -c core.hooksPath=/x commit -m x", HOOKS_PATH),
+    ]
+    # The raw scan reads quoting literally, so these stay a documented known gap (D-264-10).
+    COMMENT_QUOTE_GAP = [
+        '"git" push origin main', "git $'push' origin main", 'gh pr "merge" 5',
+        "git commit --no-v''erify -m x", 'git add "-A"',
+    ]
+    COMMENT_QUOTE_ALLOWED = [
+        "git status # it's fine", "make verify BASE=$(git merge-base HEAD main) # don't worry",
+        'git commit -m "$(cat .scratch/msg.txt)"', 'git commit -m "$(cat .scratch/msg.txt)" # it\'s done',
+        "git commit -F - <<'EOF'\nDon't drop comments (#264)\n\nAI assisted\nEOF",
+        "git commit -F - <<EOF\nFix #264: it's read\nEOF",
+        "git commit -F - <<'EOF'\nFix the guard (#264): it's read, \"quoted\"\n\nAI assisted\nEOF",
+        "HUMAN_APPROVED=1 git commit -F - <<'EOF'\nFix #264: don't drop it\n\nAI assisted\nEOF",
+        'git diff --stat # "quoted" words', 'git add a.py # the "new" file\ngit commit -m "Add a"',
+        "make verify BASE=90bcbf7 # it's 'quoted'",
+    ]
+    # Over-refused by design (D-264-10): after a comment whose quotes close, the raw scan
+    # reads the whole text and can't trust quotes.
+    COMMENT_QUOTE_OVER_REFUSED = [
+        ('git commit -m "Fix --no-verify docs" # see "notes"', NO_VERIFY),
+        ("git config --get core.hooksPath # the 'value'", HOOKS_PATH),
+        ("git commit -F - <<'EOF'\nGuard fix (#264, \"fix 5\")\n\nNames --no-verify\nEOF", NO_VERIFY),
+    ]
+
+    def test_a_quote_in_a_kept_comment_raw_scans_the_whole_text(self):
+        self.checkout("issue-12-x")
+        for command, message in self.COMMENT_QUOTE_REFUSED:
+            for text in (self.comment_quotes_swallow(command), self.comment_quotes_two_lines(command)):
+                with self.subTest(command=text):
+                    self.assert_refused(text, message=message)
+        for opener in ("=~|(", "=~ ("):
+            with self.subTest(opener=opener):
+                self.assert_refused(self.comment_quotes_swallow("gh pr merge 5", opener),
+                                    message=self.MERGE)
+        double = '[[ x =~( #"\n") ]]; x=1 #"\n[[ x =~( #"\n") ]]\ngit push origin main\n#"'
+        self.assert_refused(double, message=self.PUSH)
+        for command in self.COMMENT_QUOTE_GAP:
+            for text in (self.comment_quotes_swallow(command), self.comment_quotes_two_lines(command)):
+                with self.subTest(gap=text):
+                    self.assertEqual(self.run_command(text).returncode, 0)
+        for command in self.COMMENT_QUOTE_ALLOWED:
+            with self.subTest(command=command):
+                self.assert_allowed(command)
+        for command, message in self.COMMENT_QUOTE_OVER_REFUSED:
+            with self.subTest(command=command):
+                self.assert_refused(command, message=message)
+        doc = " ".join(GUARD.read_text(encoding="utf-8").split('"""')[1].split())
+        over_refused = doc[doc.index("Over-refused by design"):doc.index("Line continuations")]
+        for text in ("D-264-10", 'git commit -m "Fix --no-verify docs" # see "notes"',
+                     "git config --get core.hooksPath # the 'value'"):
+            self.assertIn(text, over_refused)
+        known_gaps = doc[doc.index("Known gaps"):]
+        for text in ("F-264-12", "D-264-10", '"git" push origin main', "git $'push' origin main",
+                     'gh pr "merge" 5', "--no-v''erify", 'git add "-A"'):
+            self.assertIn(text, known_gaps)
+
     def test_commands_allowed_today_stay_allowed_wrapped_or_not(self):
         self.checkout("issue-12-x")
         for command in self.ALLOWED_264:
