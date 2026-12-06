@@ -966,7 +966,7 @@ class GuardGitTest(unittest.TestCase):
         "if true; then git status; fi", "{ git log --oneline; }", "timeout 5 git fetch origin",
         "HUMAN_APPROVED=1 git commit -m x", "time gh pr view 5", "nohup gh pr list --search merge",
         "echo push", "git log --grep=push", 'git commit -m "time git push origin main"',
-        "git commit -m $'line one\\nline two'", "true\n# then git push origin main",
+        "git commit -m $'line one\\nline two'",
     ]
 
     COMMENT_IN_SUBSTITUTION_REFUSED = [  # #264 fix 1 (F-264-1): `#` there is not a comment
@@ -1001,7 +1001,6 @@ class GuardGitTest(unittest.TestCase):
     NESTED_QUOTE_COMMENT_ALLOWED = [
         'echo "$(echo " #")"; git status', 'git commit -m "$(printf "%s #1" x)"',
         "x=$(git rev-parse HEAD) # note", "echo ${x:-a} # note", "x=`date` # note",
-        "true # git push origin main\nx=$(date)",
     ]
 
     def test_no_comment_is_dropped_after_a_substitution_opens(self):
@@ -1044,9 +1043,7 @@ class GuardGitTest(unittest.TestCase):
     ]
     HASH_AS_TEXT_ALLOWED = [
         "(( n++ )) # note", "(( n++ )); git status", "for (( i=0; i<3; i++ )); do git status; done",
-        "let n=1 # git push origin main", "[[ x =~ ^a ]] # note", "a[1]=x # note",
-        '[ -f x ] # gh pr merge 5', 'echo "((" # git push origin main', "echo '@(' # gh pr merge 5",
-        "x=~/bin # gh pr merge 5", "true # git push origin main\n(( n++ ))",
+        "[[ x =~ ^a ]] # note", "a[1]=x # note",
     ]
 
     def test_no_comment_is_dropped_where_bash_reads_a_hash_as_text(self):
@@ -1062,6 +1059,66 @@ class GuardGitTest(unittest.TestCase):
         doc = " ".join(GUARD.read_text(encoding="utf-8").split('"""')[1].split())
         over_refused = doc[doc.index("Over-refused by design"):doc.index("Line continuations")]
         self.assertIn("(( n++ )) # then git push origin main", over_refused)
+
+    # #264 fix 4 (D-264-9 B): the command is also read with no comment dropped, so a `#`
+    # bash reads as text in a place the guard doesn't know can't hide what follows it.
+    C = "\\\n"  # a backslash-newline line continuation
+    NO_DROP_REFUSED = [
+        # F-264-10: the regex word glued to `=~`.
+        ("[[ x =~( #) ]]; gh pr merge 5", MERGE), ("[[ x =~( #) ]]; git push origin main", PUSH),
+        ("[[ x =~( #) ]]; git commit --no-verify -m x", NO_VERIFY),
+        ("[[ x =~|( #) ]]; gh pr merge 5", MERGE), ("[[ (x =~( #)) ]]; gh pr merge 5", MERGE),
+        ("if [[ x =~( #) ]]; then :; fi; gh pr merge 5", MERGE),
+        ("[[ x\t=~( #) ]]; gh pr merge 5", MERGE), ("[[ x =~" + C + "( #) ]]; gh pr merge 5", MERGE),
+        ("[[ x =~( #) ]]; cat .env", ".env"),
+        # F-264-11: an opener split by a continuation, the command continued after the `#`.
+        ("(" + C + "( #)); gh pr" + C + " merge 5", MERGE),
+        ("(" + C + "( #)); git commit -m x" + C + " --no-verify", NO_VERIFY),
+        ("for (" + C + "( i=0 #; i<1; i++ )); do :; done; gh pr" + C + " merge 5", MERGE),
+        ("declare -A a; a" + C + "[x #]=1; gh pr" + C + " merge 5", MERGE),
+        ("declare -A a=" + C + "([x #]=1); gh pr" + C + " merge 5", MERGE),
+        ("[[ x == @" + C + "( #) ]]; gh pr" + C + " merge 5", MERGE),
+        ("echo $" + C + "{x:- #}; gh pr" + C + " merge 5", MERGE),
+        ("[[ x =" + C + "~ ( #) ]]; gh pr" + C + " merge 5", MERGE),
+        # The no-drop reading can't be parsed (a later comment holds an apostrophe): the
+        # comments whose quotes close stay kept, and the rest gets the raw scan.
+        ("[[ x =~( #) ]]; \"git\" push origin main # it's", PUSH),
+        ("[[ x =~( #) ]]; git $'push' origin main # it's", PUSH),
+        ("[[ x =~( #) ]]; echo it's\n'; git push origin main #'", PUSH),
+    ]
+    NO_DROP_ALLOWED = [
+        "git status # it's fine", "git log --oneline -5 # what's new", "echo done # don't push",
+        "make test # runs the suite", "(( n++ )) # it's ok\ngit status", "a[1]=x # don't",
+        "git commit -m 'fix -n handling' # it's done", 'git commit -m "$(cat m.txt)" # it\'s done',
+        "make verify BASE=$(git merge-base HEAD origin/main) # don't worry",
+        'echo "it\'s" # a "quoted" note', 'git status # "unbalanced', "git status # it's\ngit log # don't",
+        "echo push # push it later", "for f in $(ls); do echo \"$f\"; done # loop",
+    ]
+    # Amended C11 (D-264-9 B): a comment naming a forbidden git or gh command is refused,
+    # failing closed, even with no opener before it. The first was an ALLOWED_264 case;
+    # the next were fix 2's and fix 3's allowed controls.
+    COMMENT_NAMING_REFUSED = [
+        ("true\n# then git push origin main", PUSH), ("true # git push origin main\nx=$(date)", PUSH),
+        ("let n=1 # git push origin main", PUSH), ("[ -f x ] # gh pr merge 5", MERGE),
+        ('echo "((" # git push origin main', PUSH), ("echo '@(' # gh pr merge 5", MERGE),
+        ("x=~/bin # gh pr merge 5", MERGE), ("true # git push origin main\n(( n++ ))", PUSH),
+        ("true # git push origin main", PUSH), ("echo hi # don't git push origin main", PUSH),
+        ("git status # it's\ngit commit -m 'fix -n handling'", NO_VERIFY),
+    ]
+
+    def test_comments_are_also_read_with_none_dropped(self):
+        self.checkout("issue-12-x")
+        for command, message in self.NO_DROP_REFUSED + self.COMMENT_NAMING_REFUSED:
+            with self.subTest(command=command):
+                self.assert_refused(command, message=message)
+        for command in self.NO_DROP_ALLOWED:
+            with self.subTest(command=command):
+                self.assert_allowed(command)
+        doc = " ".join(GUARD.read_text(encoding="utf-8").split('"""')[1].split())
+        over_refused = doc[doc.index("Over-refused by design"):doc.index("Line continuations")]
+        for text in ("D-264-9", "true # git push origin main", "# then git push origin main",
+                     "git commit -m 'fix -n handling'"):
+            self.assertIn(text, over_refused)
 
     def test_commands_allowed_today_stay_allowed_wrapped_or_not(self):
         self.checkout("issue-12-x")

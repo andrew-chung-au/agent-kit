@@ -27,14 +27,20 @@ wrapper before it doesn't hide it: `time`, `if ...; then`, `do`, `{`, `!`, `copr
 `setsid`, `xargs`, `find -exec`, a redirection (`>x git push origin main`) or an
 assignment. Before the checks, `$'...'` is decoded as bash decodes ANSI-C quoting
 (hex, octal, `u` and `U` Unicode, control and letter escapes; decode_ansi_c) and
-`$"..."` is read as `"..."`, so `git $'push'` and its hex-escaped form are `git push`;
-an unquoted `#` comment is dropped, as bash ignores it, until a `$(`, a backtick, a
-`${` or a `$[` has appeared outside single quotes, or, outside any quotes, a part where
-bash reads a `#` at the start of a word as text: an arithmetic command `((` (also
-`for ((`), a compound assignment `=(`, the regex word after `=~`, an extglob pattern
-(`@(` and the like) or an array subscript (`a[`). After one, comments are kept and
-checked as words, because the guard's flat reading can't follow what is nested inside
-them; the command is also checked with every comment dropped, and either reading refuses. The git and gh checks read each
+`$"..."` is read as `"..."`, so `git $'push'` and its hex-escaped form are `git push`.
+Comments are read three ways, and the command is refused if any reading refuses
+(D-264-9): with every comment dropped; with an unquoted `#` comment dropped, as bash
+ignores it, until a `$(`, a backtick, a `${` or a `$[` has appeared outside single
+quotes, or, outside any quotes, a part where bash reads a `#` at the start of a word as
+text (an arithmetic command `((`, also `for ((`, a compound assignment `=(`, the regex
+word after `=~`, an extglob pattern such as `@(`, or an array subscript `a[`), after
+which comments are kept; and with no comment dropped, every `#` and the words after it
+checked as words, since bash may read a `#` as text in a place the guard doesn't know
+(F-264-10). The last reading is also taken on the text joined with every
+backslash-newline removed, comments or not (F-264-11). When it can't be parsed, as when
+a comment holds an apostrophe (`# it's`), it fails closed without refusing plain
+comments: the text from the first comment to the end gets the raw scan below, and the
+command is also read with only the comments whose quotes don't close dropped. The git and gh checks read each
 simple command twice, as written and with its redirections removed, and refuse if either
 reading refuses, so a redirection glued to a word (`git push>log origin main`) doesn't
 hide it. The text inside backticks
@@ -47,10 +53,18 @@ forbidden subcommand as plain arguments, such as `echo git push origin main`,
 (bash runs `true` with those words as arguments); a heredoc body line naming one, such
 as a commit message line `Refuse time git push origin main` or a backticked command in
 `git commit -F - <<'EOF'`, because heredoc bodies are read as commands; and a comment
-naming one after a `$(`, a backtick, a `${`, a `((` or another part listed above
-earlier in the command, such as `x=$(date) # then git push origin main` or
-`(( n++ )) # then git push origin main` (comments are kept there, above). Quote the
-words, or write the message to a file and use `git commit -F <file>`.
+naming a forbidden git or gh command, wherever it is (D-264-9), such as
+`true # git push origin main`, a comment line `# then git push origin main`,
+`x=$(date) # then git push origin main` or `(( n++ )) # then git push origin main`
+(one reading keeps every comment, above). Its words count as the command's own, so a
+comment after a git command that names a forbidden option of it (`git status # never
+--no-verify`), and a comment naming a `.env` file (`ls # not .env`), are refused too,
+as they were before #264. After a comment whose quotes don't close
+(`# it's`), the rest of the command gets the raw scan, which can't trust quotes, so a
+later line naming a forbidden command or option even in quotes is refused, such as
+`git status # it's` followed by `git commit -m 'fix -n handling'`. A comment that names
+none stays allowed, apostrophes included. Quote the words, or write the message to a
+file and use `git commit -F <file>`.
 
 Line continuations (#266): a backslash-newline outside single quotes and comments is
 joined before any check, as bash does, so every check (the parsed ones and the raw scan)
@@ -58,8 +72,8 @@ sees the line bash runs: `gh pr` and `merge 5` written on two lines with a backs
 ending the first are read as `gh pr merge 5`, and a backslash-newline inside a word or
 double quotes joins the word. A backslash-newline inside single quotes stays, as bash
 keeps it; one ending a comment (an unquoted `#` at the start of a word) is not a
-continuation, so the next line stays its own command; an escaped backslash before a
-newline is not one either.
+continuation, so the next line stays its own command (the no-drop reading above also
+joins it, failing closed); an escaped backslash before a newline is not one either.
 
 Fails closed: invalid JSON, an unexpected payload, or an internal error exits 2 with a
 message. `claude-code/settings.json` registers the hook as
@@ -221,7 +235,7 @@ def opens_nesting(text: str, i: int, word_start: bool) -> bool:
     return SUBSCRIPT_START.match(text, i) is not None
 
 
-def join_continuations(command: str) -> str:
+def join_continuations(command: str, keep_comments: bool = False) -> str:
     """Remove each backslash-newline pair that bash reads as a line continuation (#266).
 
     bash removes a backslash followed by a newline before it splits the line into words,
@@ -238,6 +252,9 @@ def join_continuations(command: str) -> str:
     another part opens_nesting() names (such as `((`) outside quotes, no later `#` starts
     a comment (F-264-1, F-264-5, F-264-7), as in normalize(): this flat reading can't
     follow what is nested inside them, so it fails closed and joins.
+    With `keep_comments`, no `#` starts a comment, so every backslash-newline outside
+    single quotes is joined: the text for check_text()'s reading that drops no comment
+    (D-264-9), as bash joins it when it reads a `#` as text (F-264-11).
     Everything else is returned unchanged; an unclosed quote keeps its text as it is.
     """
     out = []
@@ -298,7 +315,7 @@ def join_continuations(command: str) -> str:
             quote = ch
         elif opens_nesting(command, i, word_start):
             opened = True
-        elif ch == "#" and word_start and not opened:
+        elif ch == "#" and word_start and not opened and not keep_comments:
             comment = True
         out.append(ch)
         word_start = quote is None and not comment and ch in WORD_BREAKS
@@ -359,7 +376,44 @@ def single_quoted(text: str) -> str:
     return "'" + text.replace("'", "'\\''") + "'"
 
 
-def normalize(command: str, drop_all: bool = False) -> str:
+def comment_leaves_quote_open(text: str, start: int) -> bool:
+    """True when a quote opened in the comment whose `#` is at `text[start]` is still open
+    at the end of its line. The comment's own text runs to its newline or to the next
+    unquoted `#` at the start of a word, which is read as a comment of its own."""
+    quote = None
+    word_start = False
+    i, length = start + 1, len(text)
+    while i < length:
+        ch = text[i]
+        if quote == "'":
+            if ch == "'":
+                quote = None
+            elif ch == "\n":
+                return True
+            i += 1
+            continue
+        if quote is None and (ch == "\n" or (ch == "#" and word_start)):
+            return False
+        if ch == "\\":
+            word_start = False
+            i += 2
+            continue
+        if quote is not None:
+            if ch == "\n":
+                return True
+            if ch == ("'" if quote == "$'" else '"'):
+                quote = None
+        elif ch == "$" and text[i + 1:i + 2] == "'":
+            quote = "$'"
+            i += 1
+        elif ch in "'\"":
+            quote = ch
+        word_start = quote is None and ch in WORD_BREAKS
+        i += 1
+    return quote is not None
+
+
+def normalize(command: str, comments: str = "auto", found: list | None = None) -> str:
     """Read the quoting and comments bash reads before the checks (#264 C3, C11).
 
     Drops each unquoted `#` comment up to its newline (the newline stays), rewrites
@@ -374,9 +428,13 @@ def normalize(command: str, drop_all: bool = False) -> str:
     once one of them has opened outside single quotes (the others outside any quotes), no
     later `#` starts a comment: the rest of the text is kept and checked, failing closed.
     The text inside each substitution is still checked on its own by
-    substitutions(), where its own comments are dropped. With `drop_all`, every `#` at the
-    start of a word drops its line, as before #264's fix 1; check_text() also reads that
-    form, so a kept comment that makes the command unparseable can't hide what follows.
+    substitutions(), where its own comments are dropped. That is `comments="auto"`.
+    check_text() also reads the other forms (D-264-9): `"drop"`, where every `#` at the
+    start of a word drops its line, as before #264's fix 1, so a kept comment that makes
+    the command unparseable can't hide what follows; `"keep"`, where no comment is
+    dropped (F-264-10); and `"balanced"`, where only a comment whose quotes don't close
+    by its newline is dropped, for when the `"keep"` form can't be parsed. `found`, when
+    given, collects the index of each `#` that starts a comment in this reading.
     """
     out = []
     i, length = 0, len(command)
@@ -436,12 +494,16 @@ def normalize(command: str, drop_all: bool = False) -> str:
             continue
         if opens_nesting(command, i, word_start):
             opened = True
-        elif ch == "#" and word_start and (drop_all or not opened):
+        elif ch == "#" and word_start:
             end = command.find("\n", i)
             if end < 0:
-                break
-            i = end
-            continue
+                end = length
+            if found is not None:
+                found.append(i)
+            if (comments == "drop" or (comments == "auto" and not opened)
+                    or (comments == "balanced" and comment_leaves_quote_open(command, i))):
+                i = end
+                continue
         out.append(ch)
         word_start = ch in WORD_BREAKS
         i += 1
@@ -912,9 +974,10 @@ def check_text(text: str, cwd: str | None, top: bool, depth: int = 0) -> None:
     """
     if depth > MAX_DEPTH:
         raise ValueError("substitutions nested too deeply")
-    # Two readings, each refusing on its own (F-264-5): comments kept once a substitution
-    # has opened (normalize()), and every comment dropped. The raw scan runs only when the
-    # first reading, the one that keeps more, can't be parsed.
+    # Three readings of the comments, each refusing on its own (F-264-5, D-264-9): kept
+    # once a substitution or another opener has appeared (normalize()), every comment
+    # dropped, and no comment dropped. The raw scan of the whole text runs when the first
+    # can't be parsed.
     readings = []
     normal = normalize(text)
     parsed = segments(normal)
@@ -922,11 +985,21 @@ def check_text(text: str, cwd: str | None, top: bool, depth: int = 0) -> None:
         raw_scan(text)
     else:
         readings.append((normal, parsed))
-    loose = normalize(text, drop_all=True)
-    if loose != normal:
-        loose_parsed = segments(loose)
-        if loose_parsed is not None:
-            readings.append((loose, loose_parsed))
+    starts = []
+    kept = normalize(text, comments="keep", found=starts)
+    others = [normalize(text, comments="drop"), kept]
+    if starts and segments(kept) is None:
+        # The no-drop reading can't be parsed, as when a comment holds an apostrophe
+        # (`# it's`). Fail closed without refusing a plain comment: the raw scan reads the
+        # text from the first comment on, and the comments whose quotes close stay kept.
+        raw_scan(text[starts[0]:])
+        others.append(normalize(text, comments="balanced"))
+    for other in others:
+        if any(other == reading for reading, _ in readings):
+            continue
+        other_parsed = segments(other)
+        if other_parsed is not None:
+            readings.append((other, other_parsed))
     if not readings:
         return
     # The push opt-in reads the words as written, before any decoding (#264 C9), so
@@ -958,8 +1031,13 @@ def check_text(text: str, cwd: str | None, top: bool, depth: int = 0) -> None:
 
 def run_checks(command: str, cwd: str | None = None) -> None:
     # Every reading below, the raw scan included, sees the line bash runs (#266).
-    command = join_continuations(command)
-    check_text(command, cwd, top=True)
+    joined = join_continuations(command)
+    check_text(joined, cwd, top=True)
+    # Where bash reads a `#` as text, a backslash-newline after it is a continuation too,
+    # so the text joined as if no `#` started a comment is also checked (F-264-11).
+    kept = join_continuations(command, keep_comments=True)
+    if kept != joined:
+        check_text(kept, cwd, top=True)
     sys.exit(0)
 
 
