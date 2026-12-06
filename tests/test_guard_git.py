@@ -969,6 +969,25 @@ class GuardGitTest(unittest.TestCase):
         "git commit -m $'line one\\nline two'", "true\n# then git push origin main",
     ]
 
+    COMMENT_IN_SUBSTITUTION_REFUSED = [  # #264 fix 1 (F-264-1): `#` there is not a comment
+        ("x=`echo a;#`;git push origin main", PUSH), ("x=`echo #`;gh pr merge 5", MERGE),
+        ("echo ${x:- #};git push origin main", PUSH),
+        ("x=`echo #`;git commit -m x \\\n  --no-verify", NO_VERIFY),
+    ]
+    COMMENT_IN_SUBSTITUTION_ALLOWED = [
+        "x=`echo #`; git status", "echo ${x:- #}; git log --oneline",
+        "x=`echo a`; true # git push origin main", "echo ${x}; true # gh pr merge 5",
+    ]
+
+    def test_a_hash_inside_backticks_or_braces_is_not_a_comment(self):
+        self.checkout("issue-12-x")
+        for command, message in self.COMMENT_IN_SUBSTITUTION_REFUSED:
+            with self.subTest(command=command):
+                self.assert_refused(command, message=message)
+        for command in self.COMMENT_IN_SUBSTITUTION_ALLOWED:
+            with self.subTest(command=command):
+                self.assert_allowed(command)
+
     def test_commands_allowed_today_stay_allowed_wrapped_or_not(self):
         self.checkout("issue-12-x")
         for command in self.ALLOWED_264:

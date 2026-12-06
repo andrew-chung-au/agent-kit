@@ -28,7 +28,8 @@ wrapper before it doesn't hide it: `time`, `if ...; then`, `do`, `{`, `!`, `copr
 assignment. Before the checks, `$'...'` is decoded as bash decodes ANSI-C quoting
 (hex, octal, `u` and `U` Unicode, control and letter escapes; decode_ansi_c) and
 `$"..."` is read as `"..."`, so `git $'push'` and its hex-escaped form are `git push`;
-an unquoted `#` comment is dropped, as bash ignores it. The git and gh checks read each
+an unquoted `#` comment is dropped, as bash ignores it (a `#` inside backticks or
+`${...}` doesn't start one). The git and gh checks read each
 simple command twice, as written and with its redirections removed, and refuse if either
 reading refuses, so a redirection glued to a word (`git push>log origin main`) doesn't
 hide it. The text inside backticks
@@ -194,12 +195,16 @@ def join_continuations(command: str) -> str:
     next line stays its own command for segments(), as bash runs it (shlex would read the
     pair as an escaped newline and glue it to the next word). Inside ANSI-C quoting
     (`$'...'`) a backslash escapes the next character, so `\\'` doesn't close it (#264).
+    A `#` inside an unquoted backtick substitution or `${...}` doesn't start a comment
+    (F-264-1), as normalize() reads it.
     Everything else is returned unchanged; an unclosed quote keeps its text as it is.
     """
     out = []
     quote = None
     comment = False
     word_start = True
+    backtick = False
+    braces = 0
     i, length = 0, len(command)
     while i < length:
         ch = command[i]
@@ -249,7 +254,17 @@ def join_continuations(command: str) -> str:
             continue
         elif ch in "'\"":
             quote = ch
-        elif ch == "#" and word_start:
+        elif ch == "`":
+            backtick = not backtick
+        elif ch == "$" and command[i + 1:i + 2] == "{":
+            out.append("${")
+            braces += 1
+            word_start = False
+            i += 2
+            continue
+        elif ch == "}" and braces:
+            braces -= 1
+        elif ch == "#" and word_start and not backtick and not braces:
             comment = True
         out.append(ch)
         word_start = quote is None and not comment and ch in WORD_BREAKS
@@ -317,12 +332,17 @@ def normalize(command: str) -> str:
     `$'...'` as the single-quoted word bash decodes it to, and reads `$"..."` as `"..."`.
     Single quotes, double quotes and backslash escapes are copied as they are, so the
     result splits into the words bash passes. An unclosed quote keeps the rest of the text
-    as it is, so the command stays unparseable and goes to the raw scan.
+    as it is, so the command stays unparseable and goes to the raw scan. A `#` inside an
+    unquoted backtick substitution or a `${...}` expansion never starts a comment here
+    (F-264-1): bash reads the outer line on past it, and the backtick text is checked on its
+    own by substitutions(), where its own comments are dropped.
     """
     out = []
     i, length = 0, len(command)
     word_start = True
     dquote = False
+    backtick = False
+    braces = 0
     while i < length:
         ch = command[i]
         if dquote:
@@ -372,7 +392,17 @@ def normalize(command: str) -> str:
             word_start = False
             i += 1
             continue
-        if ch == "#" and word_start:
+        if ch == "`":
+            backtick = not backtick
+        elif ch == "$" and command[i + 1:i + 2] == "{":
+            out.append("${")
+            braces += 1
+            word_start = False
+            i += 2
+            continue
+        elif ch == "}" and braces:
+            braces -= 1
+        elif ch == "#" and word_start and not backtick and not braces:
             end = command.find("\n", i)
             if end < 0:
                 break
