@@ -159,6 +159,7 @@ template denies `.env` shell commands by a text pattern instead (also not a boun
 """
 from __future__ import annotations
 
+import bisect
 import json
 import os
 import re
@@ -189,22 +190,99 @@ ENV_REFUSED = "don't open, print or copy `.env` files from the shell. Use `.env.
 # What may come before `git` or `gh` in the raw scan (#264 C6, C7): a word break, a
 # backtick, and a path (`/usr/bin/`, `./`).
 RAW_START = r"(?:^|[;&|()<>\s`])(?:[^\s;&|()<>`]*/)?"
+
+
+class InOrder:
+    """Words in order, as one regex `w1[\\s\\S]*?w2[\\s\\S]*?w3` reads them, in linear time.
+
+    Each step is a regex for one word, its context in lookarounds; each later word may
+    start anywhere from the end of the one before. Taking the first match of each step
+    leaves the most room for the next, so one pass decides it. The single regex with
+    unbounded gaps backtracks over every pair of earlier words: cubic time (#264 fix 6).
+    """
+
+    def __init__(self, *steps, flags=0):
+        self.steps = [re.compile(step, flags) for step in steps]
+
+    def search(self, text: str) -> bool:
+        pos = 0
+        for step in self.steps:
+            match = step.search(text, pos)
+            if not match:
+                return False
+            pos = match.end()
+        return True
+
+
+class GhApiCall:
+    """`gh`, a later word `api`, then `tail` on the rest of the line after `api` and the
+    whitespace character after it: the regex `gh\\s+(?:\\S+\\s+)*api\\s.*<tail>` in
+    O(n log n) time instead of quadratic (#264 fix 6)."""
+
+    GH = re.compile(RAW_START + r"gh(?=\s)", re.IGNORECASE)
+    API = re.compile(r"(?<=\s)(?=api\s)", re.IGNORECASE)
+
+    def __init__(self, tail: str):
+        self.tail = re.compile(r"(?=(?:%s))" % tail, re.IGNORECASE)
+
+    def search(self, text: str) -> bool:
+        gh = self.GH.search(text)
+        if not gh:
+            return False
+        tails = [match.start() for match in self.tail.finditer(text, gh.end())]
+        newlines = [i for i, char in enumerate(text) if char == "\n"]
+        for api in self.API.finditer(text, gh.end()):
+            rest = api.start() + 4  # where `.*` starts: after `api` and one whitespace
+            t = bisect.bisect_left(tails, rest)
+            n = bisect.bisect_left(newlines, rest)
+            if t < len(tails) and (n == len(newlines) or tails[t] < newlines[n]):
+                return True
+        return False
+
+
+class CommitN:
+    """`git commit` then `-n` alone or in a short cluster, all in one command: the regex
+    `git[ \\t](?:[^;&|\\n]*?[ \\t])?commit[ \\t](?:[^;&|\\n]*?[ \\t])?-<cluster>n` in linear time.
+    Per command (text up to `;`, `&`, `|` or a newline), the first `git` and its first
+    `commit` leave the most room; the single regex was cubic on one long line (#264 fix 6)."""
+
+    GIT = re.compile(RAW_START + r"git(?=[ \t])")
+    COMMIT = re.compile(r"(?<=[ \t])commit(?=[ \t])")
+    # `n` before any letter that takes the rest of the cluster as its value (git reads a
+    # cluster left to right: `m`, `F`, `c`, `C`, `t`, `S`, `u`). Case matters here.
+    FLAG = re.compile(r"(?<=[ \t])-(?:(?![mFcCtSu])[A-Za-z])*n")
+    BREAK = re.compile(r"[;&|\n]")
+
+    def search(self, text: str) -> bool:
+        pos = 0
+        while True:
+            git = self.GIT.search(text, pos)
+            if not git:
+                return False
+            stop = self.BREAK.search(text, git.end())
+            end = stop.start() if stop else len(text)
+            commit = self.COMMIT.search(text, git.end(), end)
+            if commit and self.FLAG.search(text, commit.end(), end):
+                return True
+            if not stop:
+                return False
+            pos = end  # the break may start the next `git` match
+
+
 # When the command cannot be parsed, these patterns are still checked in the raw text.
+# Each runs in linear or near-linear time in the text's length (#264 fix 6): the hook runs
+# on every Bash call, and one that runs past the tool's hook timeout may let it through.
 RAW_RISK = (
     (re.compile(RAW_START + r"git\s+push(?:[\s;&|()<>`]|$)", re.IGNORECASE), PUSH_REFUSED),
     # `<` and `>` count as word breaks too, so a redirection glued to `pr` or `merge` matches.
-    (re.compile(RAW_START + r"gh(?=[\s<>])[\s\S]*?(?<=[\s<>&])pr(?=[\s<>])[\s\S]*?"
-                r"(?<=[\s<>&])merge(?=[\s;&|()<>`]|$)", re.IGNORECASE),
+    (InOrder(RAW_START + r"gh(?=[\s<>])", r"(?<=[\s<>&])pr(?=[\s<>])",
+             r"(?<=[\s<>&])merge(?=[\s;&|()<>`]|$)", flags=re.IGNORECASE),
      MERGE_REFUSED),
-    (re.compile(RAW_START + r"gh\s+(?:\S+\s+)*api\s.*/merge\b", re.IGNORECASE), MERGE_REFUSED),
-    (re.compile(RAW_START + r"gh\s+(?:\S+\s+)*api\s.*(?:mergePullRequest|enablePullRequestAutoMerge)",
-                re.IGNORECASE), MERGE_REFUSED),
+    (GhApiCall(r"/merge\b"), MERGE_REFUSED),
+    (GhApiCall(r"mergePullRequest|enablePullRequestAutoMerge"), MERGE_REFUSED),
     (re.compile(r"--no-ver", re.IGNORECASE), NO_VERIFY_REFUSED),
-    # `git commit -n` within one command (#264 C8): `-n` alone or in a short cluster where
-    # `n` comes before any letter that takes the rest of the cluster as its value (git
-    # reads a cluster left to right: `m`, `F`, `c`, `C`, `t`, `S`, `u`). Case matters here.
-    (re.compile(RAW_START + r"git[ \t](?:[^;&|\n]*?[ \t])?commit[ \t](?:[^;&|\n]*?[ \t])?"
-                r"-(?:(?![mFcCtSu])[A-Za-z])*n"), COMMIT_N_REFUSED),
+    # `git commit -n` within one command (#264 C8).
+    (CommitN(), COMMIT_N_REFUSED),
     (re.compile(r"core\.hookspath", re.IGNORECASE), HOOKS_PATH_REFUSED),
     (re.compile(RAW_START + r"git\s+add\s+(?:\.|-A(?=[\s;&|()<>`]|$)|-u(?=[\s;&|()<>`]|$)|"
                 r"--all(?=[\s;&|()<>`]|$)|--al(?=[\s;&|()<>`]|$))", re.IGNORECASE),

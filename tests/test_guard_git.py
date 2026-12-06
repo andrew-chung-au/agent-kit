@@ -23,6 +23,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -1194,6 +1195,31 @@ class GuardGitTest(unittest.TestCase):
         for text in ("F-264-12", "D-264-10", '"git" push origin main', "git $'push' origin main",
                      'gh pr "merge" 5', "--no-v''erify", 'git add "-A"'):
             self.assertIn(text, known_gaps)
+
+    # #264 fix 6: the raw scan's multi-word patterns took cubic or quadratic time, and a
+    # hook that runs past the tool's hook timeout may let the command through. Each large
+    # command below gets the raw scan (a quote in a kept comment) and must finish quickly.
+    # The bounds are generous: at 6aa5fc9 the first took over two minutes.
+    RAW_SCAN_SLOW_BEFORE = [
+        ("gh pr view 5 # 'x'\n" * 3000, None),
+        ("gh api x # 'x'\n" * 3000, None),
+        ("echo '" + "git commit " * 3000 + "' # 'x'", None),
+        ("gh " * 600 + "pr " * 600 + "# 'x'", None),
+        ("gh pr view 5 # 'x'\n" * 3000 + "gh pr merge 5", MERGE),
+        ("git commit -m x # 'x'\n" * 3000 + "git commit -n -m x", NO_VERIFY),
+    ]
+
+    def test_the_raw_scan_runs_in_linear_time(self):
+        for command, message in self.RAW_SCAN_SLOW_BEFORE:
+            with self.subTest(command=command[:40]):
+                start = time.monotonic()
+                result = self.run_command(command)
+                self.assertLess(time.monotonic() - start, 10)
+                if message:
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertIn(message, result.stderr)
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_commands_allowed_today_stay_allowed_wrapped_or_not(self):
         self.checkout("issue-12-x")
