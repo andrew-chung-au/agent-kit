@@ -14,8 +14,9 @@
 # `QA: PASS` (team/qa-engineer.md). An Engineer comment reports a commit when it says
 # "commit" and holds any 7 to 40 hex characters, all-digit short hashes included:
 #   completed, Standard or Heavy: the issue is open and has `approved`; the latest `QA:`
-#     verdict is PASS; at least one `QA:` PASS (two for `tier:heavy`) was posted at or
-#     after the last `Engineer:` comment that reports a commit; an `Orchestrator:` Close
+#     verdict is PASS; at least one `QA:` PASS (two for Heavy, by label or by the PM's
+#     approved proposal) was posted at or after the last `Engineer:` comment that reports
+#     a commit; an `Orchestrator:` Close
 #     comment at or after the latest PASS has the lines
 #         QA PASS commit: <7 to 40 hex>   (this value must appear in the latest PASS)
 #         Merge commit: <7 to 40 hex>
@@ -28,7 +29,15 @@
 #         Human approved closure: <YYYY-MM-DD>
 #         Backlog review: <path or comment URL>
 #     No `approved` label and no QA verdict are needed.
-# The tier is the highest tier label (heavy over standard over light); none is Standard.
+# The tier: with any `tier:` label, the labels decide as today (`tier:heavy` over
+# `tier:standard` over `tier:light`) and no proposal is read. With `approved` and no tier
+# label, it is the highest of Standard and the `Proposed tier:` line in the first owner
+# `PM:` comment that has one and names the current body's sha256 on a `Body sha256:` line
+# (the digest is the one `issue-hash.py` computes); a Light proposal has no effect and a
+# malformed value refuses. When no owner `PM:` comment names the current body's hash, the
+# CLOSE_UNPROVEN_TIER setting in agent-kit.conf decides: `refuse` (the default) refuses
+# the close, and `standard` checks the issue as Standard. That setting is read only in
+# this case; `settings.py` is imported from the script's directory and a failure refuses.
 # Comments are ordered by createdAt, ties by their order in the list; "at or after"
 # compares createdAt only, so a PASS posted at the same time counts as after.
 # Nothing left outside the pull request (#257): with REASON completed (Standard, Heavy and
@@ -99,7 +108,7 @@ repo_json=$(python3 -B "$here/github_api.py" owner "$REPO" 2> /dev/null) || die 
 # comment history cannot hit the argument-length limit and make the issue unclosable.
 # `read -d ''` returns 1 at the end of the here-document; that is expected.
 read -r -d '' checker << 'PY' || true
-import json, re, sys
+import hashlib, json, re, sys
 
 # Exit 0: allowed to close. 1: refused (the reason is printed). 2: could not tell.
 def refuse(why):
@@ -111,6 +120,7 @@ try:
     repo = json.loads(sys.argv[1])
     reason = sys.argv[2]
     state = issue["state"]
+    issue_body = issue.get("body")
     names = [label["name"] for label in issue["labels"]]
     issue_author = issue["author"]  # must be present (fail closed); null means a deleted account
     if issue_author is not None and not isinstance(issue_author["login"], str):
@@ -140,6 +150,32 @@ if state != "OPEN":
     refuse("the issue is not open")
 
 HEX = r"[0-9a-f]{7,40}"
+HASH_LINE = re.compile(r"Body sha256: ([0-9a-f]{64})")
+PROPOSED = re.compile(r"Proposed tier:[ \t]*(.*?)[ \t]*$")
+TIERS = ("light", "standard", "heavy")
+
+def body_digest(text):
+    # The digest issue-hash.py's body_digest computes: sha256 of the body's UTF-8 text.
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+def recorded_hash(text):
+    # As issue-hash.py reads it: the last whole `Body sha256:` line in the comment.
+    found = None
+    for line in text.splitlines():
+        match = HASH_LINE.fullmatch(line)
+        if match:
+            found = match.group(1)
+    return found
+
+def proposed_tier(text):
+    # The value of the first `Proposed tier:` line, or None when the comment has none.
+    # splitlines() reads CRLF and bare CR as line endings, as recorded_hash does, so a
+    # carriage return is never kept in the value and a bare-CR line is still found.
+    for line in text.splitlines():
+        match = PROPOSED.fullmatch(line)
+        if match:
+            return match.group(1)
+    return None
 
 def line_value(body, label, pattern=r".+"):
     match = re.search(r"^" + re.escape(label) + r": (" + pattern + r")[ \t]*$", body, re.M)
@@ -170,6 +206,43 @@ if "approved" not in names:
     refuse("the issue does not carry the approved label")
 tier = "heavy" if "tier:heavy" in names else "light" if (
     "tier:light" in names and "tier:standard" not in names) else "standard"
+if not any(name.startswith("tier:") for name in names):
+    # No tier label: the tier is the highest of Standard and the first owner PM: proposal
+    # for the current body's hash (process.md, Tiers). Standard is the floor; a changed
+    # body or no record at all is the project's CLOSE_UNPROVEN_TIER decision (C3).
+    if not isinstance(issue_body, str):
+        sys.exit(2)  # a missing or non-text body is "cannot tell"
+    digest = body_digest(issue_body)
+    proven = False
+    proposed = None
+    for stamp, index, text in comments:
+        if not text.startswith("PM:") or recorded_hash(text) != digest:
+            continue
+        proven = True
+        value = proposed_tier(text)
+        if value is not None:
+            proposed = value
+            break
+    if not proven:
+        try:
+            sys.path.insert(0, sys.argv[3])
+            import settings
+        except Exception:
+            sys.exit(2)  # cannot tell: settings.py failed to import
+        try:
+            behaviour = settings.read_settings("agent-kit.conf")["CLOSE_UNPROVEN_TIER"][0]
+        except Exception as error:
+            refuse(str(error))  # the reader's reason is passed on
+        if behaviour == "refuse":
+            refuse("no owner PM: comment names the current body's hash (Body sha256:), and "
+                   "CLOSE_UNPROVEN_TIER is 'refuse'; record a new body hash in a PM: comment "
+                   "or add a tier label")
+    if proposed is not None:
+        if proposed not in TIERS:
+            refuse("the first owner PM: comment for the current body's hash has "
+                   f"'Proposed tier: {proposed}'; it must be exactly light, standard or heavy")
+        if proposed == "heavy":
+            tier = "heavy"
 
 def close_comment(after_stamp, need_commit):
     """The latest owner Close-layout comment at or after after_stamp, or None."""
@@ -222,7 +295,7 @@ if named not in latest[2]:
 print(line_value(close[2], "Merge commit", HEX))
 sys.exit(0)
 PY
-verdict=$(printf '%s' "$issue_json" | python3 -B -c "$checker" "$repo_json" "$reason")
+verdict=$(printf '%s' "$issue_json" | python3 -B -c "$checker" "$repo_json" "$reason" "$here")
 code=$?
 case "$code" in
   0) ;;

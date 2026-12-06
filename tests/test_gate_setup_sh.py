@@ -1,20 +1,23 @@
 """Behaviour tests for agent-kit/environments/local-sandbox/setup.sh (issue #95).
 
 Run in a throwaway repo with a throwaway HOME and GIT_CONFIG_GLOBAL under
-.scratch/. Stubs for sudo, apt-get, curl, pipx, corepack, uv, opencode and claude
-sit first on PATH: in the refusal cases any call fails the test; in the allowed
-case they succeed without installing anything. Nothing here installs a tool,
-reaches the network or runs Docker.
+.scratch/. Stubs for sudo, apt-get, curl, pipx, corepack, uv, opencode, claude,
+codebuddy and agy sit first on PATH: in the refusal cases any call fails the test;
+in the allowed case they succeed without installing anything. Nothing here
+installs a tool, reaches the network or runs Docker.
 """
 from __future__ import annotations
 
+import os
 import re
 import unittest
+from pathlib import Path
 
 from kit_repo import KIT, KitTestCase
 
 SETUP = KIT / "environments" / "local-sandbox" / "setup.sh"
-STUBBED = ("sudo", "apt-get", "curl", "pipx", "corepack", "uv", "opencode", "claude")
+STUBBED = ("sudo", "apt-get", "curl", "pipx", "corepack", "uv", "opencode", "claude",
+           "codebuddy", "agy")
 # What a stub prints when setup.sh asks for a version. The defaults take the install
 # branches: a uv version other than the pin, and opencode's pinned version. Tests set
 # these per case, including "" to print nothing and fail the command.
@@ -35,18 +38,22 @@ class SetupCase(KitTestCase):
         self.commit_all()
         self.called = self.work / "stub-called"
 
-    def stub_commands(self, succeed, versions=None, failing=()):
+    def stub_commands(self, succeed, versions=None, failing=(), missing=()):
         """Write the stubs first on PATH.
 
         `succeed` sets every stub's exit status; `versions` overrides, per command,
         the line it prints ("" prints nothing); `failing` names commands that exit
-        non-zero even when the rest succeed.
+        non-zero even when the rest succeed; `missing` names commands to leave out,
+        as if the tool is not installed.
         """
         printed = dict(VERSIONS)
         printed.update(versions or {})
         failing = set(failing)
+        missing = set(missing)
         stubs = self.work / "stubs"
         for name in STUBBED:
+            if name in missing:
+                continue
             body = '#!/bin/sh\necho "%s $*" >> "%s"\n' % (name, self.called)
             if printed.get(name):
                 body += 'echo "%s"\n' % printed[name]
@@ -55,8 +62,13 @@ class SetupCase(KitTestCase):
             p.write_text(body, encoding="utf-8")
             p.chmod(0o755)
 
-    def run_setup(self):
-        return self.run_cmd(["bash", str(SETUP)])
+    def run_setup(self, env=None):
+        return self.run_cmd(["bash", str(SETUP)], env=env)
+
+    def run_setup_without(self, name):
+        """Run setup with `name` absent from every PATH entry, stubs included."""
+        path = [p for p in self.env["PATH"].split(os.pathsep) if not (Path(p) / name).exists()]
+        return self.run_setup(env={"PATH": os.pathsep.join(path)})
 
     def calls(self):
         return self.called.read_text(encoding="utf-8").splitlines() if self.called.exists() else []
@@ -125,6 +137,18 @@ class AllowedTest(SetupCase):
         (self.work / "empty.gitconfig").write_text("", encoding="utf-8")
         self.assertEqual(self.run_setup().returncode, 0)
 
+    def test_the_hosts_general_credential_helper_is_dropped(self):
+        """A host helper (a Windows path here) must not survive into the container."""
+        self.stub_commands(succeed=True)
+        (self.work / "empty.gitconfig").write_text(
+            "[credential]\n\thelper = /mnt/c/Program Files/Git/git-credential-manager.exe\n",
+            encoding="utf-8")
+        r = self.run_setup()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        config = self.global_config()
+        self.assertNotIn("/mnt/c/", config)
+        self.assertIn("!gh auth git-credential", config)
+
     def test_a_folder_that_is_not_a_git_repo_is_not_refused_by_the_check(self):
         """The check looks only at git signals: no repo means neither signal is present."""
         self.stub_commands(succeed=True)
@@ -176,6 +200,48 @@ class UvTest(SetupCase):
         self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertNotIn("Setup complete", r.stdout)
         self.assertEqual(self.pinned_uv_installs(), [PINNED_UV], self.calls())
+
+
+class HarnessTest(SetupCase):
+    """A failed harness install only warns: setup still finishes, so one missing
+    harness cannot block the container or the other harness."""
+
+    def test_a_failed_opencode_install_warns_and_setup_completes(self):
+        self.stub_commands(succeed=True, versions={"opencode": "opencode v0.0.0"}, failing=("curl",))
+        r = self.run_setup()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("Setup complete", r.stdout)
+        self.assertIn("WARN: opencode v2.2.5 install failed; continuing", r.stderr)
+        self.assertIn("curl -fsSL https://opencode.ai/v2/install", self.calls())
+        # Later steps still ran, so the failure did not end the setup early.
+        self.assertIn("<Your Name>", self.global_config())
+
+    def test_a_failed_claude_install_warns_and_setup_completes(self):
+        self.stub_commands(succeed=True, failing=("curl",), missing=("claude",))
+        r = self.run_setup_without("claude")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("Setup complete", r.stdout)
+        self.assertIn("WARN: claude install failed; continuing", r.stderr)
+        self.assertIn("curl -fsSL https://claude.ai/install.sh", self.calls())
+        self.assertIn("<Your Name>", self.global_config())
+
+    def test_a_failed_codebuddy_install_warns_and_setup_completes(self):
+        self.stub_commands(succeed=True, failing=("curl",), missing=("codebuddy",))
+        r = self.run_setup_without("codebuddy")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("Setup complete", r.stdout)
+        self.assertIn("WARN: codebuddy install failed; continuing", r.stderr)
+        self.assertIn("curl -fsSL https://www.codebuddy.cn/cli/install.sh", self.calls())
+        self.assertIn("<Your Name>", self.global_config())
+
+    def test_a_failed_agy_install_warns_and_setup_completes(self):
+        self.stub_commands(succeed=True, failing=("curl",), missing=("agy",))
+        r = self.run_setup_without("agy")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("Setup complete", r.stdout)
+        self.assertIn("WARN: antigravity (agy) install failed; continuing", r.stderr)
+        self.assertIn("curl -fsSL https://antigravity.google/cli/install.sh", self.calls())
+        self.assertIn("<Your Name>", self.global_config())
 
 
 class OrderTest(unittest.TestCase):

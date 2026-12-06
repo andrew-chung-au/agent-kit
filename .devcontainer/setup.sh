@@ -14,8 +14,9 @@ if ! command -v make >/dev/null 2>&1; then
 fi
 
 opencode_version="2.2.5"
-case "$(opencode --version 2>/dev/null || true)" in
-  *"v${opencode_version}") ;;
+current_opencode="$(opencode --version 2>/dev/null || true)"
+case "$current_opencode" in
+  *"v${opencode_version}"*|*" ${opencode_version}"|"${opencode_version}") ;;
   *)
     if ! curl -fsSL https://opencode.ai/v2/install | bash -s -- --version "$opencode_version"; then
       echo "WARN: opencode v${opencode_version} install failed; continuing" >&2
@@ -36,17 +37,24 @@ if ! command -v codebuddy >/dev/null 2>&1; then
 fi
 
 if ! command -v agy >/dev/null 2>&1; then
-  # Replace the installer URL/command below with your exact Antigravity CLI install command if different
-  if ! curl -fsSL https://antigravity.google/install.sh | bash; then
+  if ! curl -fsSL https://antigravity.google/cli/install.sh | bash; then
     echo "WARN: antigravity (agy) install failed; continuing" >&2
   fi
 fi
 
-git config --global user.name "Andrew Chung"
-git config --global user.email "177896104+andrew-chung-au@users.noreply.github.com"
+# Git identity comes from the host: VS Code Dev Containers copies the host's
+# ~/.gitconfig into the container. Nothing personal is kept in this repo.
+if [ -z "$(git config --get user.email)" ] || [ -z "$(git config --get user.name)" ]; then
+  echo "WARN: git user.name or user.email is not set; set them in your host ~/.gitconfig" >&2
+  echo "      (or: git config --global user.email <you>@users.noreply.github.com)" >&2
+fi
+
+# Drop the host's general credential helper (a Windows path that doesn't exist here).
+git config --global --unset-all credential.helper || true
 
 # Let git use the read-only agent token, so fetch and pull work on private repos.
 # Pushes are still refused, because the token has no write access.
+git config --global --unset-all credential.https://github.com.helper || true
 git config --global credential.https://github.com.helper ""
 git config --global --add credential.https://github.com.helper '!gh auth git-credential'
 

@@ -31,12 +31,36 @@ fi
 # `opencode --version` prints `opencode v2.2.5`, so match on `v<version>` (a
 # 2.2.50 release would not match). The v2 installer has no "already installed"
 # shortcut, so this guard is what stops a re-download on a rebuilt container.
+# A failed harness install only warns and setup carries on: a missing or
+# unreachable harness must not leave the whole container without a setup.
 opencode_version="2.2.5"
 case "$(opencode --version 2>/dev/null || true)" in
   *"v${opencode_version}") ;;
-  *) curl -fsSL https://opencode.ai/v2/install | bash -s -- --version "$opencode_version" ;;
+  *)
+    if ! curl -fsSL https://opencode.ai/v2/install | bash -s -- --version "$opencode_version"; then
+      echo "WARN: opencode v${opencode_version} install failed; continuing" >&2
+    fi
+    ;;
 esac
-command -v claude >/dev/null || curl -fsSL https://claude.ai/install.sh | bash
+if ! command -v claude >/dev/null; then
+  if ! curl -fsSL https://claude.ai/install.sh | bash; then
+    echo "WARN: claude install failed; continuing" >&2
+  fi
+fi
+
+# CodeBuddy and Antigravity are optional harnesses: install each only when it is
+# missing, and warn-and-continue like the others so a failure in one does not stop
+# setup or the rest of the harness installs.
+if ! command -v codebuddy >/dev/null; then
+  if ! curl -fsSL https://www.codebuddy.cn/cli/install.sh | bash; then
+    echo "WARN: codebuddy install failed; continuing" >&2
+  fi
+fi
+if ! command -v agy >/dev/null; then
+  if ! curl -fsSL https://antigravity.google/cli/install.sh | bash; then
+    echo "WARN: antigravity (agy) install failed; continuing" >&2
+  fi
+fi
 
 # uv at a pinned version (unverified pin). Not older than 0.13.4: earlier versions bundle
 # a TLS root that was withdrawn (GHSA-hq85-5cpj-mr62). Safe to re-run on a rebuilt container:
@@ -60,6 +84,8 @@ git config --global user.email "<id+username@users.noreply.github.com>"
 
 # Let git use the read-only agent token, so fetch and pull work on private repos.
 # Pushes are still refused, because the token has no write access.
+# Drop the host's general credential helper (a Windows path that doesn't exist here).
+git config --global --unset-all credential.helper || true
 git config --global credential.https://github.com.helper ""
 git config --global --add credential.https://github.com.helper '!gh auth git-credential'
 
