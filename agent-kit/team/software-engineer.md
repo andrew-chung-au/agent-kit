@@ -59,4 +59,4 @@ Where the tool can launch subagents, the orchestrator launches a fresh basic-rea
 - Don't add co-author lines to commit messages yourself. Any attribution comes from your tool's settings.
 - Protected files (listed in `agent-kit.conf`, including `AGENTS.md` and the spec) change only with human approval. Commit them with `HUMAN_APPROVED=1` only after the human has approved that specific change in this session.
 - Never bypass git hooks with `--no-verify`. If a hook blocks you, fix the cause or ask the human.
-- Don't push. The human reviews the diff and pushes; the pre-push hook runs **Verify**.
+- Don't push. The orchestrator pushes the issue branch (`_docs/agent-kit/process.md`, Commits and pushes).

@@ -40,8 +40,26 @@
 # this case; `settings.py` is imported from the script's directory and a failure refuses.
 # Comments are ordered by createdAt, ties by their order in the list; "at or after"
 # compares createdAt only, so a PASS posted at the same time counts as after.
-# The script checks the recorded lines, not the facts: it cannot see that a commit
-# exists or that the human approved a diff. All roles share the owner's account, so
+# Nothing left outside the pull request (#257): with REASON completed (Standard, Heavy and
+# Light), after the comments pass, it also refuses, closing nothing, when
+#   - `git status --porcelain` prints anything (ignored files such as .scratch/ don't count);
+#   - HEAD is not on the issue's branch (`issue-<N>` or `issue-<N>-<slug>`, or a cloud
+#     session's `claude/...`), read from `git status --porcelain=v2 --branch`: a detached
+#     HEAD or the default branch is refused, because the HEAD check below means nothing there.
+#     A project whose Branching commits directly to the default branch can't pass this check;
+#     its closes need the issue branch flow;
+#   - the Close comment's Merge commit is not a commit in the local repository (run
+#     `git fetch origin` first);
+#   - that commit is not reachable from origin/<default branch>: `origin/HEAD` (the target of
+#     refs/remotes/origin/HEAD), else `origin/main`;
+#   - HEAD is not an ancestor of that commit: a commit on the issue branch is outside the
+#     merged pull request. A squash or rebase merge also fails here, so the kit's flow merges
+#     with a merge commit.
+# REASON=not-planned runs none of these. Run it from the project folder, on the issue
+# branch, after `git fetch origin`. The only git commands it runs are
+# `git status`, `git cat-file` and `git merge-base --is-ancestor`; it never fetches.
+# Beyond that, it checks the recorded lines, not the facts: it cannot see that the human
+# approved a diff. All roles share the owner's account, so
 # the checks stop mistakes and shortcuts, not a role set on bypassing the process.
 #
 # The repository is the GITHUB_REPO line of agent-kit.conf (github_api.py validates it);
@@ -244,9 +262,11 @@ if tier == "light":
                   if re.search(r"^tier-check: PASS", c[2], re.M)]
     if not tier_check:
         refuse("no owner Engineer comment with a 'tier-check: PASS' line (Light)")
-    if close_comment(tier_check[-1][0], False) is None:
+    light_close = close_comment(tier_check[-1][0], False)
+    if light_close is None:
         refuse("no owner Orchestrator Close comment at or after the tier-check comment with "
                "Merge commit, Verify, Summary and 'Human approved diff: yes' lines (Light)")
+    print(line_value(light_close[2], "Merge commit", HEX))
     sys.exit(0)
 
 verdicts = [(c, verdict_of(c[2])) for c in prefixed("QA:")]
@@ -271,6 +291,8 @@ if close is None:
 named = line_value(close[2], "QA PASS commit", HEX)
 if named not in latest[2]:
     refuse("the QA PASS commit named in the Close comment does not appear in the latest owner QA PASS comment")
+# On success with REASON completed, the one line printed is the Close comment's Merge commit.
+print(line_value(close[2], "Merge commit", HEX))
 sys.exit(0)
 PY
 verdict=$(printf '%s' "$issue_json" | python3 -B -c "$checker" "$repo_json" "$reason" "$here")
@@ -280,6 +302,33 @@ case "$code" in
   1) die 4 "refused: $verdict; nothing was closed" ;;
   *) die 4 "cannot tell whether issue $number may be closed; nothing was closed" ;;
 esac
+
+# Nothing left outside the pull request (REASON completed only; see the header).
+if [ "$reason" = "completed" ]; then
+  merge="$verdict"
+  [[ "$merge" =~ ^[0-9a-f]{7,40}$ ]] || die 4 "cannot tell whether issue $number may be closed; nothing was closed"
+  status=$(git status --porcelain=v2 --branch 2> /dev/null) || die 4 "refused: git status failed here (run make issue-close from the project folder); nothing was closed"
+  branch=""
+  dirty=""
+  while IFS= read -r line; do
+    case "$line" in
+      "# branch.head "*) branch="${line#"# branch.head "}" ;;
+      "# "* | "") ;;
+      *) dirty="yes" ;;
+    esac
+  done <<< "$status"
+  [ -z "$dirty" ] || die 4 "refused: the working tree has uncommitted or untracked files (git status --porcelain is not empty); commit them on the issue branch first; nothing was closed"
+  # The ancestor check below only means something on the issue's own branch (F-257-4): on
+  # the default branch, or a detached HEAD, a commit left on the issue branch is invisible.
+  if [[ ! "$branch" =~ ^issue-${number}(-[a-z0-9]+)*$ ]] && [[ ! "$branch" =~ ^claude/[A-Za-z0-9._/-]+$ ]]; then
+    die 4 "refused: HEAD is not on issue $number's branch (issue-$number or issue-$number-<slug>, or a cloud session's claude/...); git status says the branch is '${branch:-unknown}'; check out the issue branch first; nothing was closed"
+  fi
+  git cat-file -e "$merge^{commit}" 2> /dev/null || die 4 "refused: the Merge commit $merge is not a commit in the local repository; run git fetch origin, then try again; nothing was closed"
+  default_ref="origin/HEAD"
+  git cat-file -e "$default_ref^{commit}" 2> /dev/null || default_ref="origin/main"
+  git merge-base --is-ancestor "$merge" "$default_ref" 2> /dev/null || die 4 "refused: the Merge commit $merge is not on $default_ref (the default branch); run git fetch origin, and check the pull request was merged; nothing was closed"
+  git merge-base --is-ancestor HEAD "$merge" 2> /dev/null || die 4 "refused: HEAD is not an ancestor of the Merge commit $merge, so a commit on this branch is outside the merged pull request (or it was squashed or rebased); nothing was closed"
+fi
 
 if [ "$reason" = "not-planned" ]; then
   gh api "repos/$REPO/issues/$number" --method PATCH -f state=closed -f state_reason=not_planned > /dev/null 2>&1

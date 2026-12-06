@@ -4,6 +4,12 @@ No network and no real GitHub: a fake `gh` is first on PATH. It logs every call 
 line and answers from a config file. No test closes a real issue. Every refusal asserts the
 exit code, the message, and that no close call was made.
 
+The script runs in a throwaway git repository under .scratch/ (#257 C6): a bare `origin`, an
+`issue-7` branch merged into `main` with a merge commit and pushed, and `issue-7` checked out.
+The Close comments' `Merge commit:` line names that merge commit. Each refusal of the close
+check (a modified file, an untracked file, an unknown merge commit, one off the default
+branch, a branch commit after the merge) gets its own copy of the repository.
+
 Exit codes: 0 closed; 1 gh failed on the close; 2 bad N or REASON (no gh run); 4 refused or
 could not check.
 """
@@ -115,6 +121,46 @@ NOT_PLANNED = [comment("Orchestrator: Close as not planned\nHuman approved closu
                        "Backlog review: _session-summaries/review.md", 1)]
 
 
+GIT_ID = ["-c", "user.name=Close Test", "-c", "user.email=close-test@example.invalid",
+          "-c", "commit.gpgsign=false", "-c", "core.hooksPath=.git/no-hooks"]
+
+
+def git(cwd: Path, env: dict, *args) -> str:
+    return subprocess.run(["git", *GIT_ID, *args], cwd=str(cwd), env=env, check=True,
+                          capture_output=True, text=True).stdout.strip()
+
+
+def git_fixture(root: Path, env: dict, conf_lines=()) -> tuple[Path, str]:
+    """A project with `issue-7` merged into `main` by a merge commit, pushed to a bare
+    origin, and `issue-7` checked out. Returns the project folder and the merge commit.
+    `conf_lines` go into agent-kit.conf before the first commit, so the tree stays clean."""
+    root.mkdir(parents=True, exist_ok=True)
+    origin, proj = root / "origin.git", root / "proj"
+    git(root, env, "init", "-q", "--bare", "-b", "main", str(origin))
+    git(root, env, "init", "-q", "-b", "main", str(proj))
+    text = f'GITHUB_REPO="{GH_REPO}"\n' + "".join(f"{line}\n" for line in conf_lines)
+    (proj / "agent-kit.conf").write_text(text, encoding="utf-8")
+    (proj / ".gitignore").write_text(".scratch/\n", encoding="utf-8")
+    # The make tests reach the kit through an `agent-kit` link that git must not see.
+    (proj / ".git" / "info" / "exclude").write_text("agent-kit\n", encoding="utf-8")
+    (proj / "agent-kit").symlink_to(KIT)
+    git(proj, env, "add", "agent-kit.conf", ".gitignore")
+    git(proj, env, "commit", "-q", "-m", "start")
+    git(proj, env, "remote", "add", "origin", str(origin))
+    git(proj, env, "push", "-q", "origin", "main")
+    git(proj, env, "checkout", "-q", "-b", "issue-7")
+    (proj / "work.txt").write_text("the issue's work\n", encoding="utf-8")
+    git(proj, env, "add", "work.txt")
+    git(proj, env, "commit", "-q", "-m", "work")
+    git(proj, env, "checkout", "-q", "main")
+    git(proj, env, "merge", "-q", "--no-ff", "-m", "Merge issue-7", "issue-7")
+    merge = git(proj, env, "rev-parse", "HEAD")
+    git(proj, env, "push", "-q", "origin", "main")
+    git(proj, env, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+    git(proj, env, "checkout", "-q", "issue-7")
+    return proj, merge
+
+
 class CloseBase(unittest.TestCase):
     def setUp(self):
         self.work = new_workdir(prefix="close-")
@@ -126,10 +172,13 @@ class CloseBase(unittest.TestCase):
         gh.chmod(0o755)
         self.env = build_env(self.work)
         self.env["PATH"] = f"{self.ghdir}{os.pathsep}{self.env['PATH']}"
+        self.proj, self.merge = git_fixture(self.work, self.env)
+        self.project_merges = {}
         self.config()
 
-    def config(self, view=None, **overrides):
-        config = rest_config(view if view is not None else issue(STANDARD))
+    def config(self, view=None, merge=None, **overrides):
+        view = view if view is not None else issue(STANDARD)
+        config = rest_config(view.replace(HEX_MERGE, merge or self.merge))
         config.update({"repo_view": {"stdout": json.dumps({"owner": {"login": OWNER}})},
                        "close": {"stdout": "{}"}})
         config.update(overrides)
@@ -144,15 +193,18 @@ class CloseBase(unittest.TestCase):
         return [c for c in self.calls() if "--method" in c and c[c.index("--method") + 1] == "PATCH"]
 
     def run_script(self, *args, env=None, cwd=None, script=None):
-        return subprocess.run(["bash", str(script or SCRIPT), *args], cwd=str(cwd or REPO),
+        return subprocess.run(["bash", str(script or SCRIPT), *args], cwd=str(cwd or self.proj),
                               env=env or self.env, stdin=subprocess.DEVNULL, capture_output=True, text=True)
 
     def project(self, *lines):
-        """A throwaway project folder under .scratch/ with a fixture agent-kit.conf (#219 C3)."""
-        folder = self.work / "project"
-        folder.mkdir(exist_ok=True)
-        text = f'GITHUB_REPO="{GH_REPO}"\n' + "".join(f"{line}\n" for line in lines)
-        (folder / "agent-kit.conf").write_text(text, encoding="utf-8")
+        """A throwaway project under .scratch/ with these extra agent-kit.conf lines (#219 C3).
+
+        It gets its own git fixture, with the lines in the first commit, so the close check
+        (#257 C6) sees a clean tree on `issue-7` whose merge commit is the one its comment names.
+        """
+        folder, merge = git_fixture(self.work / f"project-{len(self.project_merges) + 1}",
+                                    self.env, conf_lines=lines)
+        self.project_merges[folder] = merge
         return folder
 
     def assert_refused(self, done, fragment, code=4):
@@ -163,12 +215,14 @@ class CloseBase(unittest.TestCase):
 
     def refuse_view(self, comments, fragment, labels=("approved",), state="OPEN", reason=None,
                     body=BODY, record=True, cwd=None):
-        self.config(view=issue(comments, labels=labels, state=state, body=body, record=record))
+        self.config(view=issue(comments, labels=labels, state=state, body=body, record=record),
+                    merge=self.project_merges.get(cwd))
         args = ["7"] + ([reason] if reason else [])
         self.assert_refused(self.run_script(*args, cwd=cwd), fragment)
 
     def close_ok(self, comments, labels=("approved",), reason=None, body=BODY, record=True, cwd=None):
-        self.config(view=issue(comments, labels=labels, body=body, record=record))
+        self.config(view=issue(comments, labels=labels, body=body, record=record),
+                    merge=self.project_merges.get(cwd))
         args = ["7"] + ([reason] if reason else [])
         done = self.run_script(*args, cwd=cwd)
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -632,6 +686,106 @@ class PaginationTest(CloseBase):
         self.assertEqual(self.comment_pages(), ["1", "2"])
 
 
+class CloseCheckTest(CloseBase):
+    """#257 C6: nothing left outside the merged pull request."""
+
+    def git(self, *args):
+        return git(self.proj, self.env, *args)
+
+    def test_accepted_close_on_the_issue_branch(self):
+        self.assertEqual(self.git("branch", "--show-current"), "issue-7")
+        done = self.close_ok(STANDARD)
+        self.assertEqual(done.stdout, "issue-close: closed issue 7 (completed)\n")
+
+    def test_light_close_runs_the_check_too(self):
+        (self.proj / "work.txt").write_text("changed\n", encoding="utf-8")
+        self.refuse_view(LIGHT, "working tree has uncommitted or untracked files",
+                         labels=("approved", "tier:light"))
+
+    def test_modified_file_refused(self):
+        (self.proj / "work.txt").write_text("changed after the merge\n", encoding="utf-8")
+        self.refuse_view(STANDARD, "working tree has uncommitted or untracked files")
+
+    def test_untracked_file_refused(self):
+        (self.proj / "records.json").write_text("{}\n", encoding="utf-8")
+        self.refuse_view(STANDARD, "working tree has uncommitted or untracked files")
+
+    def test_ignored_files_do_not_count(self):
+        (self.proj / ".scratch").mkdir()
+        (self.proj / ".scratch" / "note.md").write_text("x\n", encoding="utf-8")
+        self.close_ok(STANDARD)
+
+    def test_unknown_merge_commit_refused(self):
+        view = issue(STANDARD).replace(HEX_MERGE, "0123abc")
+        self.config(view=view)
+        done = self.run_script("7")
+        self.assert_refused(done, "is not a commit in the local repository; run git fetch origin")
+
+    def test_merge_commit_off_the_default_branch_refused(self):
+        self.git("checkout", "-q", "-b", "side", "main")
+        (self.proj / "side.txt").write_text("x\n", encoding="utf-8")
+        self.git("add", "side.txt")
+        self.git("commit", "-q", "-m", "side")
+        side = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-q", "issue-7")
+        self.config(view=issue(STANDARD).replace(HEX_MERGE, side))
+        self.assert_refused(self.run_script("7"), "is not on origin/HEAD (the default branch)")
+
+    def test_default_branch_falls_back_to_origin_main(self):
+        self.git("symbolic-ref", "--delete", "refs/remotes/origin/HEAD")
+        self.close_ok(STANDARD)
+        self.git("update-ref", "-d", "refs/remotes/origin/main")
+        self.config()
+        self.assert_refused(self.run_script("7"), "is not on origin/main (the default branch)")
+
+    def test_branch_commit_after_the_merge_refused(self):
+        (self.proj / "late.md").write_text("a record written after the merge\n", encoding="utf-8")
+        self.git("add", "late.md")
+        self.git("commit", "-q", "-m", "late record")
+        self.assert_refused(self.run_script("7"), "HEAD is not an ancestor of the Merge commit")
+
+    # #257 fix round (F-257-4): the HEAD check needs HEAD on the issue's own branch.
+
+    def test_default_branch_refused(self):
+        # Local main sits at the merge commit, so HEAD is its ancestor; the branch check refuses.
+        self.git("checkout", "-q", "main")
+        self.assert_refused(self.run_script("7"), "HEAD is not on issue 7's branch")
+        self.assertIn("'main'", self.run_script("7").stderr)
+
+    def test_detached_head_refused(self):
+        self.git("checkout", "-q", "--detach", "issue-7")
+        self.assert_refused(self.run_script("7"), "HEAD is not on issue 7's branch")
+
+    def test_another_issues_branch_refused(self):
+        self.git("checkout", "-q", "-b", "issue-70")
+        self.assert_refused(self.run_script("7"), "HEAD is not on issue 7's branch")
+        self.git("checkout", "-q", "-b", "issue-8-x", "issue-7")
+        self.assert_refused(self.run_script("7"), "HEAD is not on issue 7's branch")
+
+    def test_slugged_and_cloud_branches_accepted(self):
+        for branch in ("issue-7-close-check", "claude/session-x"):
+            with self.subTest(branch=branch):
+                self.git("checkout", "-q", "-b", branch, "issue-7")
+                self.close_ok(STANDARD)
+
+    def test_not_planned_closes_in_a_dirty_tree(self):
+        (self.proj / "work.txt").write_text("changed\n", encoding="utf-8")
+        (self.proj / "untracked.txt").write_text("x\n", encoding="utf-8")
+        self.config(view=issue(NOT_PLANNED, labels=()))
+        done = self.run_script("7", "not-planned")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.closes(), [close_call(7, "not_planned")])
+
+    def test_refusal_names_no_close_and_the_script_never_fetches(self):
+        text = SCRIPT.read_text(encoding="utf-8")
+        # Messages (`die N "..."`) may tell the human to fetch; the code never runs it.
+        code = [re.sub(r'die [0-9] "[^"]*"', "", line) for line in text.splitlines()
+                if not line.lstrip().startswith("#")]
+        commands = sorted({m.group(1) for line in code for m in re.finditer(r"\bgit ([a-z-]+)", line)})
+        self.assertEqual(commands, ["cat-file", "merge-base", "status"])
+        self.assertIn("run git fetch origin", text)
+
+
 class StaticTest(unittest.TestCase):
     def code(self):
         text = SCRIPT.read_text(encoding="utf-8")
@@ -663,19 +817,22 @@ class StaticTest(unittest.TestCase):
 
 
 class MakeTargetTest(CloseBase):
-    def make(self, *args):
+    def make(self, *args, in_project=False):
+        # in_project: run this repo's Makefile from the throwaway project, whose `agent-kit`
+        # link reaches the kit, so the close check reads that project's git state.
         (self.ghdir / "calls.log").unlink(missing_ok=True)
-        return subprocess.run(["make", "--no-print-directory", *args], cwd=str(REPO), env=self.env,
+        cwd, extra = (self.proj, ["-f", str(REPO / "Makefile")]) if in_project else (REPO, [])
+        return subprocess.run(["make", "--no-print-directory", *extra, *args], cwd=str(cwd), env=self.env,
                               stdin=subprocess.DEVNULL, capture_output=True, text=True)
 
     def test_runs_the_script(self):
-        done = self.make("issue-close", "N=7")
+        done = self.make("issue-close", "N=7", in_project=True)
         self.assertEqual((done.returncode, done.stdout), (0, "issue-close: closed issue 7 (completed)\n"), done.stderr)
         self.assertEqual(self.closes(), [close_call(7, "completed")])
 
     def test_not_planned_reason(self):
         self.config(view=issue(NOT_PLANNED, labels=()))
-        done = self.make("issue-close", "N=7", "REASON=not-planned")
+        done = self.make("issue-close", "N=7", "REASON=not-planned", in_project=True)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.closes(), [close_call(7, "not_planned")])
 

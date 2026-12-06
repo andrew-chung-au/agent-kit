@@ -4,6 +4,9 @@
 # TIER=light passes only when every changed path matches LIGHT_ALLOWED (agent-kit.conf;
 # unset or empty means nothing qualifies), no changed path is on the fixed escalation
 # list, and the changed lines total at most LIGHT_MAX_LINES (default 20).
+# BASE defaults to `make verify`'s base (select_default_base in lib.sh): the merge base with
+# the main branch (origin/main, the branch origin/HEAD names, then local main), then the
+# branch's upstream, then HEAD; the base and the reason are printed. An explicit BASE wins.
 # Standard and heavy have no path limit. Exit 0 = allowed, 1 = needs a higher tier,
 # 2 = bad usage. Nothing here sets a tier: it comes from the human's label or an approved
 # Standard or Heavy proposal (process.md, Tiers).
@@ -39,7 +42,13 @@ esac
 
 BASE="${2-}"
 if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ]; then
-  BASE="$(git rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null || echo HEAD)"
+  # The same selection as `make verify` (#223, #254): a pushed branch is measured from its
+  # branch point, not from an upstream that equals HEAD.
+  select_default_base
+  if [ -z "$BASE" ]; then
+    echo "tier-check: HEAD is not a commit yet, so there is no base to compare with." >&2
+    exit 2
+  fi
 fi
 # Fail closed on a bad BASE: no leading "-" (git would read it as an option), and it must
 # resolve to a commit. From here on git gets the resolved hash, never the caller's text.
@@ -137,4 +146,4 @@ if [ "$fail" -ne 0 ]; then
   echo "tier-check: FAIL. This change needs at least Standard; run it as Standard or Heavy (the human's tier label, or an approved proposal)."
   exit 1
 fi
-echo "tier-check: PASS for light ($lines changed lines since $BASE)."
+echo "tier-check: PASS for light ($lines changed lines since $BASE_SHA)."

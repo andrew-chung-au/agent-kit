@@ -25,7 +25,9 @@ Antigravity is not modeled: its only permission rules live in a global file
 outside the repository (`~/.gemini/antigravity-cli/settings.json`), and the
 docs do not yet establish that `command(...)` applies to `run_command`. The
 documented block in agent-kit/antigravity/START.md is checked for its content
-only; C10 measures whether it matches.
+only; C10 measures whether it matches. The one exception is #257's push cases,
+read with a token-prefix model (`antigravity_decision`) whose live behaviour the
+human task of #257 records.
 
 Models used:
 - Claude Code: a deny rule wins over an ask and an allow, whatever the order.
@@ -1099,7 +1101,8 @@ class KiroMakeRulesTest(unittest.TestCase):
         self.assertEqual(KIRO_RULES, KIRO_PROFILE_RULES)
         self.assertEqual([rule["match"] for rule in KIRO_RULES],
                          [["make *"], ["make -*"], ["make * -*"], ["make *$*"],
-                          ["make *SHELL=*"], ["make *.SHELLFLAGS=*"], ["make *MAKEFILES=*"]])
+                          ["make *SHELL=*"], ["make *.SHELLFLAGS=*"], ["make *MAKEFILES=*"],
+                          NARROW_PUSH_DENIES])
 
     def test_the_parser_refuses_what_it_does_not_read(self):
         for text in ("rules: []", "other:\n  - capability: shell\n",
@@ -1213,6 +1216,132 @@ class MakeDocumentationTest(unittest.TestCase):
                        "applies only when it is the session agent",
                        "Never copy the fragment over either file"):
             self.assertIn(needle, text)
+
+
+# ---- Issue #257: push permissions in every tool layer ---------------------------
+# Claude Code, OpenCode and Kiro share one list of narrow push denies (wildcard
+# globs); CodeBuddy has prefix denies; Antigravity's documented block has
+# token-prefix denies. Same models and limits as above: they read the rules and
+# never run the tools, so the live checks are the human task of #257.
+
+NARROW_PUSH_DENIES = [
+    "git push *--force*", "git push -f *", "git push * -f *", "git push *+*", "git push *--delete*",
+    "git push -d *", "git push * -d *", "git push *--mirror*", "git push *--all*", "git push *--tags*",
+    "git push *--follow-tags*", "git push *:*", "git push * main *",
+]
+PUSH_REFUSED_EVERYWHERE = [
+    "git push --force origin issue-12-x", "git push -f origin issue-12-x", "git push --delete origin issue-12-x",
+    "git push --tags origin issue-12-x", "git push origin main", "git push -u origin main",
+]
+PUSH_REFUSED_GLOB_LAYERS = PUSH_REFUSED_EVERYWHERE + [
+    "git push -u origin issue-12-x --force", "git push -u origin issue-12-x -f", "git push origin +issue-12-x",
+    "git push -d origin issue-12-x", "git push --mirror origin", "git push --all origin",
+    "git push --follow-tags origin issue-12-x", "git push origin issue-12-x:main", "git push origin :issue-12-x",
+    "git push --force-with-lease origin issue-12-x", "git push -u origin issue-12-x main",
+]
+PUSH_NOT_REFUSED = ["git push -u origin issue-12-maintain-docs", "git push -u origin issue-12-x",
+                    "git push -u origin issue-12-f", "git push -u origin issue-12-d"]
+
+
+def antigravity_decision(block: dict, command: str) -> str:
+    """Antigravity: a `command(<prefix>)` rule matches when the command's tokens start with
+    the prefix's tokens; deny wins over ask and allow. An unmatched command asks."""
+    words = command.split()
+    for decision in ("deny", "ask", "allow"):
+        for rule in block.get(decision, []):
+            if rule.startswith("command(") and rule.endswith(")"):
+                prefix = rule[len("command("):-1].split()
+                if words[:len(prefix)] == prefix:
+                    return decision
+    return "ask"
+
+
+class PushPermissionsTest(unittest.TestCase):
+    def test_push_to_main_is_denied_in_every_modeled_layer(self):
+        command = "git push origin main"
+        self.assertEqual(claude_decision("Bash", command), "deny")
+        self.assertEqual(codebuddy_decision("Bash", command), "deny")
+        self.assertEqual(opencode_decision("bash", command), "deny")
+        self.assertEqual(kiro_decision(KIRO_RULES, command), "deny")
+        self.assertEqual(antigravity_decision(antigravity_block(), command), "deny")
+
+    def test_issue_branch_push_is_allowed_or_asks(self):
+        command = "git push -u origin issue-12-maintain-docs"
+        self.assertEqual(claude_decision("Bash", command), "allow")
+        self.assertEqual(codebuddy_decision("Bash", command), "allow")
+        self.assertEqual(opencode_decision("bash", command), "ask")
+        self.assertEqual(kiro_decision(KIRO_RULES, command), "ask")
+        self.assertEqual(antigravity_decision(antigravity_block(), command), "ask")
+
+    def test_claude_branch_push_is_allowed_where_the_guard_runs(self):
+        command = "git push -u origin claude/x-1"
+        self.assertEqual(claude_decision("Bash", command), "allow")
+        self.assertEqual(codebuddy_decision("Bash", command), "allow")
+
+    def test_force_push_is_denied_in_every_layer(self):
+        command = "git push --force origin issue-12-x"
+        self.assertEqual(claude_decision("Bash", command), "deny")
+        self.assertEqual(codebuddy_decision("Bash", command), "deny")
+        self.assertEqual(opencode_decision("bash", command), "deny")
+        self.assertEqual(kiro_decision(KIRO_RULES, command), "deny")
+        self.assertEqual(antigravity_decision(antigravity_block(), command), "deny")
+
+    def test_refused_forms_in_the_prefix_layers(self):
+        for command in PUSH_REFUSED_EVERYWHERE:
+            with self.subTest(command=command):
+                self.assertEqual(codebuddy_decision("Bash", command), "deny", command)
+                self.assertEqual(antigravity_decision(antigravity_block(), command), "deny", command)
+
+    def test_refused_forms_in_the_glob_layers(self):
+        for command in PUSH_REFUSED_GLOB_LAYERS:
+            with self.subTest(command=command):
+                self.assertEqual(claude_decision("Bash", command), "deny", command)
+                self.assertEqual(opencode_decision("bash", command), "deny", command)
+                self.assertEqual(kiro_decision(KIRO_RULES, command), "deny", command)
+
+    def test_a_slug_with_main_f_or_d_is_not_denied(self):
+        for command in PUSH_NOT_REFUSED:
+            with self.subTest(command=command):
+                self.assertNotEqual(claude_decision("Bash", command), "deny", command)
+                self.assertNotEqual(codebuddy_decision("Bash", command), "deny", command)
+                self.assertNotEqual(opencode_decision("bash", command), "deny", command)
+                self.assertNotEqual(kiro_decision(KIRO_RULES, command), "deny", command)
+                self.assertNotEqual(antigravity_decision(antigravity_block(), command), "deny", command)
+
+    def test_other_pushes_ask_not_allow(self):
+        for command in ("git push origin feature", "git push", "git push origin issue-12-x"):
+            with self.subTest(command=command):
+                self.assertEqual(claude_decision("Bash", command), "ask", command)
+                self.assertEqual(codebuddy_decision("Bash", command), "ask", command)
+                self.assertEqual(opencode_decision("bash", command), "ask", command)
+                self.assertEqual(kiro_decision(KIRO_RULES, command), "ask", command)
+
+    def test_the_same_narrow_denies_in_the_glob_layers(self):
+        for rule in NARROW_PUSH_DENIES:
+            with self.subTest(rule=rule):
+                self.assertIn(f"Bash({rule})", CLAUDE["deny"])
+                self.assertEqual(BASH[rule], "deny")
+        self.assertNotIn("Bash(git push *)", CLAUDE["deny"])
+        self.assertNotIn("git push*", BASH)
+        self.assertEqual([r for r in CLAUDE["allow"] if r.startswith("Bash(git push")],
+                         ["Bash(git push -u origin issue-*)", "Bash(git push -u origin claude/*)"])
+
+    def test_opencode_push_ask_sits_before_the_denies(self):
+        self.assertEqual(BASH["git push -u origin issue-*"], "ask")
+        self.assertLess(KEYS.index("git push -u origin issue-*"), FIRST_DENY)
+        self.assertEqual([k for k in KEYS if k.startswith("git push") and BASH[k] != "deny"],
+                         ["git push -u origin issue-*"])
+        for command in ("git push $X", "git push; ls", "git push origin x && ls", "git push `x`"):
+            with self.subTest(command=command):
+                self.assertEqual(opencode_decision("bash", command), "deny", command)
+
+    def test_antigravity_block_asks_for_push(self):
+        block = antigravity_block()
+        self.assertIn("command(git push)", block["ask"])
+        self.assertNotIn("command(git push)", block["deny"])
+        for rule in ("command(git push --force)", "command(git push -f)", "command(git push --delete)",
+                     "command(git push --tags)", "command(git push origin main)"):
+            self.assertIn(rule, block["deny"])
 
 
 if __name__ == "__main__":

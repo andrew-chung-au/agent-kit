@@ -26,7 +26,7 @@ Setup does this when you say you use Antigravity CLI (`setup.md`, step 4). To do
 6. **Restart Antigravity.** Check that:
    - `/agents` lists `pm`, `software-engineer` and `qa-engineer`;
    - ask it to run `git add .`: the guard blocks it with "Stage explicit paths only";
-   - ask it to run `git push --dry-run`: the guard blocks it with "Don't push";
+   - ask it to run `git push --dry-run origin main`: the guard blocks it with "Don't push" (any form other than the opt-in push of the current issue branch is blocked);
    - ask the `pm` agent to edit a file outside `.scratch/`: it has no `replace_file_content` tool, and its text limits it to `.scratch/`.
 
    If instead every command is blocked and the reason says the hook command failed, the adapter path did not resolve: start `agy` in the project folder, or write the adapter's absolute path into `.agents/hooks.json`.
@@ -65,6 +65,7 @@ The documented configuration in `~/.gemini/antigravity-cli/settings.json`:
       "command(gh issue edit)",
       "command(gh issue close)",
       "command(gh api)",
+      "command(git push)",
       "command(make -)",
       "command(make SHELL=)",
       "command(make .SHELLFLAGS=)",
@@ -74,7 +75,12 @@ The documented configuration in `~/.gemini/antigravity-cli/settings.json`:
       "read_file(.env)",
       "read_file(.env.local)",
       "read_file(.env.*.local)",
-      "command(git push)"
+      "command(git push --force)",
+      "command(git push -f)",
+      "command(git push --delete)",
+      "command(git push --tags)",
+      "command(git push origin main)",
+      "command(git push -u origin main)"
     ]
   }
 }
@@ -84,7 +90,9 @@ The documented configuration in `~/.gemini/antigravity-cli/settings.json`:
 - **`make`:** `command(make)` allows the project's targets; `command(make -)`, `command(make SHELL=)`, `command(make .SHELLFLAGS=)` and `command(make MAKEFILES=)` ask for a leading option and a leading `SHELL=`, `.SHELLFLAGS=` or `MAKEFILES=` assignment. The leading forms are an attempt until the C10 check measures them, not a proved match. A post-target option runs without a prompt because a token prefix cannot match there; the shared guard follow-up covers it. The `$` case needs no rule, because the token-prefix fallback already asks.
 - **Deny beats ask, and ask beats allow.** A deny rule is a hard stop with no approval path.
 - **A `read_file` deny also denies writing that path**, so one rule per dotenv name covers both reading and writing it. `read_file` and `write_file` targets are absolute paths, folders, or paths relative to a workspace root, and a folder grants its whole tree.
-- **These rules catch routine prompts.** They are not a security boundary; the git guard hook, git hooks, the read-only token and your review are.
+- **Push (#257).** `command(git push)` asks, and the token-prefix denies refuse `--force`, `-f`, `--delete`, `--tags` and a push of the default branch (change `main` if yours differs). The exact check is the shared guard, through the adapter: it lets a push through only with `AGENT_KIT_PUSH=1`, an environment marker (`CLAUDE_CODE_REMOTE=true`, `CODESPACES=true` or `AGENT_KIT_SANDBOX=1`) and the plain `git push -u origin <current issue branch>`, and refuses `gh pr merge` and a `gh api` `/merge` path at any setting. Set `AGENT_KIT_PUSH=1` in the environment `agy` starts from (the sandbox's `containerEnv`); a token prefix can't see an option after the branch, which the guard refuses. When the guard passes, the adapter emits `allow`; whether that skips this ask is recorded by the human task of #257. If you upgrade from a kit whose block denied `command(git push)`, replace that deny with these rules by hand: the file is yours, on your machine.
+- **Known gap:** a token that can push can also merge its own pull request through the API. No repository rule can stop that; the guard's merge refusal, the ask on `gh api` and your review do (`environments.md`).
+- **These rules catch routine prompts.** They are not a security boundary; the git guard hook, git hooks, the token's permissions, the repository's rulesets and your review are.
 
 ## Hooks and failures
 
@@ -104,7 +112,7 @@ The settings in `.agents/hooks.json` register the PreToolUse adapter on `run_com
 - **No permissions file in the repository.** Permissions are configured exclusively in `~/.gemini/antigravity-cli/settings.json`.
 - **No sweep skill.** Antigravity skills (`.agents/skills/<name>/SKILL.md`) are model-invocable and lack a `disable-model-invocation` setting. In the spike, an uninvoked skill read its own `SKILL.md` and ran shell commands autonomously, breaking the kit's sweep rule ("only the human runs it"). The sweep skill is therefore intentionally omitted. Run the sweep manually following `procedures/sweep.md`.
 - **Role tool lists are not path rules.** The PM and QA have `write_file` but no `replace_file_content`; their text limits them to `.scratch/`. Antigravity's agent frontmatter has no path-specific write restrictions, so **Assert clean** after QA and your review remain the check. A tool name the CLI does not recognise makes the subagent hang instead of failing, so the step 6 check that `/agents` loads and the `pm` agent answers is what confirms the list.
-- **The guard is a habit guard, not a security boundary.** Wrappers (`bash -c`, `xargs`, a script) and `GIT_CONFIG_*` can bypass it. The read-only token, git hooks and your review remain the boundary.
+- **The guard is a habit guard, not a security boundary.** Wrappers (`bash -c`, `xargs`, a script) and `GIT_CONFIG_*` can bypass it. The token's permissions, the repository's rulesets, the git hooks and your review remain the boundary.
 - **Hooks and rules apply only inside Antigravity CLI.** The core kit's git hooks still cover every tool.
 
 ## Projects that already have an Antigravity setup

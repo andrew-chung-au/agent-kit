@@ -1,0 +1,97 @@
+{
+  "issue": 257,
+  "logged": "2026-12-04T20:30Z",
+  "findings": [
+    {
+      "id": "F-257-5",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "C4",
+      "category": "defect",
+      "group": "landing-text-measure",
+      "related": "none",
+      "recommendation": "none, because C4 as approved is met; the human may want step 8 counted in the next measure.",
+      "what": "C4's count drops from 1149 to 1107, but the measure leaves out Lifecycle step 8, where C5 moved the Findings log sentence. Counting step 8 too, the landing text grows from 1245 to 1310 words: step 9 lost about 75 moved words but is only 5 shorter, and step 8 grew by 107. The issue's aim, that aligning the flows shrinks the agents' documents, is not met when the whole flow is counted.",
+      "how_found": ".scratch/qa257_words.py (my own count, f3aa6bc and HEAD): C4 parts 927+157+40+25 then 883+152+49+23; step 8 96 then 203."
+    },
+    {
+      "id": "F-257-7",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "none",
+      "category": "defect",
+      "group": "close-check-branch",
+      "related": "F-257-4",
+      "recommendation": "Add the branch refusal to the 1.11 Close check line in agent-kit/CHANGELOG.md, and tell existing projects that keep Branching at \"commit directly to `main`\" that `make issue-close` (REASON completed) now refuses there (or the human answers D-257-4 with B). The template's Branching option could say the same.",
+      "what": "F-257-4's fix (D-257-4, continue, option A) makes `make issue-close` with REASON completed refuse unless HEAD is on `issue-<N>[-slug]` or `claude/...` (issue-close.sh lines 249-252). A project on the template's still-offered \"commit directly to `main`\" Branching option can no longer close a completed issue through the script; before the fix it could. The script header says so, but the 1.11 CHANGELOG entry's Close check line (line 47) still lists only the dirty tree, merge-commit and ancestor checks, and its upgrade steps say only \"copy `scripts/issue-close.sh`\", so an upgrading project learns of it from the refusal. D-257-4 has an open event and no answer event in `_docs/records/decisions/257.jsonl`.",
+      "how_found": "Read the fix diff, CHANGELOG lines 43-57 and templates/AGENTS.md.template line 26; CloseCheckTest's test_default_branch_refused shows the refusal on `main`."
+    },
+    {
+      "id": "F-257-8",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "C7",
+      "category": "defect",
+      "group": "guard-merge-forms",
+      "related": "F-257-3",
+      "recommendation": "Name in the guard's Known gaps (and environments.md) that `gh api` writes that move the default branch without a pull request (POST `repos/o/r/merges`, PATCH `git/refs/heads/<default>`) aren't refused by the guard; the default-branch ruleset and the ask on `gh api` are the boundary there.",
+      "what": "The guard at 60758b4 (and at 657954e) allows `gh api -X POST repos/o/r/merges -f base=main -f head=issue-12` (GitHub's merge-a-branch endpoint) and `gh api -X PATCH repos/o/r/git/refs/heads/main -f sha=...`. Neither is a pull-request merge, so the guard's docstring is accurate, but the Known gaps name only `remote.origin.push` as a way onto the default branch past the name check. Each layer asks on `gh api`, and GitHub's default-branch ruleset (pull request required) refuses both, so nothing lands without the human; in a repository without the rulesets only the prompt stops them. Also allowed, with no effect expected on GitHub (not run there): `.../merge/.`, `.../merge%23x`, and `gh alias set m 'pr merge'` (asks in Claude Code, which doesn't allow `gh alias`).",
+      "how_found": ".scratch/qa257_probe3.py, guard_git.py at HEAD and at 657954e as a subprocess in a throwaway repo: allow for each."
+    },
+    {
+      "id": "F-257-10",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "C1",
+      "category": "defect",
+      "group": "commit-to-main-close",
+      "related": "F-257-4",
+      "recommendation": "Once the human answers D-257-4, say the result where the option is offered: in the template's \"Or: commit directly to `main`\" note and in the CHANGELOG entry (with the \"copy `scripts/issue-close.sh`\" upgrade step), state that `make issue-close` with REASON completed then refuses every close until the project moves to the issue-branch flow.",
+      "what": "C1 keeps \"commit directly to `main`\" as a documented option, but agent-kit/scripts/issue-close.sh line 250 refuses a completed close unless HEAD is on `issue-<N>[-slug]` or `claude/...`, so a project on that option can't close any issue. Only the script's header (line 40) says so; agent-kit/templates/AGENTS.md.template line 26 names only #242's continue rules and the open-points rule, and the CHANGELOG's upgrade steps tell existing projects, most of which commit to `main` today, to copy the script. The refusal fails closed with a clear message, so nothing closes wrongly. D-257-4 (continue mode, recommended A, which is this behaviour) has no answer in the ledger yet.",
+      "how_found": "Read the diff of issue-close.sh, the template and the CHANGELOG, and _docs/records/decisions/257.jsonl."
+    },
+    {
+      "id": "F-257-11",
+      "impact": "L",
+      "effort": "S",
+      "scope": "out",
+      "criterion": "none",
+      "category": "defect",
+      "group": "guard-merge-refusal-forms",
+      "related": "none",
+      "recommendation": "Consider refusing a `gh api` path ending in `/merges` too, or name it in the guard's docstring and environments.md Known gaps.",
+      "what": "The guard refuses a `/merge` path but not the branch-merge endpoint: `gh api -X POST repos/o/r/merges -f base=main -f head=issue-12-x` exits 0 (agent-kit/claude-code/hooks/guard_git.py merges_pull_request). It merges a branch into the named base without a pull request. C7 names only `/merge`, the default-branch ruleset (pull request required) refuses it on GitHub where the rulesets are applied, and every layer asks on `gh api`, so it is logged.",
+      "how_found": ".scratch/qa2_257_probe.py, last guard case."
+    },
+    {
+      "id": "F-257-12",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "none",
+      "category": "defect",
+      "group": "wording",
+      "related": "none",
+      "recommendation": "Propose the template Environment line as \"local sandbox (dev container; you push only after the push setup in environments.md)\" at the decision point, since Constraints list only the template's Branching line.",
+      "what": "agent-kit/templates/AGENTS.md.template line 25 still offers \"local sandbox (dev container; you can't push)\", which the change made out of date: after the Agent push setup (environments.md) the sandbox agent pushes its issue branch.",
+      "how_found": "Grep of agent-kit/ for \"can't push\" after reading the diff."
+    },
+    {
+      "id": "F-257-20",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "C8",
+      "category": "defect",
+      "group": "guard-known-gaps-pointer",
+      "related": "F-257-18",
+      "recommendation": "When #264 lands, or in this issue if the human prefers, add the leading redirection (`>x git push origin main`) to the forms the Known gaps entries say #264 covers, in the guard docstring and in agent-kit/environments.md.",
+      "what": "The Known gaps entries (guard_git.py module docstring lines 58-63, agent-kit/environments.md line 88) now name #264 and list its glued-after-the-subcommand and raw-scan-path forms, but not the leading redirection that the human folded into #264 (F-257-16; PM scope comment on #264, proposed C12). `>x git push origin main` and `true;>x git push origin main` still exit 0, so the entries are incomplete, not wrong: the first list says \"such as\". The F-257-18 recommendation named only the two forms, so the fix followed it.",
+      "how_found": "Read 080e4d9's diff and #264's dump (`make issue-dump N=264`); .scratch/qa5_257_probe.py (\"; glued push\")."
+    }
+  ]
+}

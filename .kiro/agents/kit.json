@@ -1,6 +1,6 @@
 {
   "name": "kit",
-  "description": "Agent kit profile: the project's make targets run without a prompt; make options and variable overrides ask.",
+  "description": "Agent kit profile: the project's make targets run without a prompt; make options and variable overrides ask; force, delete, tag and default-branch pushes are denied, and every other push asks.",
   "permissions": {
     "rules": [
       { "capability": "shell", "match": ["make *"], "effect": "allow" },
@@ -9,7 +9,8 @@
       { "capability": "shell", "match": ["make *$*"], "effect": "ask" },
       { "capability": "shell", "match": ["make *SHELL=*"], "effect": "ask" },
       { "capability": "shell", "match": ["make *.SHELLFLAGS=*"], "effect": "ask" },
-      { "capability": "shell", "match": ["make *MAKEFILES=*"], "effect": "ask" }
+      { "capability": "shell", "match": ["make *MAKEFILES=*"], "effect": "ask" },
+      { "capability": "shell", "match": ["git push *--force*", "git push -f *", "git push * -f *", "git push *+*", "git push *--delete*", "git push -d *", "git push * -d *", "git push *--mirror*", "git push *--all*", "git push *--tags*", "git push *--follow-tags*", "git push *:*", "git push * main *"], "effect": "deny" }
     ]
   }
 }

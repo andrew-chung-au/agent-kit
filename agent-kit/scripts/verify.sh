@@ -10,43 +10,8 @@ load_conf
 
 BASE="${1:-}"
 if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ]; then
-  head_sha="$(git rev-parse --verify HEAD 2>/dev/null || true)"
-  BASE=""
-  BASE_REASON=""
-
-  # Bounded main-branch candidates, in order: origin/main, the remote default branch the
-  # remote HEAD names, then local main. A candidate whose merge base is HEAD is skipped,
-  # so being on main with unpushed commits still reaches the upstream fallback (#223).
-  candidates=("origin/main")
-  default_ref="$(git symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null || true)"
-  [ -n "$default_ref" ] && candidates+=("$default_ref")
-  candidates+=("main")
-  for candidate in "${candidates[@]}"; do
-    candidate_sha="$(git rev-parse --verify --quiet --end-of-options "$candidate^{commit}" 2>/dev/null || true)"
-    [ -n "$candidate_sha" ] || continue
-    merge_base="$(git merge-base HEAD "$candidate_sha" 2>/dev/null || true)"
-    [ -n "$merge_base" ] || continue
-    [ "$merge_base" = "$head_sha" ] && continue
-    BASE="$merge_base"
-    BASE_REASON="merge base with $candidate"
-    break
-  done
-
-  if [ -z "$BASE" ]; then
-    branch="$(git symbolic-ref -q --short HEAD 2>/dev/null || true)"
-    upstream="$(git rev-parse --verify --quiet --end-of-options '@{upstream}^{commit}' 2>/dev/null || true)"
-    if [ -n "$upstream" ]; then
-      BASE="$upstream"
-      BASE_REASON="upstream of ${branch:-HEAD}"
-    else
-      BASE="$head_sha"
-      BASE_REASON="HEAD"
-    fi
-  fi
-  echo "BASE: $BASE ($BASE_REASON)"
-  if [ -n "$head_sha" ] && [ "$BASE" = "$head_sha" ]; then
-    echo "NOTE: BASE is HEAD, so the checks compare HEAD with itself and the run covers no change."
-  fi
+  # The shared selection in lib.sh, also used by check-tier.sh (#223, #254).
+  select_default_base
 fi
 fail=0
 warn=0
