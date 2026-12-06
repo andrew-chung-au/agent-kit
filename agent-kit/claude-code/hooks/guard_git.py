@@ -20,6 +20,29 @@ Blocks, with the reason and the allowed alternative:
 - changing `core.hooksPath`, including `git -c core.hooksPath=...`,
   `git -c core.hooksPath ...` and `git --config-env=core.hooksPath=...`, in any case
 
+Finding the command (#264): in each simple command, the checks start from every word
+whose last path part is `git` or `gh`, not only from the first word, so a keyword or
+wrapper before it doesn't hide it: `time`, `if ...; then`, `do`, `{`, `!`, `coproc`,
+`nohup`, `exec`, `nice -n 5`, `timeout 5`, `env -i`, `sudo -u x`, `command -p`, `stdbuf`,
+`setsid`, `xargs`, `find -exec`, a redirection (`>x git push origin main`) or an
+assignment. Before the checks, `$'...'` is decoded as bash decodes ANSI-C quoting
+(hex, octal, `u` and `U` Unicode, control and letter escapes; decode_ansi_c) and
+`$"..."` is read as `"..."`, so `git $'push'` and its hex-escaped form are `git push`;
+an unquoted `#` comment is dropped, as bash ignores it. The git and gh checks read each
+simple command twice, as written and with its redirections removed, and refuse if either
+reading refuses, so a redirection glued to a word (`git push>log origin main`) doesn't
+hide it. The text inside backticks
+and `$(...)`, unquoted or inside double quotes, is checked as its own commands;
+single quotes and a backslash keep it literal, as in bash.
+
+Over-refused by design (#264, failing closed): a bare `git` or `gh` word followed by a
+forbidden subcommand as plain arguments, such as `echo git push origin main`,
+`man git push`, `rg git push`, `git log --grep git push` and `true &>x gh pr merge 5`
+(bash runs `true` with those words as arguments); a heredoc body line naming one, such
+as a commit message line `Refuse time git push origin main` or a backticked command in
+`git commit -F - <<'EOF'`, because heredoc bodies are read as commands. Quote the
+words, or write the message to a file and use `git commit -F <file>`.
+
 Line continuations (#266): a backslash-newline outside single quotes and comments is
 joined before any check, as bash does, so every check (the parsed ones and the raw scan)
 sees the line bash runs: `gh pr` and `merge 5` written on two lines with a backslash
@@ -33,10 +56,13 @@ Fails closed: invalid JSON, an unexpected payload, or an internal error exits 2 
 message. `claude-code/settings.json` registers the hook as
 `python3 .../guard_git.py || exit 2`, so a crash blocks instead of letting the command run.
 When the command cannot be parsed, a raw scan still blocks the high-risk patterns (`git
-push`, `gh pr merge`, a `gh api` `/merge` path, `--no-ver`, `core.hooksPath`, broad
-`git add`, `.env`). It reads the joined text and also the text with every
-backslash-newline removed, since a quote that never closes (an apostrophe in a heredoc
-body, such as `don't`) stops the join for the rest of the command.
+push`, `gh pr merge`, a `gh api` `/merge` path, `--no-ver`, `git commit -n` alone or in a
+short cluster where `n` comes before any letter that takes a value, `core.hooksPath`,
+broad `git add`, `.env`), with or without a path (`/usr/bin/git`) or a backtick before
+`git` or `gh`. The raw scan can't trust quotes, so it also refuses a message naming such
+a flag, such as `git commit -m 'fix -n handling'`. It reads the joined text and also the
+text with every backslash-newline removed, since a quote that never closes (an apostrophe
+in a heredoc body, such as `don't`) stops the join for the rest of the command.
 
 Agent push (opt-in, #257): a push is let through only when all of these hold:
 - `AGENT_KIT_PUSH=1` (the project opts in, for example in `.claude/settings.json` `env`);
@@ -45,12 +71,17 @@ Agent push (opt-in, #257): a push is let through only when all of these hold:
   `AGENT_KIT_SANDBOX=1` (the local sandbox's dev container, set in its `containerEnv`).
   With no marker (the "Local, no sandbox" profile) every push stays blocked;
 - the whole command is exactly `git push origin <b>` or `git push -u|--set-upstream origin <b>`,
-  with nothing before `git`, no other option and no other command chained to it;
+  as written (no `$'...'` quoting, comment, redirection or substitution), with nothing
+  before `git`, no other option and no other command chained to it;
 - `<b>` is the current branch, is not the default branch (the target of
   `refs/remotes/origin/HEAD`, else `main`), and fully matches the issue-branch expression
   `issue-[1-9][0-9]*(-[a-z0-9]+)*` or, with `CLAUDE_CODE_REMOTE=true` only, a `claude/...`
   name. Names are matched with a regular expression in full, never with a shell glob,
   where `*` crosses `/` (`issue-*` would match `issue-1/../main`).
+The current and default branch are read in the folder the payload's `cwd` names (#264),
+where the command runs; with no `cwd` they are read in the hook's own folder. A `cwd`
+that isn't text exits 2; one that doesn't exist or isn't in a git repository refuses
+the push.
 Force, delete, tags, `--all`, `--mirror`, `HEAD`, `:` refspecs, the default branch and every
 other form stay blocked. `AGENT_KIT_CLOUD_PUSH` (the old cloud-only opt-in) is no longer
 read; when it is set and `AGENT_KIT_PUSH` isn't, the block message names the rename.
@@ -63,15 +94,16 @@ internal error also exits 2, so a crash blocks rather than lets the command run.
 Claude Code's own permission checks and the git hooks still apply. This is a guard
 against habits, not a security boundary.
 
-Known gaps (documented, not fixed): wrappers and indirection the parser can't see
-(`bash -c "git push"`, `xargs git push`, `eval`, scripts, `GIT_CONFIG_*` variables,
-globs such as `cat .e*`, variables such as `f=.env; cat $f`, and a command that never
-names `.env` but reads it, such as `cat *` in a folder that has one). Shell keywords and
-wrappers `strip_prefix` doesn't know, such as `time`, `nohup`, `env -i`, `{`, `!` and
-`$'...'` quoting, get past every check (`time git push origin main`), and so do a
-redirection glued after the subcommand (`git push>log origin main`) and, in the raw scan
-of a command that can't be parsed, a path before the command (`/usr/bin/git push`);
-#264 covers these. A line continuation inside a heredoc body or inside a string that a
+Known gaps (documented, not fixed; this docstring is the full list): commands in a
+string a shell runs later (`bash -c "git push"`, `sh -c`, `eval`, `env -S "..."`,
+`ssh host "..."`); scripts, aliases and shell functions defined elsewhere; a variable
+holding the command or a word of it (`$cmd`, `git $sub`) or the env file's name
+(`f=.env; cat $f`); globs such as `cat .e*`; a command that never names the env file but
+reads it, such as `cat *` in a folder that has one; `GIT_CONFIG_*` variables; in the raw
+scan of a command that can't be parsed, quoting read literally (`git $'push'` is not
+decoded there). Heredoc bodies are read as commands, not as data (the over-refusal
+above; #273). Under Antigravity the branch is read in the adapter's run folder (its first
+workspace folder), because the adapter forwards no `cwd`. A line continuation inside a heredoc body or inside a string that a
 shell runs later (`bash -c '...'`, `eval`) is read as the rest of the command text, not
 as the shell that runs it would read it. This is a habit guard, not a security boundary: the token's permissions, the repository's rulesets
 (`environments/local-sandbox/rulesets/`), the git hooks and the human's review are the
@@ -107,30 +139,41 @@ FORBIDDEN_LONG = ("--no-verify", "--all", "--update")
 # Options whose next token is a value, not a flag. A commit message may name `--no-verify`
 # without running it.
 MESSAGE_OPTS = ("-m", "--message", "-F", "--file")
-# When the command cannot be parsed, these patterns are still checked in the raw text.
 PUSH_REFUSED = ("Don't push. Only the orchestrator pushes its own issue branch, as the plain "
                 "`git push -u origin <current branch>` under the project's push opt-in "
                 "(AGENT_KIT_PUSH=1 and an environment marker); the human merges.")
 MERGE_REFUSED = ("Don't merge a pull request (gh pr merge, a gh api call to a /merge path, or a "
                  "gh api graphql merge mutation). Only the human merges into the default branch.")
+NO_VERIFY_REFUSED = "Never skip git hooks (--no-verify). If a hook blocks you, fix the cause or ask the human."
+COMMIT_N_REFUSED = ("Never skip git hooks (git commit -n). If a hook blocks you, fix the cause or "
+                    "ask the human.")
+HOOKS_PATH_REFUSED = "Don't change core.hooksPath: it switches off the kit's git hooks. Ask the human."
+BROAD_ADD_REFUSED = "Stage explicit paths only (git add path/to/file), never everything at once."
+ENV_REFUSED = "don't open, print or copy `.env` files from the shell. Use `.env.example`, or ask the human."
+# What may come before `git` or `gh` in the raw scan (#264 C6, C7): a word break, a
+# backtick, and a path (`/usr/bin/`, `./`).
+RAW_START = r"(?:^|[;&|()<>\s`])(?:[^\s;&|()<>`]*/)?"
+# When the command cannot be parsed, these patterns are still checked in the raw text.
 RAW_RISK = (
-    (re.compile(r"(?:^|[;&|()\s])git\s+push(?:[\s;&|()]|$)", re.IGNORECASE), PUSH_REFUSED),
+    (re.compile(RAW_START + r"git\s+push(?:[\s;&|()<>`]|$)", re.IGNORECASE), PUSH_REFUSED),
     # `<` and `>` count as word breaks too, so a redirection glued to `pr` or `merge` matches.
-    (re.compile(r"(?:^|[;&|()<>\s])gh(?=[\s<>])[\s\S]*?(?<=[\s<>&])pr(?=[\s<>])[\s\S]*?"
-                r"(?<=[\s<>&])merge(?=[\s;&|()<>]|$)", re.IGNORECASE),
+    (re.compile(RAW_START + r"gh(?=[\s<>])[\s\S]*?(?<=[\s<>&])pr(?=[\s<>])[\s\S]*?"
+                r"(?<=[\s<>&])merge(?=[\s;&|()<>`]|$)", re.IGNORECASE),
      MERGE_REFUSED),
-    (re.compile(r"(?:^|[;&|()\s])gh\s+(?:\S+\s+)*api\s.*/merge\b", re.IGNORECASE), MERGE_REFUSED),
-    (re.compile(r"(?:^|[;&|()\s])gh\s+(?:\S+\s+)*api\s.*(?:mergePullRequest|enablePullRequestAutoMerge)",
+    (re.compile(RAW_START + r"gh\s+(?:\S+\s+)*api\s.*/merge\b", re.IGNORECASE), MERGE_REFUSED),
+    (re.compile(RAW_START + r"gh\s+(?:\S+\s+)*api\s.*(?:mergePullRequest|enablePullRequestAutoMerge)",
                 re.IGNORECASE), MERGE_REFUSED),
-    (re.compile(r"--no-ver", re.IGNORECASE),
-     "Never skip git hooks (--no-verify). If a hook blocks you, fix the cause or ask the human."),
-    (re.compile(r"core\.hookspath", re.IGNORECASE),
-     "Don't change core.hooksPath: it switches off the kit's git hooks. Ask the human."),
-    (re.compile(r"(?:^|[;&|()\s])git\s+add\s+(?:\.|-A(?=[\s;&|()]|$)|-u(?=[\s;&|()]|$)|"
-                r"--all(?=[\s;&|()]|$)|--al(?=[\s;&|()]|$))", re.IGNORECASE),
-     "Stage explicit paths only (git add path/to/file), never everything at once."),
-    (re.compile(r"\.env(?!\.example)(?:$|[\s;&|)'\"])", re.IGNORECASE),
-     "don't open, print or copy `.env` files from the shell. Use `.env.example`, or ask the human."),
+    (re.compile(r"--no-ver", re.IGNORECASE), NO_VERIFY_REFUSED),
+    # `git commit -n` within one command (#264 C8): `-n` alone or in a short cluster where
+    # `n` comes before any letter that takes the rest of the cluster as its value (git
+    # reads a cluster left to right: `m`, `F`, `c`, `C`, `t`, `S`, `u`). Case matters here.
+    (re.compile(RAW_START + r"git[ \t](?:[^;&|\n]*?[ \t])?commit[ \t](?:[^;&|\n]*?[ \t])?"
+                r"-(?:(?![mFcCtSu])[A-Za-z])*n"), COMMIT_N_REFUSED),
+    (re.compile(r"core\.hookspath", re.IGNORECASE), HOOKS_PATH_REFUSED),
+    (re.compile(RAW_START + r"git\s+add\s+(?:\.|-A(?=[\s;&|()<>`]|$)|-u(?=[\s;&|()<>`]|$)|"
+                r"--all(?=[\s;&|()<>`]|$)|--al(?=[\s;&|()<>`]|$))", re.IGNORECASE),
+     BROAD_ADD_REFUSED),
+    (re.compile(r"\.env(?!\.example)(?:$|[\s;&|)'\"])", re.IGNORECASE), ENV_REFUSED),
 )
 
 
@@ -149,8 +192,9 @@ def join_continuations(command: str) -> str:
     that `#` starts a word, as in bash (`a\\<newline>#b` is the word `a#b`). A backslash
     right before the newline that ends a comment is dropped and the newline kept, so the
     next line stays its own command for segments(), as bash runs it (shlex would read the
-    pair as an escaped newline and glue it to the next word). Everything else is returned
-    unchanged; an unclosed quote keeps its text as it is.
+    pair as an escaped newline and glue it to the next word). Inside ANSI-C quoting
+    (`$'...'`) a backslash escapes the next character, so `\\'` doesn't close it (#264).
+    Everything else is returned unchanged; an unclosed quote keeps its text as it is.
     """
     out = []
     quote = None
@@ -176,6 +220,16 @@ def join_continuations(command: str) -> str:
                 quote = None
             i += 1
             continue
+        if quote == "$'":
+            if ch == "\\":
+                out.append(command[i:i + 2])
+                i += 2
+                continue
+            out.append(ch)
+            if ch == "'":
+                quote = None
+            i += 1
+            continue
         if ch == "\\":
             if command[i + 1:i + 2] == "\n":
                 i += 2
@@ -187,6 +241,12 @@ def join_continuations(command: str) -> str:
         if quote == '"':
             if ch == '"':
                 quote = None
+        elif ch == "$" and command[i + 1:i + 2] == "'":
+            out.append("$'")
+            quote = "$'"
+            word_start = False
+            i += 2
+            continue
         elif ch in "'\"":
             quote = ch
         elif ch == "#" and word_start:
@@ -195,6 +255,208 @@ def join_continuations(command: str) -> str:
         word_start = quote is None and not comment and ch in WORD_BREAKS
         i += 1
     return "".join(out)
+
+
+ANSI_C_LETTERS = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n",
+                  "r": "\r", "t": "\t", "v": "\v", "\\": "\\", "'": "'", '"': '"', "?": "?"}
+ANSI_C_NUMERIC = (("x", 16, 2), ("u", 16, 4), ("U", 16, 8))
+
+
+def decode_ansi_c(body: str) -> str:
+    """Decode the text of `$'...'` as bash does (#264 C3).
+
+    The letter escapes of the bash manual (`\\a`, `\\b`, `\\e`, `\\E`, `\\f`, `\\n`, `\\r`,
+    `\\t`, `\\v`, `\\\\`, `\\'`, `\\"`, `\\?`), `\\NNN` (one to three octal digits), `\\xHH`
+    (one or two hex digits), `\\uHHHH`, `\\UHHHHHHHH` and `\\cX` (control-X). Any other
+    backslash is kept with the character after it, as bash keeps it.
+    """
+    out = []
+    i, length = 0, len(body)
+    while i < length:
+        ch = body[i]
+        if ch != "\\" or i + 1 >= length:
+            out.append(ch)
+            i += 1
+            continue
+        nxt = body[i + 1]
+        if nxt in ANSI_C_LETTERS:
+            out.append(ANSI_C_LETTERS[nxt])
+            i += 2
+            continue
+        if nxt in "01234567":
+            digits = re.match(r"[0-7]{1,3}", body[i + 1:]).group(0)
+            out.append(chr(int(digits, 8) & 0xFF))
+            i += 1 + len(digits)
+            continue
+        numeric = next((spec for spec in ANSI_C_NUMERIC if spec[0] == nxt), None)
+        if numeric:
+            match = re.match(r"[0-9A-Fa-f]{1,%d}" % numeric[2], body[i + 2:])
+            if match:
+                value = int(match.group(0), numeric[1])
+                out.append(chr(value) if value <= 0x10FFFF else chr(0xFFFD))
+                i += 2 + len(match.group(0))
+                continue
+        if nxt == "c" and i + 2 < length:
+            out.append(chr(ord(body[i + 2]) & 0x1F))
+            i += 3
+            continue
+        out.append(body[i:i + 2])
+        i += 2
+    return "".join(out)
+
+
+def single_quoted(text: str) -> str:
+    """`text` as one single-quoted shell word."""
+    return "'" + text.replace("'", "'\\''") + "'"
+
+
+def normalize(command: str) -> str:
+    """Read the quoting and comments bash reads before the checks (#264 C3, C11).
+
+    Drops each unquoted `#` comment up to its newline (the newline stays), rewrites
+    `$'...'` as the single-quoted word bash decodes it to, and reads `$"..."` as `"..."`.
+    Single quotes, double quotes and backslash escapes are copied as they are, so the
+    result splits into the words bash passes. An unclosed quote keeps the rest of the text
+    as it is, so the command stays unparseable and goes to the raw scan.
+    """
+    out = []
+    i, length = 0, len(command)
+    word_start = True
+    dquote = False
+    while i < length:
+        ch = command[i]
+        if dquote:
+            if ch == "\\":
+                out.append(command[i:i + 2])
+                i += 2
+                continue
+            out.append(ch)
+            if ch == '"':
+                dquote = False
+            i += 1
+            continue
+        if ch == "\\":
+            out.append(command[i:i + 2])
+            word_start = False
+            i += 2
+            continue
+        if ch == "'":
+            end = command.find("'", i + 1)
+            if end < 0:
+                out.append(command[i:])
+                break
+            out.append(command[i:end + 1])
+            word_start = False
+            i = end + 1
+            continue
+        if ch == "$" and command[i + 1:i + 2] == "'":
+            j = i + 2
+            while j < length and command[j] != "'":
+                j += 2 if command[j] == "\\" else 1
+            if j >= length:
+                out.append(command[i:])
+                break
+            out.append(single_quoted(decode_ansi_c(command[i + 2:j])))
+            word_start = False
+            i = j + 1
+            continue
+        if ch == "$" and command[i + 1:i + 2] == '"':
+            out.append('"')
+            dquote = True
+            word_start = False
+            i += 2
+            continue
+        if ch == '"':
+            out.append(ch)
+            dquote = True
+            word_start = False
+            i += 1
+            continue
+        if ch == "#" and word_start:
+            end = command.find("\n", i)
+            if end < 0:
+                break
+            i = end
+            continue
+        out.append(ch)
+        word_start = ch in WORD_BREAKS
+        i += 1
+    return "".join(out)
+
+
+def closing_paren(text: str, start: int) -> int:
+    """The index of the `)` that closes a `$(` whose text starts at `start`, else len(text)."""
+    depth = 1
+    i, length = start, len(text)
+    while i < length:
+        ch = text[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == "'":
+            end = text.find("'", i + 1)
+            i = length if end < 0 else end + 1
+            continue
+        if ch == '"':
+            i += 1
+            while i < length and text[i] != '"':
+                i += 2 if text[i] == "\\" else 1
+            i += 1
+            continue
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return length
+
+
+def substitutions(text: str) -> list:
+    """The text inside each backtick and `$(...)` substitution of `text` (#264 C6).
+
+    As bash reads them: unquoted or inside double quotes, never inside single quotes or
+    after a backslash. Inside backticks, `\\``, `\\$` and `\\\\` stand for the character.
+    An unclosed substitution runs to the end of the text. Nested substitutions are found
+    when the returned text is read in turn.
+    """
+    bodies = []
+    i, length = 0, len(text)
+    dquote = False
+    while i < length:
+        ch = text[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == "'" and not dquote:
+            end = text.find("'", i + 1)
+            i = length if end < 0 else end + 1
+            continue
+        if ch == '"':
+            dquote = not dquote
+            i += 1
+            continue
+        if ch == "`":
+            body = []
+            j = i + 1
+            while j < length and text[j] != "`":
+                if text[j] == "\\" and j + 1 < length:
+                    body.append(text[j + 1] if text[j + 1] in "`$\\" else text[j:j + 2])
+                    j += 2
+                    continue
+                body.append(text[j])
+                j += 1
+            bodies.append("".join(body))
+            i = j + 1
+            continue
+        if ch == "$" and text[i + 1:i + 2] == "(":
+            end = closing_paren(text, i + 2)
+            bodies.append(text[i + 2:end])
+            i = end + 1
+            continue
+        i += 1
+    return bodies
 
 
 def segments(command: str):
@@ -302,11 +564,18 @@ def names_env_file(tokens) -> bool:
     return False
 
 
-def strip_prefix(tokens):
-    """Drop environment assignments (VAR=value) and simple wrappers before the command."""
-    while tokens and (re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tokens[0]) or tokens[0] in {"command", "env", "sudo"}):
-        tokens = tokens[1:]
-    return tokens
+def command_name(word: str) -> str:
+    """The last path part of a word: `/usr/bin/git` gives `git`."""
+    return word.rsplit("/", 1)[-1]
+
+
+def command_starts(tokens):
+    """Each tail of `tokens` that starts at a `git` or `gh` word (#264, D-264-1 B).
+
+    The checks start from every such word, not only the first word of the simple command,
+    so a keyword, wrapper, redirection or assignment before it can't hide it.
+    """
+    return [tokens[i:] for i, token in enumerate(tokens) if command_name(token) in ("git", "gh")]
 
 
 MERGE_MUTATIONS = re.compile(r"mergePullRequest|enablePullRequestAutoMerge", re.IGNORECASE)
@@ -338,9 +607,9 @@ def pr_subcommand_may_be_merge(args) -> bool:
 
 def merges_pull_request(tokens) -> bool:
     """True for `gh pr merge ...`, a `gh api` call whose path ends in `/merge` (before any
-    `?query` or `#fragment`), and a `gh api graphql` call naming a merge mutation."""
-    tokens = strip_prefix(tokens)
-    if not tokens or tokens[0].rsplit("/", 1)[-1] != "gh":
+    `?query` or `#fragment`), and a `gh api graphql` call naming a merge mutation.
+    `tokens` start at the `gh` word (command_starts)."""
+    if not tokens or command_name(tokens[0]) != "gh":
         return False
     # Any `pr` word, so a global option's value (`gh -R o/r pr merge`) can't hide it.
     for i, token in enumerate(tokens[1:], start=1):
@@ -359,9 +628,8 @@ def merges_pull_request(tokens) -> bool:
 
 
 def git_parts(tokens):
-    """Return (subcommand, args) if the simple command runs git, else None."""
-    tokens = strip_prefix(tokens)
-    if not tokens or tokens[0].rsplit("/", 1)[-1] != "git":
+    """Return (subcommand, args) if `tokens` (starting at the `git` word) run git, else None."""
+    if not tokens or command_name(tokens[0]) != "git":
         return None
     rest = tokens[1:]
     while rest and rest[0].startswith("-"):
@@ -390,29 +658,33 @@ def issue_branch_name_ok(name: str) -> bool:
     return ISSUE_BRANCH.fullmatch(name) is not None
 
 
-def git_output(*args) -> str | None:
+def git_output(*args, cwd: str | None = None) -> str | None:
+    """git's output run in `cwd` (the hook's own folder when None), or None on any failure."""
     try:
-        out = subprocess.run(["git", *args], capture_output=True, text=True, timeout=10)
-    except (OSError, subprocess.SubprocessError):
+        out = subprocess.run(["git", *args], capture_output=True, text=True, timeout=10, cwd=cwd)
+    except (OSError, subprocess.SubprocessError, ValueError):
         return None
     return out.stdout.strip() if out.returncode == 0 else None
 
 
-def current_branch() -> str | None:
-    return git_output("rev-parse", "--abbrev-ref", "HEAD")
+def current_branch(cwd: str | None = None) -> str | None:
+    return git_output("rev-parse", "--abbrev-ref", "HEAD", cwd=cwd)
 
 
-def default_branch() -> str:
+def default_branch(cwd: str | None = None) -> str:
     """The target of refs/remotes/origin/HEAD, else `main`."""
-    target = git_output("symbolic-ref", "--quiet", "refs/remotes/origin/HEAD")
+    target = git_output("symbolic-ref", "--quiet", "refs/remotes/origin/HEAD", cwd=cwd)
     prefix = "refs/remotes/origin/"
     if target and target.startswith(prefix) and len(target) > len(prefix):
         return target[len(prefix):]
     return "main"
 
 
-def push_allowed(parsed) -> bool:
-    """True only for the exact opt-in push of the agent's own branch (module docstring)."""
+def push_allowed(parsed, cwd: str | None = None) -> bool:
+    """True only for the exact opt-in push of the agent's own branch (module docstring).
+
+    `parsed` is the reading of the whole command as written; the branches are read in `cwd`.
+    """
     if os.environ.get("AGENT_KIT_PUSH") != "1":
         return False
     if not any(os.environ.get(name) == value for name, value in PUSH_MARKERS):
@@ -430,9 +702,9 @@ def push_allowed(parsed) -> bool:
     if not (issue_branch_name_ok(branch)
             or (cloud and CLOUD_BRANCH.fullmatch(branch) and ".." not in branch)):
         return False
-    if branch == default_branch():
+    if branch == default_branch(cwd):
         return False
-    return branch == current_branch()
+    return branch == current_branch(cwd)
 
 
 def push_refused_reason() -> str:
@@ -514,62 +786,101 @@ def check(sub: str, args) -> str | None:
     values = value_indices(args)
     flags = [canonical_long(a) for i, a in enumerate(args) if i not in values]
     if "--no-verify" in flags:
-        return "Never skip git hooks (--no-verify). If a hook blocks you, fix the cause or ask the human."
+        return NO_VERIFY_REFUSED
     if sub == "add":
         if any(a in BROAD_ADD for a in flags) or short_cluster_has(flags, "A") or short_cluster_has(flags, "u"):
-            return "Stage explicit paths only (git add path/to/file), never everything at once."
+            return BROAD_ADD_REFUSED
     if sub == "commit":
         if "--all" in flags or short_cluster_has(flags, "a"):
             return "Don't use git commit -a. Stage explicit paths with git add, then commit."
         if short_cluster_has(flags, "n"):
-            return "Never skip git hooks (git commit -n). If a hook blocks you, fix the cause or ask the human."
+            return COMMIT_N_REFUSED
     if sub == "push":
         return push_refused_reason()
     if (sub == "config" and any(a.lower() == "core.hookspath" for a in flags)
             and not any(a.startswith("--get") for a in flags)):
-        return "Don't change core.hooksPath: it switches off the kit's git hooks. Ask the human."
+        return HOOKS_PATH_REFUSED
     return None
 
 
-def run_checks(command: str) -> None:
-    # Every reading below, the raw scan included, sees the line bash runs (#266).
-    command = join_continuations(command)
-    parsed = segments(command)
+def refusal(tokens, push_ok: bool) -> str | None:
+    """The reason to refuse the command that starts at `tokens[0]` (a git or gh word)."""
+    if merges_pull_request(tokens):
+        return MERGE_REFUSED
+    if hooks_path_override(tokens):
+        return HOOKS_PATH_REFUSED
+    parts = git_parts(tokens)
+    if not parts:
+        return None
+    if parts[0] == "push" and push_ok:
+        return None
+    return check(*parts)
+
+
+def block(reason: str, raw: bool = False) -> None:
+    if raw:
+        print(f"Blocked by the agent kit: {reason} The command could not be parsed, so it "
+              "was checked for high-risk patterns; simplify it and try again.", file=sys.stderr)
+    else:
+        print(f"Blocked by the agent kit: {reason}", file=sys.stderr)
+    sys.exit(2)
+
+
+def raw_scan(command: str) -> None:
+    """Refuse the high-risk patterns in text that can't be parsed (module docstring)."""
+    # An unclosed quote (an apostrophe in a heredoc body) stops the join, so the scan
+    # also reads the text with every backslash-newline removed (F-266-1). It only refuses.
+    stripped = command.replace("\\\n", "")
+    for pattern, reason in RAW_RISK:
+        if pattern.search(command) or pattern.search(stripped):
+            block(reason, raw=True)
+
+
+MAX_DEPTH = 20
+
+
+def check_text(text: str, cwd: str | None, top: bool, depth: int = 0) -> None:
+    """Refuse a forbidden command in `text` (already joined); returns when it is allowed.
+
+    `top` is True for the whole command: only there can the push opt-in apply. The text
+    inside a substitution is checked the same way, with `top` False. Substitutions nested
+    deeper than MAX_DEPTH raise, so main() fails closed.
+    """
+    if depth > MAX_DEPTH:
+        raise ValueError("substitutions nested too deeply")
+    normal = normalize(text)
+    parsed = segments(normal)
     if parsed is None:
-        # An unclosed quote (an apostrophe in a heredoc body) stops the join, so the scan
-        # also reads the text with every backslash-newline removed (F-266-1). It only refuses.
-        stripped = command.replace("\\\n", "")
-        for pattern, reason in RAW_RISK:
-            if pattern.search(command) or pattern.search(stripped):
-                print(f"Blocked by the agent kit: {reason} The command could not be parsed, so it "
-                      "was checked for high-risk patterns; simplify it and try again.", file=sys.stderr)
-                sys.exit(2)
-        sys.exit(0)
+        raw_scan(text)
+        return
+    # The push opt-in reads the words as written, before any decoding (#264 C9), so
+    # `git $'push' origin <b>` or a trailing comment still refuses the push.
+    as_written = segments(text) if top else None
+    push_ok = as_written is not None and push_allowed(as_written, cwd)
     for tokens in parsed:
         if names_env_file(tokens):
-            print("Blocked by the agent kit: don't open, print or copy `.env` files from the shell. "
-                  "Use `.env.example`, or ask the human.", file=sys.stderr)
-            sys.exit(2)
+            block(ENV_REFUSED)
         if hooks_path_override(tokens):
-            print("Blocked by the agent kit: Don't change core.hooksPath: it switches off the kit's "
-                  "git hooks. Ask the human.", file=sys.stderr)
-            sys.exit(2)
-        if merges_pull_request(tokens):
-            print(f"Blocked by the agent kit: {MERGE_REFUSED}", file=sys.stderr)
-            sys.exit(2)
-        parts = git_parts(tokens)
-        if not parts:
-            continue
-        if parts[0] == "push" and push_allowed(parsed):
-            continue
-        reason = check(*parts)
-        if reason:
-            print(f"Blocked by the agent kit: {reason}", file=sys.stderr)
-            sys.exit(2)
-    # A redirection between or glued to `pr` and `merge` (F-257-13): check the words gh gets.
-    if any(merges_pull_request(tokens) for tokens in segments_without_redirections(command) or []):
-        print(f"Blocked by the agent kit: {MERGE_REFUSED}", file=sys.stderr)
-        sys.exit(2)
+            block(HOOKS_PATH_REFUSED)
+        for start in command_starts(tokens):
+            reason = refusal(start, push_ok)
+            if reason:
+                block(reason)
+    # The words bash passes, with redirections removed (F-257-13, #264 C4 and C5). The push
+    # opt-in was decided on the words as written above, so any redirection refuses a push.
+    for tokens in segments_without_redirections(normal) or []:
+        for start in command_starts(tokens):
+            reason = refusal(start, push_ok)
+            if reason:
+                block(reason)
+    for body in substitutions(normal):
+        check_text(body, cwd, top=False, depth=depth + 1)
+
+
+def run_checks(command: str, cwd: str | None = None) -> None:
+    # Every reading below, the raw scan included, sees the line bash runs (#266).
+    command = join_continuations(command)
+    check_text(command, cwd, top=True)
     sys.exit(0)
 
 
@@ -591,7 +902,11 @@ def main() -> None:
             command = ""
         if not isinstance(command, str):
             raise ValueError("the command is not text")
-        run_checks(command)
+        # The folder the command runs in (#264 C10); none keeps the hook's own folder.
+        cwd = payload.get("cwd")
+        if cwd is not None and not isinstance(cwd, str):
+            raise ValueError("cwd is not text")
+        run_checks(command, cwd)
     except SystemExit:
         raise
     except Exception as exc:

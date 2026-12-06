@@ -266,11 +266,12 @@ class GuardGitTest(unittest.TestCase):
                      "merge its own pull request through the API", "OpenCode and Kiro run no guard",
                      "mergePullRequest", "enablePullRequestAutoMerge", "remote.origin.push",
                      "the default-branch ruleset is the boundary",
-                     # #257 fix round 3: redirections refused, keywords and wrappers a known gap.
-                     "gh pr 2>/dev/null merge", "Shell keywords and wrappers `strip_prefix` doesn't know",
-                     # #257 fix round 4 (F-257-18): the gap names #264 and its other forms.
-                     "#264 covers these", "`git push>log origin main`", "a path before the command"):
+                     # #257 fix round 3: redirections refused.
+                     "gh pr 2>/dev/null merge"):
             self.assertIn(text, doc)
+        # #264 C13 ("docstring as source, via #264"): the gaps #264 closes are gone; the
+        # open ones are pinned in test_hook_docstring_lists_the_known_gaps.
+        self.assertNotIn("#264 covers these", doc)
         self.assertNotIn("a follow-up issue", doc)
         self.assertNotIn("F-257-14", doc)
         self.assertNotIn("never misses one", GUARD.read_text(encoding="utf-8"))
@@ -347,9 +348,7 @@ class GuardGitTest(unittest.TestCase):
                         "gh pr list 2>/dev/null", "gh pr -R o/r view 5 2>&1",
                         # F-257-15's split keeps a separator glued to a redirection apart.
                         "true;>x gh pr view 5", "true&&>x gh pr list --search merge",
-                        "gh pr view 5|>x grep merge", "make test&>x;gh pr view 5",
-                        # bash reads `&>` as a redirection of `true`, so gh never runs.
-                        "true&>x gh pr merge 5"):
+                        "gh pr view 5|>x grep merge", "make test&>x;gh pr view 5"):
             with self.subTest(command=command):
                 self.assertEqual(self.run_command(command).returncode, 0, command)
 
@@ -666,8 +665,8 @@ class GuardGitTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertIn(reason, result.stderr)
                 self.assertIn("could not be parsed", result.stderr)
-        # The raw scan has no pattern for `git commit -n`, so after such a heredoc the
-        # continued form gets exactly the one-line form's result.
+        # After such a heredoc the continued form gets exactly the one-line form's result
+        # (both refused since #264 C8 gave the raw scan a `git commit -n` pattern).
         continued = heredoc + "git commit -m x \\\n  -n"
         self.assertEqual(self.run_command(continued).returncode,
                          self.run_command(heredoc + "git commit -m x -n").returncode)
@@ -715,6 +714,297 @@ class GuardGitTest(unittest.TestCase):
             self.assertIn(text, doc)
         known_gaps = doc[doc.index("Known gaps"):]
         self.assertIn("A line continuation inside a heredoc body", known_gaps)
+
+    # Issue #264: the guard checks the git or gh command bash runs, from every `git` or
+    # `gh` word (D-264-1 B), with ANSI-C quoting decoded, redirections read both ways,
+    # substitutions checked and the push opt-in's branches read in the payload's `cwd`.
+
+    def assert_refused(self, command, env=None, message="Blocked by the agent kit"):
+        result = self.run_command(command, env)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("Blocked by the agent kit", result.stderr)
+        self.assertIn(message, result.stderr)
+        return result
+
+    def assert_allowed(self, command, env=None):
+        result = self.run_command(command, env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
+
+    KEYWORD_REFUSED = [  # C1
+        "time git push origin main", "time -p git push origin main",
+        "if true; then git push origin main; fi", "if git push origin main; then :; fi",
+        "if false; then :; elif git push origin main; then :; fi",
+        "if false; then :; else git push origin main; fi",
+        "for x in 1; do git push origin main; done", "while true; do git push origin main; done",
+        "until false; do git push origin main; done", "{ git push origin main; }",
+        "f() { git push origin main; }; f", "! git push origin main", "coproc git push origin main",
+        "if true; then git add -A; fi", "if true; then gh pr merge 5; fi",
+    ]
+
+    def test_shell_keywords_dont_hide_the_command(self):
+        self.checkout("issue-12-x")
+        for command in self.KEYWORD_REFUSED:
+            with self.subTest(command=command):
+                self.assert_refused(command)
+
+    WRAPPERS = ["nohup", "exec", "nice", "nice -n 5", "timeout 5", "timeout -s KILL 5", "env -i",
+                "env -u HOME", "env -i FOO=1", "sudo -u someone", "command -p", "stdbuf -o0", "setsid"]
+    WRAPPED = [
+        ("git push origin main", PUSH), ("git commit --no-verify -m x", NO_VERIFY),
+        ("git commit -am x", COMMIT_ALL), ("git add -A", BROAD_ADD),
+        ("git -c core.hooksPath=/dev/null commit -m x", HOOKS_PATH), ("gh pr merge 5", MERGE),
+        ("gh api -X PUT repos/o/r/pulls/5/merge", MERGE),
+    ]
+
+    def test_wrappers_dont_hide_the_command(self):  # C2
+        self.checkout("issue-12-x")
+        for prefix in self.WRAPPERS:
+            for command, message in self.WRAPPED:
+                with self.subTest(prefix=prefix, command=command):
+                    self.assert_refused(f"{prefix} {command}", message=message)
+
+    ANSI_C_REFUSED = [  # C3
+        ("git $'push' origin main", PUSH), ('git $"push" origin main', PUSH),
+        ("gh pr $'merge' 5", MERGE), ("git $'add' -A", BROAD_ADD),
+        ("git commit $'--no-verify' -m x", NO_VERIFY), ("$'git' push origin main", PUSH),
+        ("git $'\\x70ush' origin main", PUSH), ("git $'\\160ush' origin main", PUSH),
+        ("gh pr $'\\x6derge' 5", MERGE),
+    ]
+
+    def test_ansi_c_and_locale_quoting_dont_hide_a_word(self):
+        self.checkout("issue-12-x")
+        for command, message in self.ANSI_C_REFUSED:
+            with self.subTest(command=command):
+                self.assert_refused(command, message=message)
+
+    def test_ansi_c_escapes_decode_as_bash_decodes_them(self):  # C3
+        spec = importlib.util.spec_from_file_location("guard_git_ansi_c", GUARD)
+        guard_git = importlib.util.module_from_spec(spec)
+        before, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+        try:
+            spec.loader.exec_module(guard_git)
+        finally:
+            sys.dont_write_bytecode = before
+        for body, decoded in (("\\x70ush", "push"), ("\\160ush", "push"), ("\\u0070ush", "push"),
+                              ("\\U00000070ush", "push"), ("a\\nb", "a\nb"), ("a\\tb", "a\tb"),
+                              ("it\\'s", "it's"), ("\\\\", "\\"), ("\\e", "\x1b"), ("\\cA", "\x01"),
+                              ("\\q", "\\q"), ("\\x7", "\x07")):
+            with self.subTest(body=body):
+                self.assertEqual(guard_git.decode_ansi_c(body), decoded)
+
+    GLUED_REDIRECTION_REFUSED = [  # C4
+        ("git push>log origin main", PUSH), ("git push>>log origin main", PUSH),
+        ("git add -A>log", BROAD_ADD), ("git commit --no-verify>log -m x", NO_VERIFY),
+    ]
+    LEADING_REDIRECTION_REFUSED = [  # C5 (F-257-16)
+        (">x git push origin main", PUSH), ("true;>x git push origin main", PUSH),
+        ("true; >x git push origin main", PUSH), ("2>/dev/null git push origin main", PUSH),
+        (">x git commit --no-verify -m x", NO_VERIFY), (">x git commit -am x", COMMIT_ALL),
+        ("2>/dev/null git add -A", BROAD_ADD), ("<y git add .", BROAD_ADD),
+        (">x git -c core.hooksPath=/dev/null commit -m x", HOOKS_PATH),
+        (">x VAR=1 git push origin main", PUSH), ("VAR=1 >x git push origin main", PUSH),
+        (">x env git push origin main", PUSH),
+    ]
+    LEADING_REDIRECTION_ALLOWED = [">x git status", "2>/dev/null git log --oneline",
+                                   ">x git commit -m x", "git status 2>/dev/null"]
+
+    def test_redirections_dont_hide_the_command(self):
+        self.checkout("issue-12-x")
+        for command, message in self.GLUED_REDIRECTION_REFUSED + self.LEADING_REDIRECTION_REFUSED:
+            with self.subTest(command=command):
+                self.assert_refused(command, message=message)
+        for command in self.LEADING_REDIRECTION_ALLOWED:
+            with self.subTest(command=command):
+                self.assert_allowed(command)
+
+    SUBSTITUTION_REFUSED = [  # C6 (F-257-19)
+        ("echo `gh pr merge 5`", MERGE), ("echo `git push origin main`", PUSH),
+        ("echo `git commit --no-verify -m x`", NO_VERIFY), ("echo `git add -A`", BROAD_ADD),
+        ("x=`gh api -X PUT repos/o/r/pulls/5/merge`", MERGE), ("echo `gh pr -R o/r merge 5`", MERGE),
+        ("true; echo `git push origin main`", PUSH), ('echo "`git push origin main`"', PUSH),
+        ('git commit -m "fix `git push origin main`"', PUSH), ("echo `>x git push origin main`", PUSH),
+        ("echo a`git push origin main`b", PUSH), ('echo "$(gh pr merge 5)"', MERGE),
+        ('echo "$(git push origin main)"', PUSH), ('x="$(git add -A)"', BROAD_ADD),
+        ('git commit -m "fix $(git push origin main)"', PUSH),
+    ]
+    SUBSTITUTION_ALLOWED = [
+        "echo 'a `gh pr merge` b'", "git commit -m 'use `git push` later'", "echo '$(gh pr merge 5)'",
+        "echo \\`gh pr merge 5\\`", "echo `git status`", 'echo "$(git status)"',
+        'git commit -m "see `make test`"',
+    ]
+
+    def test_substitutions_dont_hide_the_command(self):
+        self.checkout("issue-12-x")
+        for command, message in self.SUBSTITUTION_REFUSED:
+            with self.subTest(command=command):
+                self.assert_refused(command, message=message)
+        for command in self.SUBSTITUTION_ALLOWED:
+            with self.subTest(command=command):
+                self.assert_allowed(command)
+        # In the raw scan of a command that can't be parsed, a backtick before gh matches.
+        result = self.assert_refused("x; echo `gh pr merge 5` 'x", message=self.MERGE)
+        self.assertIn("could not be parsed", result.stderr)
+
+    def test_a_backticked_command_in_a_quoted_heredoc_is_refused(self):
+        # C6's either-result case: heredoc bodies are read as commands (D-264-5 A), so
+        # this change refuses it; #273 covers reading them as data.
+        self.assert_refused("git commit -F - <<'EOF'\nsee `gh pr merge 5`\nEOF", message=self.MERGE)
+
+    RAW_PATH_REFUSED = [  # C7
+        ("x; /usr/bin/gh pr -R o/r merge 5 'x", MERGE), ("x; /usr/bin/git push origin main 'x", PUSH),
+        ("x; ./git push origin main 'x", PUSH), ("x; /usr/bin/gh api repos/o/r/pulls/5/merge 'x", MERGE),
+        ("x; /usr/bin/git add -A 'x", BROAD_ADD),
+    ]
+
+    def test_raw_scan_matches_a_path_before_the_command(self):
+        for command, message in self.RAW_PATH_REFUSED:
+            with self.subTest(command=command):
+                result = self.assert_refused(command, message=message)
+                self.assertIn("could not be parsed", result.stderr)
+        self.assert_allowed("x; /usr/bin/git status 'x")
+
+    APOSTROPHE_HEREDOC = "git commit -F - <<'EOF'\ndon't\nEOF\n"
+    RAW_COMMIT_N_REFUSED = [  # C8, each after APOSTROPHE_HEREDOC
+        "git commit -m x -n", "git commit -n -m x", "git commit -nm x", "git commit -nmx",
+        "git commit -vn -m x", "git commit -qn -m x", "git commit -an -m x", "git -C . commit -n -m x",
+        "git commit -m x \\\n  -n", "git commit --no-verify -m x", "git commit --no-veri -m x",
+        # The raw scan can't trust quotes, so it fails closed on a message naming `-n`.
+        "git commit -m 'fix -n handling'",
+    ]
+    RAW_COMMIT_N_ALLOWED = [
+        "git commit -m note", "git commit -mnote", "git commit -mn", "git commit -m x -uno",
+        "git commit -Fnotes.txt", "git commit -m x; git log -n 5", "git log -n 5",
+        "head -n 5 README.md", "git status --short",
+    ]
+
+    def test_raw_scan_refuses_commit_n(self):
+        # The prefix must stay unparseable for these cases to reach the raw scan (C8).
+        spec = importlib.util.spec_from_file_location("guard_git_raw_n", GUARD)
+        guard_git = importlib.util.module_from_spec(spec)
+        before, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+        try:
+            spec.loader.exec_module(guard_git)
+        finally:
+            sys.dont_write_bytecode = before
+        joined = guard_git.join_continuations(self.APOSTROPHE_HEREDOC + "git status")
+        self.assertIsNone(guard_git.segments(guard_git.normalize(joined)))
+        for command in self.RAW_COMMIT_N_REFUSED:
+            with self.subTest(command=command):
+                result = self.assert_refused(self.APOSTROPHE_HEREDOC + command,
+                                             message=self.NO_VERIFY)
+                self.assertIn("could not be parsed", result.stderr)
+        result = self.assert_refused("x; git commit -n -m y 'x", message=self.NO_VERIFY)
+        self.assertIn("could not be parsed", result.stderr)
+        for command in self.RAW_COMMIT_N_ALLOWED:
+            with self.subTest(command=command):
+                self.assert_allowed(self.APOSTROPHE_HEREDOC + command)
+
+    OPT_IN_REFUSED = [  # C9
+        "time git push origin issue-1", "nohup git push -u origin issue-1", "{ git push origin issue-1; }",
+        "env -i git push origin issue-1", "git $'push' origin issue-1", "git $'\\x70ush' origin issue-1",
+        "git push>log origin issue-1", ">x git push origin issue-1", "echo `git push origin issue-1`",
+        'echo "$(git push origin issue-1)"',
+    ]
+
+    def test_push_opt_in_stays_exactly_as_narrow(self):
+        self.checkout("issue-1")
+        for command in ("git push origin issue-1", "git push -u origin issue-1"):
+            with self.subTest(command=command):
+                self.assert_allowed(command, SANDBOX)
+        for command in self.OPT_IN_REFUSED:
+            with self.subTest(command=command):
+                self.assert_push_blocked(self.run_command(command, SANDBOX))
+
+    def make_repo(self, name, branch, extra_branch=None, origin_head=None):
+        path = self.workdir / name
+        path.mkdir()
+        config = GIT_TEST_CONFIG
+        for args in (["init", "-q", "-b", "main"], ["commit", "-q", "--allow-empty", "-m", "x"]):
+            subprocess.run(["git", *config, *args], cwd=path, check=True, capture_output=True)
+        if extra_branch:
+            subprocess.run(["git", "branch", extra_branch], cwd=path, check=True, capture_output=True)
+        if branch != "main":
+            subprocess.run(["git", "checkout", "-q", "-b", branch], cwd=path, check=True, capture_output=True)
+        if origin_head:
+            subprocess.run(["git", "symbolic-ref", "refs/remotes/origin/HEAD",
+                            f"refs/remotes/origin/{origin_head}"], cwd=path, check=True, capture_output=True)
+        return path
+
+    def run_in(self, hook_dir, command, payload_cwd="absent"):
+        payload = {"tool_name": "Bash", "tool_input": {"command": command}}
+        if payload_cwd != "absent":
+            payload["cwd"] = payload_cwd
+        env = {k: v for k, v in os.environ.items() if k not in PUSH_VARS}
+        env.update(SANDBOX)
+        return subprocess.run([sys.executable, "-B", str(GUARD)], input=json.dumps(payload),
+                              cwd=hook_dir, env=env, capture_output=True, text=True, timeout=30)
+
+    def test_push_opt_in_reads_branches_in_the_payload_cwd(self):  # C10 (F-257-23)
+        repo_a = self.make_repo("cwd-a", "issue-12-x")
+        repo_b = self.make_repo("cwd-b", "main", extra_branch="issue-12-x")
+        repo_c = self.make_repo("cwd-c", "issue-12-x", origin_head="issue-12-x")
+        missing = str(self.workdir / "no-such-folder")
+        pushes = ("git push -u origin issue-12-x", "git push origin issue-12-x")
+        for payload_cwd in (str(repo_b), missing, str(repo_c)):
+            for command in pushes:
+                with self.subTest(cwd=payload_cwd, command=command):
+                    self.assert_push_blocked(self.run_in(repo_a, command, payload_cwd))
+        for hook_dir, payload_cwd in ((repo_b, str(repo_a)), (repo_a, "absent")):
+            with self.subTest(hook_dir=hook_dir, cwd=payload_cwd):
+                result = self.run_in(hook_dir, "git push -u origin issue-12-x", payload_cwd)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stderr, "")
+        for command in ("git push -u origin issue-12-x", "git status"):
+            with self.subTest(command=command, cwd=5):
+                result = self.run_in(repo_a, command, 5)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("could not check this command", result.stderr)
+
+    ALLOWED_264 = [  # C11
+        "git status", "time make verify", "nohup make test", "env -i git status", "time git commit -m x",
+        "if true; then git status; fi", "{ git log --oneline; }", "timeout 5 git fetch origin",
+        "HUMAN_APPROVED=1 git commit -m x", "time gh pr view 5", "nohup gh pr list --search merge",
+        "echo push", "git log --grep=push", 'git commit -m "time git push origin main"',
+        "git commit -m $'line one\\nline two'", "true\n# then git push origin main",
+    ]
+
+    def test_commands_allowed_today_stay_allowed_wrapped_or_not(self):
+        self.checkout("issue-12-x")
+        for command in self.ALLOWED_264:
+            with self.subTest(command=command):
+                self.assert_allowed(command)
+
+    OVER_REFUSED_264 = [  # D-264-1 B fails closed; the docstring lists these
+        ("echo git push origin main", PUSH), ("man git push", PUSH), ("rg git push", PUSH),
+        ("git log --grep git push", PUSH),
+        ("git commit -F - <<'EOF'\nRefuse time git push origin main\nEOF", PUSH),
+        # bash reads `&>` as a redirection of `true`, so gh never runs, but `gh` is a plain
+        # argument of `true`; allowed before #264, refused by the human's answer to D-264-8 (A).
+        ("true&>x gh pr merge 5", MERGE),
+    ]
+
+    def test_documented_over_refusals(self):
+        self.checkout("issue-12-x")
+        for command, message in self.OVER_REFUSED_264:
+            with self.subTest(command=command):
+                self.assert_refused(command, message=message)
+
+    def test_hook_docstring_lists_the_known_gaps(self):  # C13
+        doc = " ".join(GUARD.read_text(encoding="utf-8").split('"""')[1].split())
+        known_gaps = doc[doc.index("Known gaps"):]
+        for text in ("bash -c", "eval", "env -S", "scripts", "aliases", "functions", "a variable",
+                     "GIT_CONFIG_*", "remote.origin.push", "Antigravity", "#273"):
+            self.assertIn(text, known_gaps)
+        self.assertNotIn("#264 covers these", doc)
+        self.assertNotIn("xargs git push", known_gaps)
+        over_refused = doc[doc.index("Over-refused by design"):doc.index("Line continuations")]
+        for text in ("echo git push origin main", "man git push", "rg git push",
+                     "git log --grep git push", "true &>x gh pr merge 5", "heredoc body line"):
+            self.assertIn(text, over_refused)
+        raw = doc[doc.index("raw scan still blocks"):doc.index("Agent push")]
+        self.assertIn("`--no-ver`, `git commit -n`", raw)
+        self.assertIn("git commit -m 'fix -n handling'", raw)
 
 
 if __name__ == "__main__":
