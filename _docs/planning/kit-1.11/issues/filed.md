@@ -70,11 +70,12 @@ This list replaces the filing order from #239 onward. The end-of-issue issues go
 | 5 | issue #235 | after #236 |
 | 6 | issue #205 | after #235 |
 | 7 on | issue #208 to issue #216, in filing order | unchanged |
-| then | issue #244 (READMEs: why the kit exists, guardrails, routing) | after #207, #210, #211, #214, #216 and #232 have merged; just before #234 (the PM's placement; D-244-1 accepted by the human, 2026-11-24) |
+| then | issue #244 (READMEs: why the kit exists, guardrails, routing) | after #207, #210, #211, #214, #216 and #232 have merged; just before #278, then #234 (the PM's placement; D-244-1 accepted by the human, 2026-11-24; #278 split out and placed between them, D-244-2 b, 2026-12-06) |
+| then | issue #278 (reviewer's map: are the docs enough to review the kit, and can one page summarise it) | directly after #244, whose threat model and guardrails table it links; before #234 (split from #244 at the human's request, D-244-2 b, 2026-12-06; waiting for approval) |
 
 Unplaced: #232 and #234, meant for after the core 1.11 issues, and #251 (label check through a make target) and #252 (resumable role launches with a checkpoint file), filed at the human's request on 2026-12-03. They are placed once the list above is done, when the human re-evaluates what else goes into 1.11.
 
-Parked, not in the 1.11 run: issue #245 (one reproducible headless run), right after #244 once #52 is merged and the human approves the model API cost.
+Parked, not in the 1.11 run: issue #245 (one reproducible headless run), after #244 and #278 once #52 is merged and the human approves the model API cost.
 
 ## How they were filed
 
