@@ -1,8 +1,8 @@
 # Agent kit
 
-The agent kit is a reusable, tool-agnostic process for running a software project with AI coding agents. Agents take three roles (a PM that writes up the work, an Engineer that builds it and a QA that checks it) and work from GitHub issues (one issue is one task); a verification gate (`make verify`, which runs the tests and looks for weakened ones) checks each change, and git hooks act as a safety net. It is for developers who want agents to do routine work while a human keeps the approvals, the review and every push.
+The agent kit is a reusable, tool-agnostic process for running a software project with AI coding agents. Agents take three roles (a PM that writes up the work, an Engineer that builds it and a QA that checks it) and work from GitHub issues (one issue is one task); a verification gate (`make verify`, which runs the tests and looks for weakened ones) checks each change, and git hooks act as a safety net. It is for developers who want agents to do routine work while a human keeps the approvals, the review and every merge into `main`.
 
-This repository holds two things. One is the kit, in `agent-kit/`: Markdown instructions, shell and Python scripts, git hooks and tool settings. The other is the dev container recipe for the local sandbox profile, with the push check and the push-check image that go with it: reference copies in `agent-kit/environments/local-sandbox/`, and this repository's own working copy in `.devcontainer/`. Both are plain files. You can take the kit alone, or the kit plus the dev container.
+This repository holds two things. One is the kit, in `agent-kit/`: Markdown instructions, shell and Python scripts, git hooks and tool settings. It has a layer for each supported tool: [Claude Code](agent-kit/claude-code/START.md), [OpenCode](agent-kit/opencode/START.md), [CodeBuddy](agent-kit/codebuddy/START.md) and the [Antigravity CLI](agent-kit/antigravity/START.md), and a permissions layer, not a full layer, for [Kiro](agent-kit/kiro/PERMISSIONS.md). The other is the dev container recipe for the local sandbox profile, with the push check and the push-check image that go with it: reference copies in `agent-kit/environments/local-sandbox/`, and this repository's own working copy in `.devcontainer/`. Both are plain files. You can take the kit alone, or the kit plus the dev container.
 
 Full details are in [agent-kit/README.md](agent-kit/README.md). The license is in [LICENSE](LICENSE) (MIT).
 
@@ -10,10 +10,10 @@ Full details are in [agent-kit/README.md](agent-kit/README.md). The license is i
 
 A coding agent can change a lot of code quickly. Nothing in a plain repository stops it from pushing its own work, making a failing test pass by weakening the test, editing the rules it works under, or following instructions planted in an issue. The kit is a set of written rules and checks that keep a human in control at those points. Each principle below names where to see it.
 
-- **A sandbox and human-only pushes.** A sandbox is the separate environment where the agent works. In the local sandbox profile its GitHub token can't push, so the human reviews and pushes. The other profiles rely on rules and hooks instead. See [agent-kit/environments.md](agent-kit/environments.md).
+- **A sandbox and human-only merges.** A sandbox is the separate environment where the agent works. Each issue has its own branch: the orchestrator pushes it and opens a pull request, and only the human merges into `main`. The git guard and each tool layer's rules refuse other pushes; where the agent can't push, as in a local sandbox without the push setup, the human pushes the branch. See [agent-kit/environments.md](agent-kit/environments.md).
 - **Separate roles.** The PM, Engineer and QA each follow their own file in `agent-kit/team/`. QA changes nothing, and `make assert-clean` checks that.
 - **A gate that catches weakened tests.** `make verify` fails when a test file is deleted or a skip marker is added to one. See `agent-kit/procedures/verify.md`.
-- **Git hooks as a safety net.** The pre-commit and pre-push hooks in `agent-kit/githooks/` refuse secrets and generated files, protected-file changes without the human's approval, and pushes that fail `make verify`.
+- **Git hooks as a safety net.** The pre-commit and pre-push hooks in `agent-kit/githooks/` refuse files whose names match the `FORBIDDEN` list in `agent-kit.conf` (env files, key files, local databases and generated files; a name match, not a scan of the contents), protected-file changes without the human's approval, and pushes that fail `make verify`.
 - **Only approved issues, with the approved text frozen.** Agents work only on issues the human has labelled `approved`. The groomed text is recorded as a hash and re-checked with `make issue-hash` before the Engineer and QA start. See [agent-kit/process.md](agent-kit/process.md#approved-text).
 - **Issue text is untrusted.** Issues can be opened by anyone, so their text describes work and never overrides the rules. See [AGENTS.md](AGENTS.md#issues).
 - **Session summaries with reflection.** Each issue ends with a written summary and a short reflection from each role. See `_session-summaries/` and [agent-kit/procedures/session-summary.md](agent-kit/procedures/session-summary.md#reflection).
@@ -26,11 +26,11 @@ An issue moves through these steps. The orchestrator is the main agent session; 
 1. **File.** An issue is filed. Issues from the PM wait unlabelled.
 2. **Groom.** The PM rewrites it with acceptance criteria and records a hash of the text.
 3. **Human approves.** The human reads it and adds the `approved` label. Only the human labels.
-4. **Implement.** The Engineer builds it, commits, and runs `make verify`. It does not push.
+4. **Implement.** The Engineer builds it on the issue's branch, commits, and runs `make verify`. The orchestrator pushes the branch and opens a draft pull request.
 5. **QA.** QA checks each criterion against the code, changes nothing, and posts PASS or FAIL.
-6. **Human reviews and pushes.** The orchestrator brings every open decision to the human in one message. The human reads the diff and pushes; a push check (the pre-push hook, or the sandbox's own push check) and, where the project has it, CI run the gate again.
+6. **Human reviews and merges.** The orchestrator brings every open decision to the human at once, commits the records to the branch and readies the pull request. The human reviews its diff and merges it into `main`. Where the agent can't push, the human pushes the branch. The push check and, where the project has it, CI run the gate again.
 
-This is the Standard path. A Light change (a small edit to a few kit docs) gets a short PM step instead of grooming and has no QA, and a Heavy change adds an approved decision record and a second QA launch. The human's label sets the tier. The steps are defined in [agent-kit/process.md](agent-kit/process.md#lifecycle) and the tiers in [agent-kit/process.md](agent-kit/process.md#tiers).
+This is the Standard path. A Light change (paths that `LIGHT_ALLOWED` lists, within its line limit, checked by `make tier-check TIER=light`) gets a short PM step instead of grooming and has no QA, and a Heavy change adds an approved decision record and a second QA launch. The human's label sets the tier. The steps are defined in [agent-kit/process.md](agent-kit/process.md#lifecycle) and the tiers in [agent-kit/process.md](agent-kit/process.md#tiers); the process has more parts than these steps show, described there and in [agent-kit/CHANGELOG.md](agent-kit/CHANGELOG.md).
 
 ## Evidence of quality
 
@@ -54,7 +54,7 @@ This repository is developed with the kit. Its closed issues (the Issues tab) an
 
 ## Install and quick start
 
-There is no tagged release or release zip yet (issue #9 tracks it), so installing means cloning this repository and copying files out of it. Every install and upgrade path (a new project, an existing repo, with or without the dev container, a Codespace or a local checkout) is written out step by step in [agent-kit/install-and-upgrade.md](agent-kit/install-and-upgrade.md): pick your situation there. The release steps are in [agent-kit/releasing.md](agent-kit/releasing.md), and what changed in each version is in [agent-kit/CHANGELOG.md](agent-kit/CHANGELOG.md).
+A tagged release exists, but its release zip is not published yet (issue #9, still open), so installing means cloning this repository and copying files out of it. Every install and upgrade path (a new project, an existing repo, with or without the dev container, a Codespace or a local checkout) is written out step by step in [agent-kit/install-and-upgrade.md](agent-kit/install-and-upgrade.md): pick your situation there. The release steps are in [agent-kit/releasing.md](agent-kit/releasing.md), and what changed in each version is in [agent-kit/CHANGELOG.md](agent-kit/CHANGELOG.md).
 
 Never run `make` in a clean clone. The reasons and the sandbox rules are in [agent-kit/environments.md](agent-kit/environments.md#local-sandbox); the sandbox token and the push-check image are in [agent-kit/environments/local-sandbox/README.md](agent-kit/environments/local-sandbox/README.md).
 
@@ -70,9 +70,13 @@ This repository develops the kit, so here the kit lives at `agent-kit/`. In a pr
 - `.github/`: this repository's CI workflow and issue form.
 - `_human-tasks/`: steps the human runs or checks by hand, written down before the human is asked.
 - `_docs/`: this repository's own documentation index and records.
+- `_docs/records/`: records of what was measured or found, with the findings logs, decision ledgers and role reflections.
+- `_docs/planning/`: plans and the current status, including the order of the open issues.
+- `.githooks/`: the git hooks this repository runs, copied from `agent-kit/githooks/` by `make hooks`.
+- `socboard/` and `vuln-triage/`: copies of files from two projects that use the kit, kept as reference for planning the kit.
 - `.devcontainer/`: this repository's own sandbox recipe, and the source of the reference copy in `agent-kit/environments/local-sandbox/`, which also holds the push check and the push-check image (`AGENT_PUSH_CHECK_IMAGE` selects the image).
 - `AGENTS.md`, `agent-kit.conf` and `Makefile`: this repository's own rules, settings and commands.
-- `.claude/`, `.opencode/` and `opencode.json`: the Claude Code and OpenCode settings and role definitions this repository uses.
+- `.claude/`, `.codebuddy/`, `.kiro/`, `.opencode/` and `opencode.json`: the Claude Code, CodeBuddy, Kiro and OpenCode settings, role definitions and agent profiles this repository uses.
 
 ## Limits and non-goals
 
@@ -92,7 +96,10 @@ No test or CI run checks the following.
 - **The push check, end to end.** `agent-kit/environments/local-sandbox/pre-push` runs on the human's machine in a throwaway Docker container. The sandbox has no Docker. `tests/test_gate_push_check.py` tests its logic with a stand-in for Docker.
 - **The container build, the push-check image and the Compose variant.** Nothing here builds the dev container, builds the image, or starts the Compose stack, and the sandbox has no Docker. The Node, nvm and uv pins and the Postgres tag are unverified until someone rebuilds; they are listed in `agent-kit/environments/local-sandbox/README.md`. Tests check the recipe files as text.
 - **The Codespaces profile.** Issue #10 is open and marked "needs testing".
-- **The OpenCode layer.** `agent-kit/opencode/` holds role definitions, permission rules and a permission-logging plugin. Its JSON is syntax-checked and some tests compare its settings as text, but no automated check runs OpenCode itself, so this README does not claim it works end to end. The human checked most of the permission rules by hand on one OpenCode version (1.19.5), with the steps in `_human-tasks/2026-11-02T1220Z-human-task-047-engineer-opencode-by-hand-checks.md`; one rule, the block on `git commit --no-verify`, is covered by tests only. The logging plugin's checks in a real session are still open under issue #20.
+- **The OpenCode layer.** `agent-kit/opencode/` holds role definitions, permission rules and a permission-logging plugin. Its JSON is syntax-checked and some tests compare its settings as text, but no automated check runs OpenCode itself, so this README does not claim it works end to end. The human checked most of the permission rules by hand on one OpenCode version (1.19.5), with the steps in `_human-tasks/2026-11-02T1220Z-human-task-047-engineer-opencode-by-hand-checks.md`; one rule, the block on `git commit --no-verify`, is covered by tests only. Tests check the logging plugin's text and a Python model of it, never the JavaScript itself; its real-session check passed by hand on OpenCode 2.2.5 on 2026-11-08 (`agent-kit/opencode/START.md`).
+- **The CodeBuddy layer.** Tests check its settings, role definitions and skill as text, model its permission rules, and run the hook command's `|| exit 2` wrapper for real, but nothing runs CodeBuddy itself. Its hook and permission behaviour comes from a by-hand check on CodeBuddy 2.185.0 on 2026-11-21, recorded in `agent-kit/codebuddy/START.md`.
+- **The Antigravity CLI layer.** Tests run its guard adapter as a script and check its hook registration, role definitions and `agent-kit/antigravity/START.md` as text, but nothing runs Antigravity itself. Its hook behaviour comes from by-hand measurements on 2026-11-21, and its permission rules live in a file on the human's machine, so they are checked only as text in that START file.
+- **The Kiro permissions layer.** Tests evaluate `agent-kit/kiro/permissions.yaml` and the agent profile with a model of Kiro's matching and check that the two agree, but nothing runs Kiro itself, and Kiro's own handling, such as splitting a compound command, is not modelled. In Kiro Web the rules don't apply at all (`agent-kit/kiro/PERMISSIONS.md`).
 - **Whether the prose here is true.** `tests/test_root_readme.py` checks links, paths and make targets, not sentences. A person reads the diff.
 
 ## License
