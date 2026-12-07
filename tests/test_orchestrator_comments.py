@@ -15,8 +15,10 @@ TEMPLATE = KIT / "templates" / "AGENTS.md.template"
 
 HEADINGS = ("## Claim", "## Release", "## Confirm", "## Ruling", "## Close")
 # Raised from 300 by issue #197 for the Ruling layout and the rule for lines scripts read,
-# and from 420 by issue #203 for the two `Approved by:` lines (Claim and Confirm).
-WORD_CAP = 450
+# from 420 by issue #203 for the two `Approved by:` lines (Claim and Confirm), and from 450
+# by issue #218 for the `Waived:` line in the Close layout and what `make issue-close` does
+# with a waiver (the human approved the raised cap with #218's commit).
+WORD_CAP = 480
 LINE_RULE = ("Lines scripts read: each is `<Label>: <value>` alone on its line from column 1, the label worded "
              "exactly, in an owner comment with the named first line.")
 PREFIX_RULE = "start with `Orchestrator:`"
@@ -82,8 +84,16 @@ class OrchestratorCommentsTest(unittest.TestCase):
         ruling = " ".join(sections(DOC.read_text(encoding="utf-8"))["## Ruling"].split())
         for needle in ("`Orchestrator: Ruling`", "`Human ruled: <YYYY-MM-DD>`", "`Ruling: NAME=value`",
                        "`Waiver: <gate> - <reason>`", "`heavy-second-qa`", "`qa-recheck`", "`WAIVABLE_GATES`",
-                       "A waiver is recorded but no script acts on it yet"):
+                       "`make issue-close` accepts a waiver only when the Close comment names it with "
+                       "`Waived: <gate>`"):
             self.assertIn(needle, ruling)
+
+    def test_close_layout_names_the_waived_line_and_keeps_the_qa_rule(self):
+        # #218 C6: the Close comment names each waiver it relies on, and QA PASS is still required.
+        close = " ".join(sections(DOC.read_text(encoding="utf-8"))["## Close"].split())
+        self.assertIn("`Waived: <gate>`", close)
+        self.assertIn("`WAIVABLE_GATES`", close)
+        self.assertIn("Never close without QA PASS", close)
 
     def test_every_layout_lists_fixed_and_fact_fields(self):
         found = sections(DOC.read_text(encoding="utf-8"))
