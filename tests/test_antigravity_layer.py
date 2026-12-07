@@ -162,6 +162,17 @@ class AdapterSubprocessTest(unittest.TestCase):
                 self.assertEqual(data["decision"], "deny")
                 self.assertIn(reason, data.get("reason", "").lower())
 
+    def test_wrapped_and_substituted_commands_are_denied(self):  # #264 C12
+        # The shared guard checks from every git or gh word and inside substitutions.
+        for command, reason in (("time git push origin main", "push"),
+                                ("if true; then gh pr merge 5; fi", "merge"),
+                                ("echo `gh pr merge 5`", "merge")):
+            with self.subTest(command=command):
+                code, data, _ = self.run_adapter(self.make_payload("run_command", command))
+                self.assertEqual(code, 0)
+                self.assertEqual(data["decision"], "deny")
+                self.assertIn(reason, data.get("reason", "").lower())
+
     def test_commit_all_flag_is_denied(self):
         code, data, _ = self.run_adapter(self.make_payload("run_command", "git commit -a -m 'wip'"))
         self.assertEqual(code, 0)

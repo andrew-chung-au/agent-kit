@@ -75,7 +75,7 @@ The settings register the shared guard for `PreToolUse` on `Bash`. The 2.185.0 s
 - **No model swapping.** `STEP_UP` is Claude Code only; in CodeBuddy a step-up attempt notes that no escalated model is configured, and the patchwork guard's approach review is the only step up.
 - **The role tool lists are not path rules.** The PM and QA have Write but no Edit; their text limits them to `.scratch/`. CodeBuddy's agent frontmatter has no path-specific permission, so **Assert clean** after QA and your review still catch a write elsewhere.
 - **The permission log is not included yet.** The payloads above support a later logger that pairs an ask and a hard denial by `call_id`; a human-rejected ask cannot be logged as a decision.
-- **The guard is a habit guard, not a security boundary.** Wrappers (`bash -c`, `xargs`, a script) and `GIT_CONFIG_*` can get past it. The token's permissions, the repository's rulesets, the git hooks and your review remain the boundary.
+- **The guard is a habit guard, not a security boundary.** A string a shell runs later (`bash -c`, `eval`), a script and `GIT_CONFIG_*` can get past it; its docstring (`claude-code/hooks/guard_git.py`) lists every known gap. The token's permissions, the repository's rulesets, the git hooks and your review remain the boundary.
 - **Hooks and rules apply only inside CodeBuddy.** The core kit's git hooks still cover every tool.
 
 ## Projects that already have a CodeBuddy setup

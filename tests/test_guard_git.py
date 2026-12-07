@@ -23,6 +23,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -266,11 +267,12 @@ class GuardGitTest(unittest.TestCase):
                      "merge its own pull request through the API", "OpenCode and Kiro run no guard",
                      "mergePullRequest", "enablePullRequestAutoMerge", "remote.origin.push",
                      "the default-branch ruleset is the boundary",
-                     # #257 fix round 3: redirections refused, keywords and wrappers a known gap.
-                     "gh pr 2>/dev/null merge", "Shell keywords and wrappers `strip_prefix` doesn't know",
-                     # #257 fix round 4 (F-257-18): the gap names #264 and its other forms.
-                     "#264 covers these", "`git push>log origin main`", "a path before the command"):
+                     # #257 fix round 3: redirections refused.
+                     "gh pr 2>/dev/null merge"):
             self.assertIn(text, doc)
+        # #264 C13 ("docstring as source, via #264"): the gaps #264 closes are gone; the
+        # open ones are pinned in test_hook_docstring_lists_the_known_gaps.
+        self.assertNotIn("#264 covers these", doc)
         self.assertNotIn("a follow-up issue", doc)
         self.assertNotIn("F-257-14", doc)
         self.assertNotIn("never misses one", GUARD.read_text(encoding="utf-8"))
@@ -347,9 +349,7 @@ class GuardGitTest(unittest.TestCase):
                         "gh pr list 2>/dev/null", "gh pr -R o/r view 5 2>&1",
                         # F-257-15's split keeps a separator glued to a redirection apart.
                         "true;>x gh pr view 5", "true&&>x gh pr list --search merge",
-                        "gh pr view 5|>x grep merge", "make test&>x;gh pr view 5",
-                        # bash reads `&>` as a redirection of `true`, so gh never runs.
-                        "true&>x gh pr merge 5"):
+                        "gh pr view 5|>x grep merge", "make test&>x;gh pr view 5"):
             with self.subTest(command=command):
                 self.assertEqual(self.run_command(command).returncode, 0, command)
 
@@ -666,8 +666,8 @@ class GuardGitTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertIn(reason, result.stderr)
                 self.assertIn("could not be parsed", result.stderr)
-        # The raw scan has no pattern for `git commit -n`, so after such a heredoc the
-        # continued form gets exactly the one-line form's result.
+        # After such a heredoc the continued form gets exactly the one-line form's result
+        # (both refused since #264 C8 gave the raw scan a `git commit -n` pattern).
         continued = heredoc + "git commit -m x \\\n  -n"
         self.assertEqual(self.run_command(continued).returncode,
                          self.run_command(heredoc + "git commit -m x -n").returncode)
@@ -715,6 +715,573 @@ class GuardGitTest(unittest.TestCase):
             self.assertIn(text, doc)
         known_gaps = doc[doc.index("Known gaps"):]
         self.assertIn("A line continuation inside a heredoc body", known_gaps)
+
+    # Issue #264: the guard checks the git or gh command bash runs, from every `git` or
+    # `gh` word (D-264-1 B), with ANSI-C quoting decoded, redirections read both ways,
+    # substitutions checked and the push opt-in's branches read in the payload's `cwd`.
+
+    def assert_refused(self, command, env=None, message="Blocked by the agent kit"):
+        result = self.run_command(command, env)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("Blocked by the agent kit", result.stderr)
+        self.assertIn(message, result.stderr)
+        return result
+
+    def assert_allowed(self, command, env=None):
+        result = self.run_command(command, env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
+
+    KEYWORD_REFUSED = [  # C1
+        "time git push origin main", "time -p git push origin main",
+        "if true; then git push origin main; fi", "if git push origin main; then :; fi",
+        "if false; then :; elif git push origin main; then :; fi",
+        "if false; then :; else git push origin main; fi",
+        "for x in 1; do git push origin main; done", "while true; do git push origin main; done",
+        "until false; do git push origin main; done", "{ git push origin main; }",
+        "f() { git push origin main; }; f", "! git push origin main", "coproc git push origin main",
+        "if true; then git add -A; fi", "if true; then gh pr merge 5; fi",
+    ]
+
+    def test_shell_keywords_dont_hide_the_command(self):
+        self.checkout("issue-12-x")
+        for command in self.KEYWORD_REFUSED:
+            with self.subTest(command=command):
+                self.assert_refused(command)
+
+    WRAPPERS = ["nohup", "exec", "nice", "nice -n 5", "timeout 5", "timeout -s KILL 5", "env -i",
+                "env -u HOME", "env -i FOO=1", "sudo -u someone", "command -p", "stdbuf -o0", "setsid"]
+    WRAPPED = [
+        ("git push origin main", PUSH), ("git commit --no-verify -m x", NO_VERIFY),
+        ("git commit -am x", COMMIT_ALL), ("git add -A", BROAD_ADD),
+        ("git -c core.hooksPath=/dev/null commit -m x", HOOKS_PATH), ("gh pr merge 5", MERGE),
+        ("gh api -X PUT repos/o/r/pulls/5/merge", MERGE),
+    ]
+
+    def test_wrappers_dont_hide_the_command(self):  # C2
+        self.checkout("issue-12-x")
+        for prefix in self.WRAPPERS:
+            for command, message in self.WRAPPED:
+                with self.subTest(prefix=prefix, command=command):
+                    self.assert_refused(f"{prefix} {command}", message=message)
+
+    ANSI_C_REFUSED = [  # C3
+        ("git $'push' origin main", PUSH), ('git $"push" origin main', PUSH),
+        ("gh pr $'merge' 5", MERGE), ("git $'add' -A", BROAD_ADD),
+        ("git commit $'--no-verify' -m x", NO_VERIFY), ("$'git' push origin main", PUSH),
+        ("git $'\\x70ush' origin main", PUSH), ("git $'\\160ush' origin main", PUSH),
+        ("gh pr $'\\x6derge' 5", MERGE),
+    ]
+
+    def test_ansi_c_and_locale_quoting_dont_hide_a_word(self):
+        self.checkout("issue-12-x")
+        for command, message in self.ANSI_C_REFUSED:
+            with self.subTest(command=command):
+                self.assert_refused(command, message=message)
+
+    def test_ansi_c_escapes_decode_as_bash_decodes_them(self):  # C3
+        spec = importlib.util.spec_from_file_location("guard_git_ansi_c", GUARD)
+        guard_git = importlib.util.module_from_spec(spec)
+        before, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+        try:
+            spec.loader.exec_module(guard_git)
+        finally:
+            sys.dont_write_bytecode = before
+        for body, decoded in (("\\x70ush", "push"), ("\\160ush", "push"), ("\\u0070ush", "push"),
+                              ("\\U00000070ush", "push"), ("a\\nb", "a\nb"), ("a\\tb", "a\tb"),
+                              ("it\\'s", "it's"), ("\\\\", "\\"), ("\\e", "\x1b"), ("\\cA", "\x01"),
+                              ("\\q", "\\q"), ("\\x7", "\x07")):
+            with self.subTest(body=body):
+                self.assertEqual(guard_git.decode_ansi_c(body), decoded)
+
+    GLUED_REDIRECTION_REFUSED = [  # C4
+        ("git push>log origin main", PUSH), ("git push>>log origin main", PUSH),
+        ("git add -A>log", BROAD_ADD), ("git commit --no-verify>log -m x", NO_VERIFY),
+    ]
+    LEADING_REDIRECTION_REFUSED = [  # C5 (F-257-16)
+        (">x git push origin main", PUSH), ("true;>x git push origin main", PUSH),
+        ("true; >x git push origin main", PUSH), ("2>/dev/null git push origin main", PUSH),
+        (">x git commit --no-verify -m x", NO_VERIFY), (">x git commit -am x", COMMIT_ALL),
+        ("2>/dev/null git add -A", BROAD_ADD), ("<y git add .", BROAD_ADD),
+        (">x git -c core.hooksPath=/dev/null commit -m x", HOOKS_PATH),
+        (">x VAR=1 git push origin main", PUSH), ("VAR=1 >x git push origin main", PUSH),
+        (">x env git push origin main", PUSH),
+    ]
+    LEADING_REDIRECTION_ALLOWED = [">x git status", "2>/dev/null git log --oneline",
+                                   ">x git commit -m x", "git status 2>/dev/null"]
+
+    def test_redirections_dont_hide_the_command(self):
+        self.checkout("issue-12-x")
+        for command, message in self.GLUED_REDIRECTION_REFUSED + self.LEADING_REDIRECTION_REFUSED:
+            with self.subTest(command=command):
+                self.assert_refused(command, message=message)
+        for command in self.LEADING_REDIRECTION_ALLOWED:
+            with self.subTest(command=command):
+                self.assert_allowed(command)
+
+    SUBSTITUTION_REFUSED = [  # C6 (F-257-19)
+        ("echo `gh pr merge 5`", MERGE), ("echo `git push origin main`", PUSH),
+        ("echo `git commit --no-verify -m x`", NO_VERIFY), ("echo `git add -A`", BROAD_ADD),
+        ("x=`gh api -X PUT repos/o/r/pulls/5/merge`", MERGE), ("echo `gh pr -R o/r merge 5`", MERGE),
+        ("true; echo `git push origin main`", PUSH), ('echo "`git push origin main`"', PUSH),
+        ('git commit -m "fix `git push origin main`"', PUSH), ("echo `>x git push origin main`", PUSH),
+        ("echo a`git push origin main`b", PUSH), ('echo "$(gh pr merge 5)"', MERGE),
+        ('echo "$(git push origin main)"', PUSH), ('x="$(git add -A)"', BROAD_ADD),
+        ('git commit -m "fix $(git push origin main)"', PUSH),
+    ]
+    SUBSTITUTION_ALLOWED = [
+        "echo 'a `gh pr merge` b'", "git commit -m 'use `git push` later'", "echo '$(gh pr merge 5)'",
+        "echo \\`gh pr merge 5\\`", "echo `git status`", 'echo "$(git status)"',
+        'git commit -m "see `make test`"',
+    ]
+
+    def test_substitutions_dont_hide_the_command(self):
+        self.checkout("issue-12-x")
+        for command, message in self.SUBSTITUTION_REFUSED:
+            with self.subTest(command=command):
+                self.assert_refused(command, message=message)
+        for command in self.SUBSTITUTION_ALLOWED:
+            with self.subTest(command=command):
+                self.assert_allowed(command)
+        # In the raw scan of a command that can't be parsed, a backtick before gh matches.
+        result = self.assert_refused("x; echo `gh pr merge 5` 'x", message=self.MERGE)
+        self.assertIn("could not be parsed", result.stderr)
+
+    def test_a_backticked_command_in_a_quoted_heredoc_is_refused(self):
+        # C6's either-result case: heredoc bodies are read as commands (D-264-5 A), so
+        # this change refuses it; #273 covers reading them as data.
+        self.assert_refused("git commit -F - <<'EOF'\nsee `gh pr merge 5`\nEOF", message=self.MERGE)
+
+    RAW_PATH_REFUSED = [  # C7
+        ("x; /usr/bin/gh pr -R o/r merge 5 'x", MERGE), ("x; /usr/bin/git push origin main 'x", PUSH),
+        ("x; ./git push origin main 'x", PUSH), ("x; /usr/bin/gh api repos/o/r/pulls/5/merge 'x", MERGE),
+        ("x; /usr/bin/git add -A 'x", BROAD_ADD),
+    ]
+
+    def test_raw_scan_matches_a_path_before_the_command(self):
+        for command, message in self.RAW_PATH_REFUSED:
+            with self.subTest(command=command):
+                result = self.assert_refused(command, message=message)
+                self.assertIn("could not be parsed", result.stderr)
+        self.assert_allowed("x; /usr/bin/git status 'x")
+
+    APOSTROPHE_HEREDOC = "git commit -F - <<'EOF'\ndon't\nEOF\n"
+    RAW_COMMIT_N_REFUSED = [  # C8, each after APOSTROPHE_HEREDOC
+        "git commit -m x -n", "git commit -n -m x", "git commit -nm x", "git commit -nmx",
+        "git commit -vn -m x", "git commit -qn -m x", "git commit -an -m x", "git -C . commit -n -m x",
+        "git commit -m x \\\n  -n", "git commit --no-verify -m x", "git commit --no-veri -m x",
+        # The raw scan can't trust quotes, so it fails closed on a message naming `-n`.
+        "git commit -m 'fix -n handling'",
+    ]
+    RAW_COMMIT_N_ALLOWED = [
+        "git commit -m note", "git commit -mnote", "git commit -mn", "git commit -m x -uno",
+        "git commit -Fnotes.txt", "git commit -m x; git log -n 5", "git log -n 5",
+        "head -n 5 README.md", "git status --short",
+    ]
+
+    def test_raw_scan_refuses_commit_n(self):
+        # The prefix must stay unparseable for these cases to reach the raw scan (C8).
+        spec = importlib.util.spec_from_file_location("guard_git_raw_n", GUARD)
+        guard_git = importlib.util.module_from_spec(spec)
+        before, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+        try:
+            spec.loader.exec_module(guard_git)
+        finally:
+            sys.dont_write_bytecode = before
+        joined = guard_git.join_continuations(self.APOSTROPHE_HEREDOC + "git status")
+        self.assertIsNone(guard_git.segments(guard_git.normalize(joined)))
+        for command in self.RAW_COMMIT_N_REFUSED:
+            with self.subTest(command=command):
+                result = self.assert_refused(self.APOSTROPHE_HEREDOC + command,
+                                             message=self.NO_VERIFY)
+                self.assertIn("could not be parsed", result.stderr)
+        result = self.assert_refused("x; git commit -n -m y 'x", message=self.NO_VERIFY)
+        self.assertIn("could not be parsed", result.stderr)
+        for command in self.RAW_COMMIT_N_ALLOWED:
+            with self.subTest(command=command):
+                self.assert_allowed(self.APOSTROPHE_HEREDOC + command)
+
+    OPT_IN_REFUSED = [  # C9
+        "time git push origin issue-1", "nohup git push -u origin issue-1", "{ git push origin issue-1; }",
+        "env -i git push origin issue-1", "git $'push' origin issue-1", "git $'\\x70ush' origin issue-1",
+        "git push>log origin issue-1", ">x git push origin issue-1", "echo `git push origin issue-1`",
+        'echo "$(git push origin issue-1)"',
+    ]
+
+    def test_push_opt_in_stays_exactly_as_narrow(self):
+        self.checkout("issue-1")
+        for command in ("git push origin issue-1", "git push -u origin issue-1"):
+            with self.subTest(command=command):
+                self.assert_allowed(command, SANDBOX)
+        for command in self.OPT_IN_REFUSED:
+            with self.subTest(command=command):
+                self.assert_push_blocked(self.run_command(command, SANDBOX))
+
+    def make_repo(self, name, branch, extra_branch=None, origin_head=None):
+        path = self.workdir / name
+        path.mkdir()
+        config = GIT_TEST_CONFIG
+        for args in (["init", "-q", "-b", "main"], ["commit", "-q", "--allow-empty", "-m", "x"]):
+            subprocess.run(["git", *config, *args], cwd=path, check=True, capture_output=True)
+        if extra_branch:
+            subprocess.run(["git", "branch", extra_branch], cwd=path, check=True, capture_output=True)
+        if branch != "main":
+            subprocess.run(["git", "checkout", "-q", "-b", branch], cwd=path, check=True, capture_output=True)
+        if origin_head:
+            subprocess.run(["git", "symbolic-ref", "refs/remotes/origin/HEAD",
+                            f"refs/remotes/origin/{origin_head}"], cwd=path, check=True, capture_output=True)
+        return path
+
+    def run_in(self, hook_dir, command, payload_cwd="absent"):
+        payload = {"tool_name": "Bash", "tool_input": {"command": command}}
+        if payload_cwd != "absent":
+            payload["cwd"] = payload_cwd
+        env = {k: v for k, v in os.environ.items() if k not in PUSH_VARS}
+        env.update(SANDBOX)
+        return subprocess.run([sys.executable, "-B", str(GUARD)], input=json.dumps(payload),
+                              cwd=hook_dir, env=env, capture_output=True, text=True, timeout=30)
+
+    def test_push_opt_in_reads_branches_in_the_payload_cwd(self):  # C10 (F-257-23)
+        repo_a = self.make_repo("cwd-a", "issue-12-x")
+        repo_b = self.make_repo("cwd-b", "main", extra_branch="issue-12-x")
+        repo_c = self.make_repo("cwd-c", "issue-12-x", origin_head="issue-12-x")
+        missing = str(self.workdir / "no-such-folder")
+        pushes = ("git push -u origin issue-12-x", "git push origin issue-12-x")
+        for payload_cwd in (str(repo_b), missing, str(repo_c)):
+            for command in pushes:
+                with self.subTest(cwd=payload_cwd, command=command):
+                    self.assert_push_blocked(self.run_in(repo_a, command, payload_cwd))
+        for hook_dir, payload_cwd in ((repo_b, str(repo_a)), (repo_a, "absent")):
+            with self.subTest(hook_dir=hook_dir, cwd=payload_cwd):
+                result = self.run_in(hook_dir, "git push -u origin issue-12-x", payload_cwd)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stderr, "")
+        for command in ("git push -u origin issue-12-x", "git status"):
+            with self.subTest(command=command, cwd=5):
+                result = self.run_in(repo_a, command, 5)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("could not check this command", result.stderr)
+
+    ALLOWED_264 = [  # C11
+        "git status", "time make verify", "nohup make test", "env -i git status", "time git commit -m x",
+        "if true; then git status; fi", "{ git log --oneline; }", "timeout 5 git fetch origin",
+        "HUMAN_APPROVED=1 git commit -m x", "time gh pr view 5", "nohup gh pr list --search merge",
+        "echo push", "git log --grep=push", 'git commit -m "time git push origin main"',
+        "git commit -m $'line one\\nline two'",
+    ]
+
+    COMMENT_IN_SUBSTITUTION_REFUSED = [  # #264 fix 1 (F-264-1): `#` there is not a comment
+        ("x=`echo a;#`;git push origin main", PUSH), ("x=`echo #`;gh pr merge 5", MERGE),
+        ("echo ${x:- #};git push origin main", PUSH),
+        ("x=`echo #`;git commit -m x \\\n  --no-verify", NO_VERIFY),
+    ]
+    COMMENT_IN_SUBSTITUTION_ALLOWED = [
+        "x=`echo #`; git status", "echo ${x:- #}; git log --oneline",
+    ]
+
+    def test_a_hash_inside_backticks_or_braces_is_not_a_comment(self):
+        self.checkout("issue-12-x")
+        for command, message in self.COMMENT_IN_SUBSTITUTION_REFUSED:
+            with self.subTest(command=command):
+                self.assert_refused(command, message=message)
+        for command in self.COMMENT_IN_SUBSTITUTION_ALLOWED:
+            with self.subTest(command=command):
+                self.assert_allowed(command)
+
+    NESTED_QUOTE_COMMENT_REFUSED = [  # #264 fix 2 (F-264-5): no comment after a substitution
+        ('echo "$(echo " #")";git push origin main', PUSH),
+        ('git commit -m "$(printf "%s #1" x)"; git push origin main', PUSH),
+        ('echo "`echo " #"`";gh pr merge 5', MERGE),
+        ('x="$(echo " #")"; gh pr merge 5', MERGE),
+        ("echo ${x:-$(echo }) #};git push origin main", PUSH),
+        ("echo ${x:-`echo }` #};git push origin main", PUSH),
+        # The continuation read with the same rule, and a kept comment that can't be parsed.
+        ('echo "$(echo " #")"; git commit -m x \\\n  --no-verify', NO_VERIFY),
+        ("x=$(date) # it's\ngit -C . push origin main", PUSH),
+    ]
+    NESTED_QUOTE_COMMENT_ALLOWED = [
+        'echo "$(echo " #")"; git status', 'git commit -m "$(printf "%s #1" x)"',
+        "x=$(git rev-parse HEAD) # note", "echo ${x:-a} # note", "x=`date` # note",
+    ]
+
+    def test_no_comment_is_dropped_after_a_substitution_opens(self):
+        self.checkout("issue-12-x")
+        for command, message in self.NESTED_QUOTE_COMMENT_REFUSED:
+            with self.subTest(command=command):
+                self.assert_refused(command, message=message)
+        for command in self.NESTED_QUOTE_COMMENT_ALLOWED:
+            with self.subTest(command=command):
+                self.assert_allowed(command)
+        # The over-refusal this causes, failing closed, is named in the docstring. The last
+        # two were fix 1's allowed controls; fix 2 keeps comments after a substitution.
+        for command, message in (("x=$(date) # then git push origin main", self.PUSH),
+                                 ("x=`echo a`; true # git push origin main", self.PUSH),
+                                 ("echo ${x}; true # gh pr merge 5", self.MERGE)):
+            with self.subTest(command=command):
+                self.assert_refused(command, message=message)
+        doc = " ".join(GUARD.read_text(encoding="utf-8").split('"""')[1].split())
+        over_refused = doc[doc.index("Over-refused by design"):doc.index("Line continuations")]
+        self.assertIn("x=$(date) # then git push origin main", over_refused)
+
+    # #264 fix 3 (F-264-7): places where bash reads a `#` at the start of a word as text.
+    HASH_AS_TEXT_REFUSED = [
+        ("(( 1 #)); gh pr merge 5", MERGE), ("(( 1 #)); git push origin main", PUSH),
+        ("for (( i=0 #; i<1; i++ )); do :; done; gh pr merge 5", MERGE),
+        ("let '1'; (( #)) ; gh pr merge 5", MERGE),
+        ("if (( #)); then :; fi; gh pr merge 5", MERGE), ("f() (( #)); gh pr merge 5", MERGE),
+        ("echo $[ 1 #]; gh pr merge 5", MERGE), ('echo "$[ 1 #]"; gh pr merge 5', MERGE),
+        # Array subscripts: an associative array's key may hold `#` and blanks.
+        ("declare -A a; a[x #]=1; gh pr merge 5", MERGE),
+        ("declare -A a; a[ #]+=1; git push origin main", PUSH),
+        ("declare -A a=([x #]=1); gh pr merge 5", MERGE),
+        # The regex word after `=~`, and extglob patterns (always on inside `[[ ]]`).
+        ("[[ x =~ ( #) ]]; gh pr merge 5", MERGE), ("[[ x =~ a( #) ]]; gh pr merge 5", MERGE),
+        ("[[ x == @( #) ]]; gh pr merge 5", MERGE), ("echo !( #); gh pr merge 5", MERGE),
+        ("echo *( #); gh pr merge 5", MERGE), ("echo ?( #); gh pr merge 5", MERGE),
+        ("echo +( #); gh pr merge 5", MERGE),
+        # The continuation read with the same rule.
+        ("for (( i=0 #; i<1; i++ )); do :; done; git commit -m x \\\n  --no-verify", NO_VERIFY),
+    ]
+    HASH_AS_TEXT_ALLOWED = [
+        "(( n++ )) # note", "(( n++ )); git status", "for (( i=0; i<3; i++ )); do git status; done",
+        "[[ x =~ ^a ]] # note", "a[1]=x # note",
+    ]
+
+    def test_no_comment_is_dropped_where_bash_reads_a_hash_as_text(self):
+        self.checkout("issue-12-x")
+        for command, message in self.HASH_AS_TEXT_REFUSED:
+            with self.subTest(command=command):
+                self.assert_refused(command, message=message)
+        for command in self.HASH_AS_TEXT_ALLOWED:
+            with self.subTest(command=command):
+                self.assert_allowed(command)
+        # The over-refusal this causes, failing closed, is named in the docstring.
+        self.assert_refused("(( n++ )) # then git push origin main", message=self.PUSH)
+        doc = " ".join(GUARD.read_text(encoding="utf-8").split('"""')[1].split())
+        over_refused = doc[doc.index("Over-refused by design"):doc.index("Line continuations")]
+        self.assertIn("(( n++ )) # then git push origin main", over_refused)
+
+    # #264 fix 4 (D-264-9 B): the command is also read with no comment dropped, so a `#`
+    # bash reads as text in a place the guard doesn't know can't hide what follows it.
+    C = "\\\n"  # a backslash-newline line continuation
+    NO_DROP_REFUSED = [
+        # F-264-10: the regex word glued to `=~`.
+        ("[[ x =~( #) ]]; gh pr merge 5", MERGE), ("[[ x =~( #) ]]; git push origin main", PUSH),
+        ("[[ x =~( #) ]]; git commit --no-verify -m x", NO_VERIFY),
+        ("[[ x =~|( #) ]]; gh pr merge 5", MERGE), ("[[ (x =~( #)) ]]; gh pr merge 5", MERGE),
+        ("if [[ x =~( #) ]]; then :; fi; gh pr merge 5", MERGE),
+        ("[[ x\t=~( #) ]]; gh pr merge 5", MERGE), ("[[ x =~" + C + "( #) ]]; gh pr merge 5", MERGE),
+        ("[[ x =~( #) ]]; cat .env", ".env"),
+        # F-264-11: an opener split by a continuation, the command continued after the `#`.
+        ("(" + C + "( #)); gh pr" + C + " merge 5", MERGE),
+        ("(" + C + "( #)); git commit -m x" + C + " --no-verify", NO_VERIFY),
+        ("for (" + C + "( i=0 #; i<1; i++ )); do :; done; gh pr" + C + " merge 5", MERGE),
+        ("declare -A a; a" + C + "[x #]=1; gh pr" + C + " merge 5", MERGE),
+        ("declare -A a=" + C + "([x #]=1); gh pr" + C + " merge 5", MERGE),
+        ("[[ x == @" + C + "( #) ]]; gh pr" + C + " merge 5", MERGE),
+        ("echo $" + C + "{x:- #}; gh pr" + C + " merge 5", MERGE),
+        ("[[ x =" + C + "~ ( #) ]]; gh pr" + C + " merge 5", MERGE),
+        # The no-drop reading can't be parsed (a later comment holds an apostrophe): the
+        # comments whose quotes close stay kept, and the rest gets the raw scan.
+        ("[[ x =~( #) ]]; \"git\" push origin main # it's", PUSH),
+        ("[[ x =~( #) ]]; git $'push' origin main # it's", PUSH),
+        ("[[ x =~( #) ]]; echo it's\n'; git push origin main #'", PUSH),
+    ]
+    NO_DROP_ALLOWED = [
+        "git status # it's fine", "git log --oneline -5 # what's new", "echo done # don't push",
+        "make test # runs the suite", "(( n++ )) # it's ok\ngit status", "a[1]=x # don't",
+        "git commit -m 'fix -n handling' # it's done", 'git commit -m "$(cat m.txt)" # it\'s done',
+        "make verify BASE=$(git merge-base HEAD origin/main) # don't worry",
+        'echo "it\'s" # a "quoted" note', 'git status # "unbalanced', "git status # it's\ngit log # don't",
+        "echo push # push it later", "for f in $(ls); do echo \"$f\"; done # loop",
+    ]
+    # Amended C11 (D-264-9 B): a comment naming a forbidden git or gh command is refused,
+    # failing closed, even with no opener before it. The first was an ALLOWED_264 case;
+    # the next were fix 2's and fix 3's allowed controls.
+    COMMENT_NAMING_REFUSED = [
+        ("true\n# then git push origin main", PUSH), ("true # git push origin main\nx=$(date)", PUSH),
+        ("let n=1 # git push origin main", PUSH), ("[ -f x ] # gh pr merge 5", MERGE),
+        ('echo "((" # git push origin main', PUSH), ("echo '@(' # gh pr merge 5", MERGE),
+        ("x=~/bin # gh pr merge 5", MERGE), ("true # git push origin main\n(( n++ ))", PUSH),
+        ("true # git push origin main", PUSH), ("echo hi # don't git push origin main", PUSH),
+        ("git status # it's\ngit commit -m 'fix -n handling'", NO_VERIFY),
+    ]
+
+    def test_comments_are_also_read_with_none_dropped(self):
+        self.checkout("issue-12-x")
+        for command, message in self.NO_DROP_REFUSED + self.COMMENT_NAMING_REFUSED:
+            with self.subTest(command=command):
+                self.assert_refused(command, message=message)
+        for command in self.NO_DROP_ALLOWED:
+            with self.subTest(command=command):
+                self.assert_allowed(command)
+        doc = " ".join(GUARD.read_text(encoding="utf-8").split('"""')[1].split())
+        over_refused = doc[doc.index("Over-refused by design"):doc.index("Line continuations")]
+        for text in ("D-264-9", "true # git push origin main", "# then git push origin main",
+                     "git commit -m 'fix -n handling'"):
+            self.assertIn(text, over_refused)
+
+    # #264 fix 5 (D-264-10 B, F-264-12): bash ignores the quotes in a real comment, but
+    # every reading pairs them, so a quote in one comment can pair with a later one and
+    # hide the lines between. When a kept comment holds a quote, the whole text also gets
+    # the raw scan.
+    @staticmethod
+    def comment_quotes_swallow(command, opener="=~("):
+        """F-264-12 shape 1: every reading parses, and `command` sits inside a quote in each."""
+        return ("[[ x %s #'\n') ]]; x=1 #'\n[[ x %s #'\n') ]]\n%s\n#'"
+                % (opener, opener, command))
+
+    @staticmethod
+    def comment_quotes_two_lines(command):
+        """F-264-12 shape 2: the no-drop reading can't be parsed (the fallback)."""
+        return "[[ x =~( #) ]]; echo it's\n'; %s #'" % command
+
+    COMMENT_QUOTE_REFUSED = [
+        ("git push origin main", PUSH), ("gh pr merge 5", MERGE),
+        ("git commit --no-verify -m x", NO_VERIFY), ("git add -A", BROAD_ADD),
+        ("git commit -n -m x", NO_VERIFY), ("git -c core.hooksPath=/x commit -m x", HOOKS_PATH),
+    ]
+    # The raw scan reads quoting literally, so these stay a documented known gap (D-264-10).
+    COMMENT_QUOTE_GAP = [
+        '"git" push origin main', "git $'push' origin main", 'gh pr "merge" 5',
+        "git commit --no-v''erify -m x", 'git add "-A"',
+    ]
+    COMMENT_QUOTE_ALLOWED = [
+        "git status # it's fine", "make verify BASE=$(git merge-base HEAD main) # don't worry",
+        'git commit -m "$(cat .scratch/msg.txt)"', 'git commit -m "$(cat .scratch/msg.txt)" # it\'s done',
+        "git commit -F - <<'EOF'\nDon't drop comments (#264)\n\nAI assisted\nEOF",
+        "git commit -F - <<EOF\nFix #264: it's read\nEOF",
+        "git commit -F - <<'EOF'\nFix the guard (#264): it's read, \"quoted\"\n\nAI assisted\nEOF",
+        "HUMAN_APPROVED=1 git commit -F - <<'EOF'\nFix #264: don't drop it\n\nAI assisted\nEOF",
+        'git diff --stat # "quoted" words', 'git add a.py # the "new" file\ngit commit -m "Add a"',
+        "make verify BASE=90bcbf7 # it's 'quoted'",
+    ]
+    # Over-refused by design (D-264-10): after a comment whose quotes close, the raw scan
+    # reads the whole text and can't trust quotes.
+    COMMENT_QUOTE_OVER_REFUSED = [
+        ('git commit -m "Fix --no-verify docs" # see "notes"', NO_VERIFY),
+        ("git config --get core.hooksPath # the 'value'", HOOKS_PATH),
+        ("git commit -F - <<'EOF'\nGuard fix (#264, \"fix 5\")\n\nNames --no-verify\nEOF", NO_VERIFY),
+    ]
+
+    def test_a_quote_in_a_kept_comment_raw_scans_the_whole_text(self):
+        self.checkout("issue-12-x")
+        for command, message in self.COMMENT_QUOTE_REFUSED:
+            for text in (self.comment_quotes_swallow(command), self.comment_quotes_two_lines(command)):
+                with self.subTest(command=text):
+                    self.assert_refused(text, message=message)
+        for opener in ("=~|(", "=~ ("):
+            with self.subTest(opener=opener):
+                self.assert_refused(self.comment_quotes_swallow("gh pr merge 5", opener),
+                                    message=self.MERGE)
+        double = '[[ x =~( #"\n") ]]; x=1 #"\n[[ x =~( #"\n") ]]\ngit push origin main\n#"'
+        self.assert_refused(double, message=self.PUSH)
+        for command in self.COMMENT_QUOTE_GAP:
+            for text in (self.comment_quotes_swallow(command), self.comment_quotes_two_lines(command)):
+                with self.subTest(gap=text):
+                    self.assertEqual(self.run_command(text).returncode, 0)
+        for command in self.COMMENT_QUOTE_ALLOWED:
+            with self.subTest(command=command):
+                self.assert_allowed(command)
+        for command, message in self.COMMENT_QUOTE_OVER_REFUSED:
+            with self.subTest(command=command):
+                self.assert_refused(command, message=message)
+        doc = " ".join(GUARD.read_text(encoding="utf-8").split('"""')[1].split())
+        over_refused = doc[doc.index("Over-refused by design"):doc.index("Line continuations")]
+        for text in ("D-264-10", 'git commit -m "Fix --no-verify docs" # see "notes"',
+                     "git config --get core.hooksPath # the 'value'"):
+            self.assertIn(text, over_refused)
+        known_gaps = doc[doc.index("Known gaps"):]
+        for text in ("F-264-12", "D-264-10", '"git" push origin main', "git $'push' origin main",
+                     'gh pr "merge" 5', "--no-v''erify", 'git add "-A"'):
+            self.assertIn(text, known_gaps)
+
+    # #264 fix 6: the raw scan's multi-word patterns took cubic or quadratic time, and a
+    # hook that runs past the tool's hook timeout may let the command through. Each large
+    # command below gets the raw scan (a quote in a kept comment) and must finish quickly.
+    # The bounds are generous: at 6aa5fc9 the first took over two minutes.
+    RAW_SCAN_SLOW_BEFORE = [
+        ("gh pr view 5 # 'x'\n" * 3000, None),
+        ("gh api x # 'x'\n" * 3000, None),
+        ("echo '" + "git commit " * 3000 + "' # 'x'", None),
+        ("gh " * 600 + "pr " * 600 + "# 'x'", None),
+        ("gh pr view 5 # 'x'\n" * 3000 + "gh pr merge 5", MERGE),
+        ("git commit -m x # 'x'\n" * 3000 + "git commit -n -m x", NO_VERIFY),
+    ]
+
+    def test_the_raw_scan_runs_in_linear_time(self):
+        for command, message in self.RAW_SCAN_SLOW_BEFORE:
+            with self.subTest(command=command[:40]):
+                start = time.monotonic()
+                result = self.run_command(command)
+                self.assertLess(time.monotonic() - start, 10)
+                if message:
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertIn(message, result.stderr)
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+
+    # #264 fix 7: every git or gh word starts a command (D-264-1 B), and the parsed checks
+    # read every later word again for each start: quadratic time, cubic for `gh pr` options,
+    # in the number of git or gh words in one simple command. Each command below is parsed
+    # (no raw scan) and must finish quickly. The bounds are generous: at 7fc93e3 the first
+    # took about a minute and the others 10 to 20 seconds.
+    MANY_STARTS_SLOW_BEFORE = [
+        ("gh pr -x " * 3000, None),
+        ("git commit " * 6000, None),
+        ("git status " * 8000 + "git commit -n", NO_VERIFY),
+        ("git -c x " * 8000 + "git -c core.hooksPath=/x status", HOOKS_PATH),
+    ]
+
+    def test_the_parsed_checks_run_in_linear_time(self):
+        for command, message in self.MANY_STARTS_SLOW_BEFORE:
+            with self.subTest(command=command[:40]):
+                start = time.monotonic()
+                result = self.run_command(command)
+                self.assertLess(time.monotonic() - start, 10)
+                if message:
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertIn(message, result.stderr)
+                    self.assertNotIn("could not be parsed", result.stderr)
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_commands_allowed_today_stay_allowed_wrapped_or_not(self):
+        self.checkout("issue-12-x")
+        for command in self.ALLOWED_264:
+            with self.subTest(command=command):
+                self.assert_allowed(command)
+
+    OVER_REFUSED_264 = [  # D-264-1 B fails closed; the docstring lists these
+        ("echo git push origin main", PUSH), ("man git push", PUSH), ("rg git push", PUSH),
+        ("git log --grep git push", PUSH),
+        ("git commit -F - <<'EOF'\nRefuse time git push origin main\nEOF", PUSH),
+        # bash reads `&>` as a redirection of `true`, so gh never runs, but `gh` is a plain
+        # argument of `true`; allowed before #264, refused by the human's answer to D-264-8 (A).
+        ("true&>x gh pr merge 5", MERGE),
+    ]
+
+    def test_documented_over_refusals(self):
+        self.checkout("issue-12-x")
+        for command, message in self.OVER_REFUSED_264:
+            with self.subTest(command=command):
+                self.assert_refused(command, message=message)
+
+    def test_hook_docstring_lists_the_known_gaps(self):  # C13
+        doc = " ".join(GUARD.read_text(encoding="utf-8").split('"""')[1].split())
+        known_gaps = doc[doc.index("Known gaps"):]
+        for text in ("bash -c", "eval", "env -S", "scripts", "aliases", "functions", "a variable",
+                     "GIT_CONFIG_*", "remote.origin.push", "Antigravity", "#273"):
+            self.assertIn(text, known_gaps)
+        self.assertNotIn("#264 covers these", doc)
+        self.assertNotIn("xargs git push", known_gaps)
+        over_refused = doc[doc.index("Over-refused by design"):doc.index("Line continuations")]
+        for text in ("echo git push origin main", "man git push", "rg git push",
+                     "git log --grep git push", "true &>x gh pr merge 5", "heredoc body line"):
+            self.assertIn(text, over_refused)
+        raw = doc[doc.index("raw scan still blocks"):doc.index("Agent push")]
+        self.assertIn("`--no-ver`, `git commit -n`", raw)
+        self.assertIn("git commit -m 'fix -n handling'", raw)
 
 
 if __name__ == "__main__":
