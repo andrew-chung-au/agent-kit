@@ -732,22 +732,24 @@ class GuardGitTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, "")
 
-    KEYWORD_REFUSED = [  # C1
-        "time git push origin main", "time -p git push origin main",
-        "if true; then git push origin main; fi", "if git push origin main; then :; fi",
-        "if false; then :; elif git push origin main; then :; fi",
-        "if false; then :; else git push origin main; fi",
-        "for x in 1; do git push origin main; done", "while true; do git push origin main; done",
-        "until false; do git push origin main; done", "{ git push origin main; }",
-        "f() { git push origin main; }; f", "! git push origin main", "coproc git push origin main",
-        "if true; then git add -A; fi", "if true; then gh pr merge 5; fi",
+    KEYWORD_REFUSED = [  # C1; each with its rule's message (#281 C5, F-264-21)
+        ("time git push origin main", PUSH), ("time -p git push origin main", PUSH),
+        ("if true; then git push origin main; fi", PUSH), ("if git push origin main; then :; fi", PUSH),
+        ("if false; then :; elif git push origin main; then :; fi", PUSH),
+        ("if false; then :; else git push origin main; fi", PUSH),
+        ("for x in 1; do git push origin main; done", PUSH),
+        ("while true; do git push origin main; done", PUSH),
+        ("until false; do git push origin main; done", PUSH), ("{ git push origin main; }", PUSH),
+        ("f() { git push origin main; }; f", PUSH), ("! git push origin main", PUSH),
+        ("coproc git push origin main", PUSH),
+        ("if true; then git add -A; fi", BROAD_ADD), ("if true; then gh pr merge 5; fi", MERGE),
     ]
 
     def test_shell_keywords_dont_hide_the_command(self):
         self.checkout("issue-12-x")
-        for command in self.KEYWORD_REFUSED:
+        for command, message in self.KEYWORD_REFUSED:
             with self.subTest(command=command):
-                self.assert_refused(command)
+                self.assert_refused(command, message=message)
 
     WRAPPERS = ["nohup", "exec", "nice", "nice -n 5", "timeout 5", "timeout -s KILL 5", "env -i",
                 "env -u HOME", "env -i FOO=1", "sudo -u someone", "command -p", "stdbuf -o0", "setsid"]
@@ -1207,6 +1209,11 @@ class GuardGitTest(unittest.TestCase):
         ("gh " * 600 + "pr " * 600 + "# 'x'", None),
         ("gh pr view 5 # 'x'\n" * 3000 + "gh pr merge 5", MERGE),
         ("git commit -m x # 'x'\n" * 3000 + "git commit -n -m x", NO_VERIFY),
+        # #281 C9: the raw scan's rewrite of git's global options and `git-<sub>` words.
+        ("git -C git " * 3000 + "# 'x'", None),
+        ("git " + "-C " * 6000 + "# 'x'", None),
+        ("git-x -c " * 3000 + "# 'x'", None),
+        ("git --attr-source x " * 3000 + "# 'x'\n/usr/lib/git-core/git-push origin main", PUSH),
     ]
 
     def test_the_raw_scan_runs_in_linear_time(self):
@@ -1231,6 +1238,10 @@ class GuardGitTest(unittest.TestCase):
         ("git commit " * 6000, None),
         ("git status " * 8000 + "git commit -n", NO_VERIFY),
         ("git -c x " * 8000 + "git -c core.hooksPath=/x status", HOOKS_PATH),
+        # #281: `git-<sub>` starts, the new value-taking options and the alias check.
+        ("/usr/lib/git-core/git-status " * 8000 + "git-commit -n", NO_VERIFY),
+        ("git --attr-source x " * 8000 + "git status", None),
+        ("git --config-env x " * 8000 + "git -c alias.p=push p", "Don't define a git alias"),
     ]
 
     def test_the_parsed_checks_run_in_linear_time(self):
@@ -1282,6 +1293,177 @@ class GuardGitTest(unittest.TestCase):
         raw = doc[doc.index("raw scan still blocks"):doc.index("Agent push")]
         self.assertIn("`--no-ver`, `git commit -n`", raw)
         self.assertIn("git commit -m 'fix -n handling'", raw)
+
+    # Issue #281: git run under another name (`git-<sub>`), through an alias defined in the
+    # command, or after a global option that takes the next word; git's plumbing push.
+
+    ALIAS = "Don't define a git alias in the command"
+
+    DASHED_REFUSED = [  # C1
+        ("/usr/lib/git-core/git-commit --no-verify -m x", NO_VERIFY),
+        ("/usr/lib/git-core/git-commit -n -m x", "Never skip git hooks (git commit -n)"),
+        ("/usr/lib/git-core/git-commit -am x", COMMIT_ALL),
+        ("/usr/lib/git-core/git-push origin main", PUSH), ("git-push origin main", PUSH),
+        ('"$(git --exec-path)"/git-push origin main', PUSH),
+        ("/usr/lib/git-core/git-add -A", BROAD_ADD),
+        ("/usr/lib/git-core/git-config core.hooksPath /x", HOOKS_PATH),
+        ("time /usr/lib/git-core/git-push origin main", PUSH),
+        ("env -i /usr/lib/git-core/git-push origin main", PUSH),
+    ]
+
+    def test_git_dashed_programs_are_read_as_git_subcommands(self):
+        self.checkout("issue-12-x")
+        for command, message in self.DASHED_REFUSED:
+            with self.subTest(command=command):
+                self.assert_refused(command, message=message)
+        # The push opt-in reads only the plain `git push`.
+        self.checkout("issue-1")
+        self.assert_push_blocked(self.run_command("git-push origin issue-1", SANDBOX))
+        self.assert_push_blocked(self.run_command("/usr/lib/git-core/git-push -u origin issue-1",
+                                                  SANDBOX))
+
+    IN_COMMAND_ALIAS_REFUSED = [  # C2 (D-281-1 option 1: the alias message for every case)
+        'git -c alias.ci="commit --no-verify" ci -m x', "git -c alias.ci='commit -n' ci -m x",
+        "git -c alias.p=push p origin main", "git -calias.p=push p origin main",
+        "git -c alias.aa='add -A' aa", "git -c alias.m='!gh pr merge 5' m",
+        "git -c Alias.P=push p origin main", "git -c alias.p=push -c user.name=x p origin main",
+        "git --config-env=alias.p=VAR p", "git --config-env alias.p=VAR p",
+        "git -C . -c alias.p=push p origin main", "time git -c alias.p=push p origin main",
+    ]
+
+    def test_a_git_alias_defined_in_the_command_is_refused(self):
+        self.checkout("issue-12-x")
+        for command in self.IN_COMMAND_ALIAS_REFUSED:
+            with self.subTest(command=command):
+                self.assert_refused(command, message=self.ALIAS)
+
+    GLOBAL_OPTION_REFUSED = [  # C3
+        ("git --attr-source HEAD push origin main", PUSH),
+        ("git --attr-source HEAD commit -n -m x", "Never skip git hooks (git commit -n)"),
+        ("git --attr-source HEAD add -A", BROAD_ADD), ("git --attr-source HEAD commit -am x", COMMIT_ALL),
+        ("git --config-env core.editor=VAR push origin main", PUSH),
+        ("git --config-env core.editor=VAR commit -n -m x", "Never skip git hooks (git commit -n)"),
+        ("git --attr-source=HEAD push origin main", PUSH),
+        # Found for C3: git 2.43 also reads `--shallow-file <file>` (not in its usage text).
+        ("git --shallow-file x push origin main", PUSH),
+        ("git --shallow-file x commit -n -m x", "Never skip git hooks (git commit -n)"),
+    ]
+
+    def test_global_options_that_take_a_value_dont_hide_the_subcommand(self):
+        self.checkout("issue-12-x")
+        for command, message in self.GLOBAL_OPTION_REFUSED:
+            with self.subTest(command=command):
+                self.assert_refused(command, message=message)
+
+    ALLOWED_281 = [  # C4
+        "/usr/lib/git-core/git-status", "git-lfs ls-files", "ls /usr/lib/git-core",
+        "git --attr-source HEAD status", "git --attr-source HEAD log -n 3",
+        "git --config-env core.editor=VAR status", "git -c user.name=x commit -m x",
+        "git -c core.editor=true commit -m x", "git --exec-path",
+        "git --shallow-file x status", "git -c include.path=x status",
+    ]
+
+    def test_ordinary_commands_stay_allowed_281(self):
+        self.checkout("issue-12-x")
+        for command in self.ALLOWED_281:
+            with self.subTest(command=command):
+                self.assert_allowed(command)
+
+    PLUMBING_PUSH_REFUSED = [  # C10 (D-281-2 option 1)
+        "git send-pack origin main", "/usr/lib/git-core/git-send-pack origin main",
+        "git http-push https://example.invalid/r.git main",
+        "/usr/lib/git-core/git-http-push https://example.invalid/r.git main",
+        "git -C . send-pack origin main",
+    ]
+
+    def test_git_plumbing_push_is_refused(self):
+        self.checkout("issue-12-x")
+        for command in self.PLUMBING_PUSH_REFUSED:
+            for env in (None, SANDBOX):
+                with self.subTest(command=command, env=env):
+                    self.assert_push_blocked(self.run_command(command, env))
+
+    RAW_281_REFUSED = [  # C9, each unparseable (an unclosed double quote)
+        ('/usr/lib/git-core/git-push origin main; echo "x', PUSH),
+        ('git-commit --no-verify -m x; echo "x', NO_VERIFY),
+        ('/usr/lib/git-core/git-add -A; echo "x', BROAD_ADD),
+        ('git -c alias.p=push p origin main; echo "x', ALIAS),
+        ('git --attr-source HEAD push origin main; echo "x', PUSH),
+        ('git push origin main; echo "x', PUSH),
+        # The other alias forms, the plumbing push and other value-taking options.
+        ('git --config-env alias.p=VAR p; echo "x', ALIAS), ('git -calias.p=push p; echo "x', ALIAS),
+        ('git -c "Alias.p=push" p; echo "x', ALIAS),
+        ('git send-pack origin main; echo "x', PUSH), ('git-send-pack origin main; echo "x', PUSH),
+        ('git -C . --config-env core.editor=VAR push origin main; echo "x', PUSH),
+        ('git --attr-source HEAD commit -n -m x; echo "x', NO_VERIFY),
+        ('/usr/lib/git-core/git-commit -n -m x; echo "x', NO_VERIFY),
+        ('git --attr-source HEAD add -A; echo "x', BROAD_ADD),
+        ("gh api graphql -f query='mutation { enqueuePullRequest(x) }' \"", MERGE),
+    ]
+    RAW_281_ALLOWED = [
+        'git --attr-source HEAD status; echo "x', '/usr/lib/git-core/git-status; echo "x',
+        'git-lfs ls-files; echo "x', 'git -c user.name=x commit -m x; echo "x',
+        'ls /usr/lib/git-core; echo "x',
+    ]
+
+    def test_raw_scan_refuses_the_281_forms(self):
+        for command, message in self.RAW_281_REFUSED:
+            with self.subTest(command=command):
+                result = self.assert_refused(command, message=message)
+                self.assertIn("could not be parsed", result.stderr)
+        for command in self.RAW_281_ALLOWED:
+            with self.subTest(command=command):
+                self.assert_allowed(command)
+
+    MERGE_QUEUE_REFUSED = [  # C6: refused rather than named as a gap
+        "gh api graphql -f query='mutation { enqueuePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }'",
+        "gh api graphql -f 'query=mutation{ENQUEUEPULLREQUEST(input:{})}'",
+    ]
+
+    def test_the_merge_queue_mutation_is_refused(self):
+        self.checkout("issue-12-x")
+        for command in self.MERGE_QUEUE_REFUSED:
+            for env in (None, BOTH):
+                with self.subTest(command=command, env=env):
+                    self.assert_refused(command, env, message=self.MERGE)
+
+    OVER_REFUSED_281 = [  # C6: failing closed; the docstring's over-refused paragraph names them
+        ("man git-push", PUSH), ("ls /usr/lib/git-core/git-push", PUSH),
+        ("git -c alias.st=status st", ALIAS),
+    ]
+    # C6: the gaps left open stay allowed; the docstring's Known gaps names them.
+    GAPS_281 = [
+        "$(echo git) push origin main", "`echo git` push origin main", "git $(echo push) origin main",
+        "git add ':(top)'", "git config include.path .scratch/x.cfg",
+    ]
+
+    def test_281_over_refusals_and_gaps_are_documented(self):
+        self.checkout("issue-12-x")
+        for command, message in self.OVER_REFUSED_281:
+            with self.subTest(command=command):
+                self.assert_refused(command, message=message)
+        for command in self.GAPS_281:
+            with self.subTest(gap=command):
+                self.assertEqual(self.run_command(command).returncode, 0)
+        doc = " ".join(GUARD.read_text(encoding="utf-8").split('"""')[1].split())
+        over_refused = doc[doc.index("Over-refused by design"):doc.index("Line continuations")]
+        for text in ("man git-push", "ls /usr/lib/git-core/git-push", "git -c alias.st=status st"):
+            self.assertIn(text, over_refused)
+        known_gaps = doc[doc.index("Known gaps"):]
+        for text in ("$(echo git) push", "`echo git` push", "git $(echo push)", "git add ':(top)'",
+                     "include.path", ".git/config", "core.hooksPath", "defined outside the command"):
+            self.assertIn(text, known_gaps)
+        # Refused now, so no longer gaps; the blocked list names them.
+        for text in ("enqueuePullRequest", "git send-pack", "git http-push", "alias.<name>"):
+            self.assertIn(text, doc[:doc.index("Finding the command")])
+        # C7: the joined-text reading as run_checks() does it.
+        self.assertIn("Every reading is then taken again on the text joined as if no `#` started "
+                      "a comment (run_checks(), F-264-11)", doc)
+        self.assertIn("one inside single quotes stays", doc)
+        self.assertNotIn("The last reading is also taken on the text joined", doc)
+        # C3: the value-taking options the subcommand lookup reads.
+        for option in ("`--attr-source`", "`--config-env`", "`--shallow-file`"):
+            self.assertIn(option, doc[doc.index("Finding the command"):doc.index("Over-refused")])
 
 
 if __name__ == "__main__":
