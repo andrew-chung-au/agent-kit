@@ -1221,6 +1221,31 @@ class GuardGitTest(unittest.TestCase):
                 else:
                     self.assertEqual(result.returncode, 0, result.stderr)
 
+    # #264 fix 7: every git or gh word starts a command (D-264-1 B), and the parsed checks
+    # read every later word again for each start: quadratic time, cubic for `gh pr` options,
+    # in the number of git or gh words in one simple command. Each command below is parsed
+    # (no raw scan) and must finish quickly. The bounds are generous: at 7fc93e3 the first
+    # took about a minute and the others 10 to 20 seconds.
+    MANY_STARTS_SLOW_BEFORE = [
+        ("gh pr -x " * 3000, None),
+        ("git commit " * 6000, None),
+        ("git status " * 8000 + "git commit -n", NO_VERIFY),
+        ("git -c x " * 8000 + "git -c core.hooksPath=/x status", HOOKS_PATH),
+    ]
+
+    def test_the_parsed_checks_run_in_linear_time(self):
+        for command, message in self.MANY_STARTS_SLOW_BEFORE:
+            with self.subTest(command=command[:40]):
+                start = time.monotonic()
+                result = self.run_command(command)
+                self.assertLess(time.monotonic() - start, 10)
+                if message:
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertIn(message, result.stderr)
+                    self.assertNotIn("could not be parsed", result.stderr)
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_commands_allowed_today_stay_allowed_wrapped_or_not(self):
         self.checkout("issue-12-x")
         for command in self.ALLOWED_264:

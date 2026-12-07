@@ -794,80 +794,20 @@ def command_name(word: str) -> str:
     return word.rsplit("/", 1)[-1]
 
 
-def command_starts(tokens):
-    """Each tail of `tokens` that starts at a `git` or `gh` word (#264, D-264-1 B).
-
-    The checks start from every such word, not only the first word of the simple command,
-    so a keyword, wrapper, redirection or assignment before it can't hide it.
-    """
-    return [tokens[i:] for i, token in enumerate(tokens) if command_name(token) in ("git", "gh")]
-
-
 MERGE_MUTATIONS = re.compile(r"mergePullRequest|enablePullRequestAutoMerge", re.IGNORECASE)
 
 
-def pr_subcommand_may_be_merge(args) -> bool:
-    """True when `merge` may be the `gh pr` subcommand in `args` (the tokens after `pr`).
-
-    Options can come before the subcommand (`gh pr -R o/r merge`, `--repo o/r`, `--repo=o/r`).
-    An option without `=` may take the next word as its value, so a word after one isn't
-    taken as the subcommand: any `merge` up to the first word that can only be the
-    subcommand counts. That refuses some non-merges (`gh pr --help merge`). It sees only the
-    words it is given: run_checks also passes the words with redirections removed
-    (segments_without_redirections), and forms the parser can't see, the Known gaps in the
-    module docstring, still get past.
-    """
-    may_be_value = False
-    for arg in args:
-        if arg.startswith("-"):
-            may_be_value = "=" not in arg
-            continue
-        if arg == "merge":
-            return True
-        if not may_be_value:
-            return False
-        may_be_value = False
-    return False
+def names_merge(word: str) -> bool:
+    """True for a `gh api` argument whose path ends in `/merge` (before any `?query` or
+    `#fragment`), or that names a merge mutation (`gh api graphql -f query='mutation {
+    mergePullRequest(...) }'`)."""
+    path = re.split(r"[?#]", word, maxsplit=1)[0].rstrip("/")
+    return path.endswith("/merge") or MERGE_MUTATIONS.search(word) is not None
 
 
-def merges_pull_request(tokens) -> bool:
-    """True for `gh pr merge ...`, a `gh api` call whose path ends in `/merge` (before any
-    `?query` or `#fragment`), and a `gh api graphql` call naming a merge mutation.
-    `tokens` start at the `gh` word (command_starts)."""
-    if not tokens or command_name(tokens[0]) != "gh":
-        return False
-    # Any `pr` word, so a global option's value (`gh -R o/r pr merge`) can't hide it.
-    for i, token in enumerate(tokens[1:], start=1):
-        if token == "pr" and pr_subcommand_may_be_merge(tokens[i + 1:]):
-            return True
-    if "api" in tokens[1:]:
-        rest = tokens[tokens.index("api") + 1:]
-        for token in rest:
-            path = re.split(r"[?#]", token, maxsplit=1)[0].rstrip("/")
-            if path.endswith("/merge"):
-                return True
-        # `gh api graphql -f query='mutation { mergePullRequest(...) }'`, in any argument.
-        if any(MERGE_MUTATIONS.search(token) for token in rest):
-            return True
-    return False
-
-
-def git_parts(tokens):
-    """Return (subcommand, args) if `tokens` (starting at the `git` word) run git, else None."""
-    if not tokens or command_name(tokens[0]) != "git":
-        return None
-    rest = tokens[1:]
-    while rest and rest[0].startswith("-"):
-        opt = rest.pop(0)
-        if opt in GIT_GLOBAL_OPTS_WITH_VALUE and rest:
-            rest.pop(0)
-    if not rest:
-        return None
-    return rest[0], rest[1:]
-
-
-def short_cluster_has(args, letter: str) -> bool:
-    return any(a.startswith("-") and not a.startswith("--") and letter in a[1:] for a in args)
+def short_cluster(arg: str, letter: str) -> bool:
+    """True when `arg` is a short option or cluster (`-n`, `-am`) holding `letter`."""
+    return arg.startswith("-") and not arg.startswith("--") and letter in arg[1:]
 
 
 PUSH_PREFIXES = (["origin"], ["-u", "origin"], ["--set-upstream", "origin"])
@@ -947,29 +887,29 @@ def canonical_long(arg: str) -> str:
     return matches[0] if len(matches) == 1 else arg
 
 
-def value_indices(args) -> set:
-    """Indices of tokens that are values of a message or file option, not flags.
-
-    `git commit -m "--no-verify"` mentions the flag in its message; it must not be read
-    as the flag. Handles separate and attached forms.
-    """
-    values = set()
-    i = 0
-    while i < len(args):
-        arg = args[i]
-        if arg in MESSAGE_OPTS:
-            if i + 1 < len(args):
-                values.add(i + 1)
-            i += 2
-            continue
-        if arg.startswith(("--message=", "--file=")):
-            i += 1
-            continue
-        if (arg.startswith("-m") and arg != "-m") or (arg.startswith("-F") and arg != "-F"):
-            i += 1
-            continue
-        i += 1
-    return values
+def hooks_path_step(tokens, i: int):
+    """Read the git global option at `tokens[i]` for hooks_path_override(): (True, None)
+    when it sets core.hooksPath, (False, j) to go on at `tokens[j]`, or (False, None) when
+    `tokens[i]` isn't an option, which ends the global options."""
+    arg = tokens[i]
+    if arg in ("-c", "--config-env"):
+        value = tokens[i + 1] if i + 1 < len(tokens) else ""
+        if value.lower().startswith("core.hookspath"):
+            return True, None
+        return False, i + 2
+    if arg.startswith("--config-env="):
+        if arg.split("=", 1)[1].lower().startswith("core.hookspath"):
+            return True, None
+        return False, i + 1
+    if arg.startswith("-c") and arg != "-c":
+        if arg[2:].lower().startswith("core.hookspath"):
+            return True, None
+        return False, i + 1
+    if arg in GIT_GLOBAL_OPTS_WITH_VALUE:
+        return False, i + 2
+    if not arg.startswith("-"):
+        return False, None
+    return False, i + 1
 
 
 def hooks_path_override(tokens) -> bool:
@@ -980,66 +920,152 @@ def hooks_path_override(tokens) -> bool:
     after another global option such as `-C <dir>`.
     """
     i = 1
-    while i < len(tokens):
-        arg = tokens[i]
-        if arg in ("-c", "--config-env"):
-            value = tokens[i + 1] if i + 1 < len(tokens) else ""
-            if value.lower().startswith("core.hookspath"):
-                return True
-            i += 2
-            continue
-        if arg.startswith("--config-env="):
-            if arg.split("=", 1)[1].lower().startswith("core.hookspath"):
-                return True
-            i += 1
-            continue
-        if arg.startswith("-c") and arg != "-c":
-            if arg[2:].lower().startswith("core.hookspath"):
-                return True
-            i += 1
-            continue
-        if arg in GIT_GLOBAL_OPTS_WITH_VALUE:
-            i += 2
-            continue
-        if not arg.startswith("-"):
-            break
-        i += 1
+    while i is not None and i < len(tokens):
+        found, i = hooks_path_step(tokens, i)
+        if found:
+            return True
     return False
 
 
-def check(sub: str, args) -> str | None:
-    values = value_indices(args)
-    flags = [canonical_long(a) for i, a in enumerate(args) if i not in values]
-    if "--no-verify" in flags:
+# What a word after the git subcommand is, read as a flag (canonical_long): one bit each.
+FLAG_NO_VERIFY, FLAG_BROAD_ADD, FLAG_COMMIT_ALL, FLAG_COMMIT_N, FLAG_HOOKS_PATH, FLAG_GET = (
+    1, 2, 4, 8, 16, 32)
+
+
+def flag_bits(arg: str) -> int:
+    """The FLAG_ bits of one word after the git subcommand."""
+    flag = canonical_long(arg)
+    bits = 0
+    if flag == "--no-verify":
+        bits |= FLAG_NO_VERIFY
+    if flag in BROAD_ADD or short_cluster(flag, "A") or short_cluster(flag, "u"):
+        bits |= FLAG_BROAD_ADD
+    if flag == "--all" or short_cluster(flag, "a"):
+        bits |= FLAG_COMMIT_ALL
+    if short_cluster(flag, "n"):
+        bits |= FLAG_COMMIT_N
+    if flag.lower() == "core.hookspath":
+        bits |= FLAG_HOOKS_PATH
+    if flag.startswith("--get"):
+        bits |= FLAG_GET
+    return bits
+
+
+def check(sub: str, flags: int) -> str | None:
+    """The reason to refuse `git <sub>`, given the FLAG_ bits of its flags (CommandTails)."""
+    if flags & FLAG_NO_VERIFY:
         return NO_VERIFY_REFUSED
-    if sub == "add":
-        if any(a in BROAD_ADD for a in flags) or short_cluster_has(flags, "A") or short_cluster_has(flags, "u"):
-            return BROAD_ADD_REFUSED
+    if sub == "add" and flags & FLAG_BROAD_ADD:
+        return BROAD_ADD_REFUSED
     if sub == "commit":
-        if "--all" in flags or short_cluster_has(flags, "a"):
+        if flags & FLAG_COMMIT_ALL:
             return "Don't use git commit -a. Stage explicit paths with git add, then commit."
-        if short_cluster_has(flags, "n"):
+        if flags & FLAG_COMMIT_N:
             return COMMIT_N_REFUSED
     if sub == "push":
         return push_refused_reason()
-    if (sub == "config" and any(a.lower() == "core.hookspath" for a in flags)
-            and not any(a.startswith("--get") for a in flags)):
+    if sub == "config" and flags & FLAG_HOOKS_PATH and not flags & FLAG_GET:
         return HOOKS_PATH_REFUSED
     return None
 
 
-def refusal(tokens, push_ok: bool) -> str | None:
-    """The reason to refuse the command that starts at `tokens[0]` (a git or gh word)."""
-    if merges_pull_request(tokens):
-        return MERGE_REFUSED
-    if hooks_path_override(tokens):
-        return HOOKS_PATH_REFUSED
-    parts = git_parts(tokens)
-    if not parts:
+class CommandTails:
+    """What the git and gh checks find in each tail of one simple command (#264 fix 7).
+
+    The checks start from every word whose last path part is `git` or `gh`, not only the
+    first word, so a keyword, wrapper, redirection or assignment before it can't hide it
+    (#264, D-264-1 B). Each check reads only the words after its start, and reads them the
+    same way whatever came before, so one pass from the last word to the first records, for
+    each position k, what each check finds in `tokens[k:]`; each start then costs a few
+    lookups. Reading every tail on its own walked all the later words once per start:
+    quadratic time in the number of git or gh words, and a hook that runs past the tool's
+    hook timeout may let the command through.
+
+    For each position k (each list has two spare entries past the end, so `k + 2` is safe):
+    - pr_merge[k]: a `pr` word at k or later has `merge` as a possible subcommand after
+      it. Options can come before the subcommand (`gh pr -R o/r merge`, `--repo o/r`,
+      `--repo=o/r`). An option without `=` may take the next word as its value, so a word
+      after one isn't taken as the subcommand: any `merge` up to the first word that can
+      only be the subcommand counts. That refuses some non-merges (`gh pr --help merge`).
+      Any `pr` word counts, so a global option's value (`gh -R o/r pr merge`) can't hide it.
+    - next_api[k]: the first `api` word at k or later (len(tokens) if none), and
+      merge_word[k]: a word at k or later names a `/merge` path or a merge mutation
+      (names_merge()); a `gh api` call refuses when a word after its first `api` does.
+    - hooks_path[k]: the git global options from k set core.hooksPath (hooks_path_step()).
+    - subcommand[k]: where the git subcommand is after the global options from k, a global
+      option in GIT_GLOBAL_OPTS_WITH_VALUE taking the next word (len(tokens) if none).
+    - flags[k]: the FLAG_ bits of the flags from k. The word after a message or file option
+      (MESSAGE_OPTS) is its value, not a flag: `git commit -m "--no-verify"` mentions the
+      flag in its message and isn't read as it. An attached value (`-mtext`,
+      `--message=text`) is one word.
+    The checks see only the words they are given: check_text also passes the words with
+    redirections removed (segments_without_redirections), and forms the parser can't see,
+    the Known gaps in the module docstring, still get past.
+    """
+
+    def __init__(self, tokens):
+        self.tokens = tokens
+        n = len(tokens)
+        merge_from = [False] * (n + 2)  # `merge` may be the gh pr subcommand from k
+        merge_after_option = [False] * (n + 2)  # the same when an option before k may take k
+        self.pr_merge = [False] * (n + 2)
+        self.next_api = [n] * (n + 2)
+        self.merge_word = [False] * (n + 2)
+        self.hooks_path = [False] * (n + 2)
+        self.subcommand = [n] * (n + 2)
+        self.flags = [0] * (n + 2)
+        for k in range(n - 1, -1, -1):
+            word = tokens[k]
+            if word.startswith("-"):
+                after = merge_from[k + 1] if "=" in word else merge_after_option[k + 1]
+                merge_from[k] = merge_after_option[k] = after
+            elif word == "merge":
+                merge_from[k] = merge_after_option[k] = True
+            else:
+                merge_after_option[k] = merge_from[k + 1]
+            self.pr_merge[k] = (word == "pr" and merge_from[k + 1]) or self.pr_merge[k + 1]
+            self.next_api[k] = k if word == "api" else self.next_api[k + 1]
+            self.merge_word[k] = names_merge(word) or self.merge_word[k + 1]
+            found, j = hooks_path_step(tokens, k)
+            self.hooks_path[k] = found or (j is not None and self.hooks_path[j])
+            if word.startswith("-"):
+                self.subcommand[k] = self.subcommand[k + 2 if word in GIT_GLOBAL_OPTS_WITH_VALUE else k + 1]
+            else:
+                self.subcommand[k] = k
+            self.flags[k] = flag_bits(word) | self.flags[k + 2 if word in MESSAGE_OPTS else k + 1]
+
+    def refusal(self, start: int, push_ok: bool) -> str | None:
+        """The reason to refuse the command that starts at `tokens[start]` (a git or gh word)."""
+        tokens, n = self.tokens, len(self.tokens)
+        name = command_name(tokens[start])
+        if name == "gh":
+            api = self.next_api[start + 1]
+            if self.pr_merge[start + 1] or (api < n and self.merge_word[api + 1]):
+                return MERGE_REFUSED
+        if self.hooks_path[start + 1]:
+            return HOOKS_PATH_REFUSED
+        if name != "git":
+            return None
+        sub = self.subcommand[start + 1]
+        if sub >= n:
+            return None
+        if tokens[sub] == "push" and push_ok:
+            return None
+        return check(tokens[sub], self.flags[sub + 1])
+
+
+def first_refusal(tokens, push_ok: bool) -> str | None:
+    """The reason to refuse the first command in `tokens` (one simple command) that starts
+    at a `git` or `gh` word and is refused, else None (CommandTails)."""
+    starts = [i for i, token in enumerate(tokens) if command_name(token) in ("git", "gh")]
+    if not starts:
         return None
-    if parts[0] == "push" and push_ok:
-        return None
-    return check(*parts)
+    tails = CommandTails(tokens)
+    for start in starts:
+        reason = tails.refusal(start, push_ok)
+        if reason:
+            return reason
+    return None
 
 
 def block(reason: str, raw: bool = False) -> None:
@@ -1117,17 +1143,15 @@ def check_text(text: str, cwd: str | None, top: bool, depth: int = 0) -> None:
                 block(ENV_REFUSED)
             if hooks_path_override(tokens):
                 block(HOOKS_PATH_REFUSED)
-            for start in command_starts(tokens):
-                reason = refusal(start, push_ok)
-                if reason:
-                    block(reason)
+            reason = first_refusal(tokens, push_ok)
+            if reason:
+                block(reason)
         # The words bash passes, with redirections removed (F-257-13, #264 C4 and C5). The
         # push opt-in was decided on the words as written, so any redirection refuses a push.
         for tokens in segments_without_redirections(reading) or []:
-            for start in command_starts(tokens):
-                reason = refusal(start, push_ok)
-                if reason:
-                    block(reason)
+            reason = first_refusal(tokens, push_ok)
+            if reason:
+                block(reason)
         bodies += [body for body in substitutions(reading) if body not in bodies]
     for body in bodies:
         check_text(body, cwd, top=False, depth=depth + 1)
