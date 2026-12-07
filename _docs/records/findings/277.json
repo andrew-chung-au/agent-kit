@@ -1,0 +1,32 @@
+{
+  "issue": 277,
+  "logged": "2026-12-07T15:00Z",
+  "findings": [
+    {
+      "id": "F-277-2",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "C9",
+      "category": "criterion",
+      "group": "criterion-ignores-records",
+      "related": "none",
+      "recommendation": "Proposed wording for C9's check: \"`git diff --stat` from the commit before the issue's first commit to its last lists only those two files, apart from the issue's records under `_docs/records/` and `_session-summaries/` (process.md Lifecycle step 8), and nothing under `tests/`.\"",
+      "what": "C9's Check says the diff from the commit before the issue's first commit to its last lists only `README.md` and `agent-kit/README.md`. The issue's last commit, aa00cd5, adds `_docs/records/reflections/277.md`, and Lifecycle step 8 of `agent-kit/process.md` requires the records on the issue branch before the pull request is readied. So the check, read literally, can never pass once the records land. The work commit 86ce8b6 alone changes only the two files, which is what the Goal and the Constraints ask.",
+      "how_found": "`git diff --stat 1ab5213 aa00cd5` (3 files) against `git diff --stat 1ab5213 86ce8b6` (2 files), in `.scratch/qa-277-checks.sh`."
+    },
+    {
+      "id": "F-277-3",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "C2",
+      "category": "defect",
+      "group": "push-rule-summary",
+      "related": "F-277-1",
+      "recommendation": "When #244 rewords `agent-kit/environments.md` line 27, use a form that also covers the other denied pushes (for example \"their rules refuse force, delete, tag and default-branch pushes, and the human answers the prompt for any other push\") and bring `README.md` line 13 into line with it in the same change.",
+      "what": "The fixed sentence (`README.md` line 13) says that in OpenCode and Kiro \"their rules refuse force and default-branch pushes, and the human refuses any other push at the prompt\". Their rules also deny delete, mirror, all, tags, follow-tags and `:` refspec pushes (`agent-kit/opencode/opencode.json` lines 160 to 167, plus shell-operator pushes on lines 169 to 176; `agent-kit/kiro/permissions.yaml` line 41), so those pushes never reach a prompt. Read literally, \"any other push\" includes them. The error understates the rules rather than overstating a protection, so a reader is never told a refusal happens where none does.",
+      "how_found": "Read each OpenCode and Kiro deny rule against the sentence's two-item list."
+    }
+  ]
+}
