@@ -1,0 +1,32 @@
+{
+  "issue": 218,
+  "logged": "2026-12-08T04:16Z",
+  "findings": [
+    {
+      "id": "F-218-1",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "none",
+      "category": "debt",
+      "group": "definition-of-done-waiver",
+      "related": "none",
+      "recommendation": "Update the Definition of done sentence to name a waived Heavy second launch or re-check, and update its pinning assertion in `tests/test_heavy_gates.py` in the same follow-up, since that test is outside this issue's Files list.",
+      "what": "`agent-kit/process.md` line 201 still says \"QA has posted PASS (for Heavy, both launches)\" with no waiver exception, so the Definition of done contradicts the waiver rule the change adds at line 123 and the close `make issue-close` now accepts; C6 named only the Tiers passages, which are correct.",
+      "how_found": "Read `agent-kit/process.md` against the diff; the Engineer's Observation names the same line."
+    },
+    {
+      "id": "F-218-2",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "C3",
+      "category": "defect",
+      "group": "waived-line-crlf",
+      "related": "none",
+      "recommendation": "Strip a trailing carriage return before matching the `<Label>: <value>` lines (or reuse the `lines_of` CRLF handling from `settings.py`) and add a mixed-ending Close-comment case.",
+      "what": "A `Waived:` line ending in CRLF keeps the carriage return in its gate value, so `waived_gates` (`agent-kit/scripts/issue-close.sh` lines 220-225) reads `heavy-second-qa` plus a carriage return and refuses a valid waiver close, while #197's parser reads CRLF as LF.",
+      "how_found": ".scratch/qa-218-probe.py, `test_crlf_waived_line_only`: exit 4, \"cannot be waived here\"."
+    }
+  ]
+}
