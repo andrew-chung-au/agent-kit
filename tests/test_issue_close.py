@@ -91,13 +91,29 @@ def qa_fail(n: int, login: str = OWNER) -> dict:
     return comment("QA: FAIL\n\nCriterion 3 fails.", n, login)
 
 
-def close_comment(n: int, login: str = OWNER, qa: str = HEX_QA, extra: str = "", skip: str = "") -> dict:
+def close_comment(n: int, login: str = OWNER, qa: str = HEX_QA, extra: str = "", skip: str = "",
+                  waived=()) -> dict:
     lines = [f"QA PASS commit: {qa}", f"Merge commit: {HEX_MERGE}", "Verify: PASS",
              "Summary: _session-summaries/x.md"]
+    lines += [f"Waived: {gate}" for gate in waived]
     if extra:
         lines.append(extra)
     lines = [ln for ln in lines if not (skip and ln.startswith(skip))]
     return comment("Orchestrator: closing.\n" + "\n".join(lines), n, login)
+
+
+def ruling(n: int, waivers=(), login: str = OWNER, human: bool = True, extra: str = "") -> dict:
+    """An owner `Orchestrator: Ruling` comment (#197): the `Human ruled:` line and `Waiver:` lines.
+
+    `human=False` leaves the `Human ruled:` line out, so read_rulings refuses the comment.
+    """
+    lines = ["Orchestrator: Ruling"]
+    if human:
+        lines.append("Human ruled: 2026-12-07")
+    lines += [f"Waiver: {gate} - the human judged QA done" for gate in waivers]
+    if extra:
+        lines.append(extra)
+    return comment("\n".join(lines), n, login)
 
 
 def issue(comments, labels=("approved",), state="OPEN", author=OWNER, body=BODY, record=True) -> str:
@@ -108,7 +124,8 @@ def issue(comments, labels=("approved",), state="OPEN", author=OWNER, body=BODY,
     if (record and "approved" in labels and not any(name.startswith("tier:") for name in labels)
             and not any(isinstance(c.get("body"), str) and c["body"].startswith("PM:") for c in comments)):
         comments.insert(0, pm_record("standard", body))
-    return json.dumps({"state": state, "labels": [{"name": n} for n in labels],
+    # settings.read_rulings (the waiver parser #218 reuses) needs the issue number.
+    return json.dumps({"number": 7, "state": state, "labels": [{"name": n} for n in labels],
                        "author": {"login": author}, "body": body, "comments": comments})
 
 
@@ -211,6 +228,7 @@ class CloseBase(unittest.TestCase):
         self.assertEqual(done.returncode, code, done.stderr)
         self.assertEqual(done.stdout, "")
         self.assertIn(fragment, done.stderr)
+        self.assertIn("nothing was closed", done.stderr)
         self.assertEqual(self.closes(), [], "a close call was made")
 
     def refuse_view(self, comments, fragment, labels=("approved",), state="OPEN", reason=None,
@@ -646,6 +664,259 @@ class CannotTellTierTest(CloseBase):
                                  body=body, record=False)
 
 
+class WaiverTest(CloseBase):
+    """#218 C1 and C2: a counted waiver lets a named gate pass; the timing decides counting."""
+
+    def test_heavy_label_closes_with_one_pass_and_the_second_launch_waiver(self):
+        self.close_ok([engineer(1), qa_pass(2), ruling(3, ["heavy-second-qa"]),
+                       close_comment(4, waived=["heavy-second-qa"])],
+                      labels=("approved", "tier:heavy"))
+
+    def test_heavy_label_without_the_waiver_is_refused(self):
+        self.refuse_view([engineer(1), qa_pass(2), close_comment(3)], "needs 2 owner QA PASS",
+                         labels=("approved", "tier:heavy"))
+        self.refuse_view([engineer(1), qa_pass(2), close_comment(3)],
+                         "no `Waived: heavy-second-qa` line", labels=("approved", "tier:heavy"))
+
+    def test_a_heavy_proposal_gets_the_same_gate(self):
+        record = pm_record("heavy")
+        self.close_ok([record, engineer(2), qa_pass(3), ruling(4, ["heavy-second-qa"]),
+                       close_comment(5, waived=["heavy-second-qa"])])
+        self.refuse_view([record, engineer(2), qa_pass(3), close_comment(4)], "needs 2 owner QA PASS")
+
+    def test_a_commit_after_the_pass_closes_with_the_recheck_waiver(self):
+        self.close_ok([engineer(1), qa_pass(2), engineer(3), ruling(4, ["qa-recheck"]),
+                       close_comment(5, waived=["qa-recheck"])])
+
+    def test_recheck_waiver_needs_an_engineer_commit_after_the_fail(self):
+        self.refuse_view([engineer(1), qa_pass(2), qa_fail(3), ruling(4, ["qa-recheck"]),
+                          close_comment(5, waived=["qa-recheck"])],
+                         "no owner Engineer commit comment follows it")
+
+    def test_no_owner_pass_is_refused_even_with_both_waivers(self):
+        self.refuse_view([engineer(1), ruling(2, ["heavy-second-qa", "qa-recheck"]),
+                          close_comment(3, waived=["heavy-second-qa", "qa-recheck"])],
+                         "no owner QA comment with a PASS verdict",
+                         labels=("approved", "tier:heavy"))
+
+    def test_a_waiver_older_than_the_last_engineer_comment_does_not_count(self):
+        # Standard re-check: the waiver is written before the last commit it would excuse.
+        self.refuse_view([engineer(1), qa_pass(2), ruling(3, ["qa-recheck"]), engineer(4),
+                          close_comment(5, waived=["qa-recheck"])],
+                         "no counted `Waiver: qa-recheck")
+
+    def test_a_waiver_followed_by_a_new_fail_does_not_count(self):
+        self.refuse_view([engineer(1), qa_pass(2), ruling(3, ["qa-recheck"]), engineer(4),
+                          qa_fail(5), engineer(6), close_comment(7, waived=["qa-recheck"])],
+                         "no counted `Waiver: qa-recheck")
+
+    def test_a_waiver_at_the_same_time_as_the_latest_verdict_counts(self):
+        # Heavy second launch: the ruling ties the latest (only) PASS, and a tie counts.
+        self.close_ok([engineer(1), qa_pass(2), ruling(2, ["heavy-second-qa"]),
+                       close_comment(3, waived=["heavy-second-qa"])],
+                      labels=("approved", "tier:heavy"))
+
+    def test_a_ruling_from_another_account_does_not_count(self):
+        self.refuse_view([engineer(1), qa_pass(2), ruling(3, ["heavy-second-qa"], login=OTHER),
+                          close_comment(4, waived=["heavy-second-qa"])],
+                         "no counted `Waiver: heavy-second-qa", labels=("approved", "tier:heavy"))
+
+    def test_a_ruling_from_a_deleted_account_does_not_count(self):
+        ghost = dict(ruling(3, ["heavy-second-qa"]), author=None)
+        self.refuse_view([engineer(1), qa_pass(2), ghost,
+                          close_comment(4, waived=["heavy-second-qa"])],
+                         "no counted `Waiver: heavy-second-qa", labels=("approved", "tier:heavy"))
+
+
+class WaiverRefusalTest(CloseBase):
+    """#218 C3: every wrong `Waived:` line or waiver refuses with nothing closed."""
+
+    def test_a_named_gate_without_a_counted_waiver(self):
+        self.refuse_view([engineer(1), qa_pass(2), close_comment(3, waived=["heavy-second-qa"])],
+                         "no counted `Waiver: heavy-second-qa", labels=("approved", "tier:heavy"))
+
+    def test_a_named_gate_the_project_does_not_allow(self):
+        for gate in ("approved", "protected-files", "push", "tier:heavy"):
+            with self.subTest(gate=gate):
+                self.refuse_view([engineer(1), qa_pass(2), close_comment(3, waived=[gate])],
+                                 "WAIVABLE_GATES")
+
+    def test_an_unneeded_second_launch_waiver_is_refused(self):
+        self.refuse_view([engineer(1), qa_pass(2), close_comment(3, waived=["heavy-second-qa"])],
+                         "did not need that waiver")
+
+    def test_an_unneeded_recheck_waiver_is_refused(self):
+        self.refuse_view([engineer(1), qa_pass(2), close_comment(3, waived=["qa-recheck"])],
+                         "did not need that waiver")
+
+    def test_a_waived_line_on_a_light_close_is_refused(self):
+        close = comment("Orchestrator: closing.\nMerge commit: def5678\nVerify: PASS\n"
+                        "Summary: s.md\nHuman approved diff: yes\nWaived: qa-recheck", 2)
+        self.refuse_view([LIGHT[0], close], "a Light close has no QA gate",
+                         labels=("approved", "tier:light"))
+
+    def test_a_waived_line_on_a_not_planned_close_is_refused(self):
+        body = NOT_PLANNED[0]["body"] + "\nWaived: qa-recheck"
+        self.refuse_view([comment(body, 1)], "a not-planned close has no QA gate",
+                         labels=(), reason="not-planned")
+
+    def test_a_security_gate_waiver_in_the_ruling_is_refused(self):
+        for gate in ("approved", "protected-files", "push"):
+            with self.subTest(gate=gate):
+                self.refuse_view([engineer(1), qa_pass(2), ruling(3, [gate]),
+                                  close_comment(4, waived=["heavy-second-qa"])],
+                                 "not a gate that can be waived", labels=("approved", "tier:heavy"))
+
+    def test_a_ruling_without_human_ruled_is_refused(self):
+        self.refuse_view([engineer(1), qa_pass(2), ruling(3, ["heavy-second-qa"], human=False),
+                          close_comment(4, waived=["heavy-second-qa"])],
+                         "needs a `Human ruled:", labels=("approved", "tier:heavy"))
+
+    def test_a_waiver_with_no_reason_is_refused(self):
+        empty = ruling(3, ["heavy-second-qa"]).copy()
+        empty["body"] = empty["body"].replace("Waiver: heavy-second-qa - the human judged QA done",
+                                              "Waiver: heavy-second-qa - ")
+        self.refuse_view([engineer(1), qa_pass(2), empty,
+                          close_comment(4, waived=["heavy-second-qa"])],
+                         "gives no reason", labels=("approved", "tier:heavy"))
+
+
+class WaiverSettingsTest(CloseBase):
+    """#218 C1 and C3: the project's WAIVABLE_GATES decides which gates may be waived."""
+
+    def heavy(self, gate):
+        return [engineer(1), qa_pass(2), ruling(3, [gate]), close_comment(4, waived=[gate])]
+
+    def recheck(self, gate):
+        return [engineer(1), qa_pass(2), engineer(3), ruling(4, [gate]),
+                close_comment(5, waived=[gate])]
+
+    def test_only_the_second_launch_allowed_refuses_the_recheck(self):
+        folder = self.project("WAIVABLE_GATES=heavy-second-qa")
+        self.refuse_view(self.recheck("qa-recheck"), "cannot be waived here", cwd=folder)
+
+    def test_none_refuses_both_gates(self):
+        folder = self.project("WAIVABLE_GATES=none")
+        self.refuse_view(self.heavy("heavy-second-qa"), "cannot be waived here", cwd=folder,
+                         labels=("approved", "tier:heavy"))
+        self.refuse_view(self.recheck("qa-recheck"), "cannot be waived here", cwd=folder)
+
+    def test_the_reason_names_the_setting_and_its_value(self):
+        folder = self.project("WAIVABLE_GATES=heavy-second-qa")
+        self.refuse_view(self.recheck("qa-recheck"), "WAIVABLE_GATES is 'heavy-second-qa'", cwd=folder)
+
+    def test_an_unproven_tier_is_refused_even_with_both_waivers(self):
+        folder = self.project("CLOSE_UNPROVEN_TIER=refuse")
+        stale = pm_record("heavy", digest="a" * 64)
+        self.refuse_view([stale, engineer(2), qa_pass(3),
+                          ruling(4, ["heavy-second-qa", "qa-recheck"]),
+                          close_comment(5, waived=["heavy-second-qa", "qa-recheck"])],
+                         "CLOSE_UNPROVEN_TIER", cwd=folder)
+
+    def test_an_unknown_conf_line_refuses_a_close_that_needs_a_waiver(self):
+        folder = self.project("NOT_A_SETTING=1")
+        self.refuse_view(self.heavy("heavy-second-qa"), "unknown setting",
+                         labels=("approved", "tier:heavy"), cwd=folder)
+
+    def test_an_unknown_conf_line_does_not_affect_a_close_that_needs_none(self):
+        folder = self.project("NOT_A_SETTING=1")
+        self.close_ok(STANDARD, labels=("approved", "tier:standard"), cwd=folder)
+
+
+class WaiverImportTest(CloseBase):
+    """#218 C4: a settings.py that fails to import refuses a waiver close, not a plain one."""
+
+    def broken_scripts(self):
+        scripts = self.work / "scripts"
+        shutil.copytree(KIT / "scripts", scripts, ignore=shutil.ignore_patterns("__pycache__"))
+        (scripts / "settings.py").write_text("raise RuntimeError('settings unavailable')\n",
+                                             encoding="utf-8")
+        return scripts
+
+    def test_a_waiver_path_cannot_tell(self):
+        scripts = self.broken_scripts()
+        self.config(view=issue([engineer(1), qa_pass(2), ruling(3, ["heavy-second-qa"]),
+                                close_comment(4, waived=["heavy-second-qa"])],
+                               labels=("approved", "tier:heavy")))
+        done = self.run_script("7", script=scripts / "issue-close.sh")
+        self.assert_refused(done, "cannot tell")
+
+    def test_a_plain_tier_label_close_never_imports_settings(self):
+        scripts = self.broken_scripts()
+        self.config(view=issue(STANDARD, labels=("approved", "tier:standard")))
+        done = self.run_script("7", script=scripts / "issue-close.sh")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(len(self.closes()), 1)
+
+
+class Issue196Test(CloseBase):
+    """#218 C5: #196's own history closes by script when the Close comment names the waivers."""
+
+    SECOND = "5e5e5e5"
+
+    def history(self, waived):
+        return [comment("PM: Claim\nHuman approved: yes", 0), engineer(1), qa_pass(2),
+                engineer(3), qa_pass(4, commit=self.SECOND), qa_fail(5), engineer(6),
+                qa_fail(7), engineer(8), ruling(9, ["heavy-second-qa", "qa-recheck"]),
+                close_comment(10, qa=self.SECOND, waived=waived)]
+
+    def test_standard_needs_only_the_recheck_waiver(self):
+        labels = ("approved", "tier:standard")
+        self.close_ok(self.history(["qa-recheck"]), labels=labels)
+        self.refuse_view(self.history([]), "no `Waived: qa-recheck` line", labels=labels)
+
+    def test_heavy_needs_both_waivers(self):
+        labels = ("approved", "tier:heavy")
+        self.close_ok(self.history(["heavy-second-qa", "qa-recheck"]), labels=labels)
+        self.refuse_view(self.history(["qa-recheck"]), "no `Waived: heavy-second-qa` line",
+                         labels=labels)
+        self.refuse_view(self.history(["heavy-second-qa"]), "no `Waived: qa-recheck` line",
+                         labels=labels)
+
+    def test_an_unproven_tier_is_refused_even_with_both_lines(self):
+        self.refuse_view(self.history(["heavy-second-qa", "qa-recheck"]), "CLOSE_UNPROVEN_TIER")
+
+
+class WaiverCloseCheckTest(CloseBase):
+    """#218 C1: #257's close checks still run after the checker and are never waived."""
+
+    def git(self, *args):
+        return git(self.proj, self.env, *args)
+
+    @staticmethod
+    def waiver_comments():
+        return [engineer(1), qa_pass(2), ruling(3, ["heavy-second-qa"]),
+                close_comment(4, waived=["heavy-second-qa"])]
+
+    def test_a_waiver_does_not_excuse_a_dirty_tree(self):
+        (self.proj / "work.txt").write_text("changed\n", encoding="utf-8")
+        self.refuse_view(self.waiver_comments(), "working tree has uncommitted or untracked files",
+                         labels=("approved", "tier:heavy"))
+
+    def test_a_waiver_does_not_excuse_another_branch(self):
+        self.git("checkout", "-q", "main")
+        self.refuse_view(self.waiver_comments(), "HEAD is not on issue 7's branch",
+                         labels=("approved", "tier:heavy"))
+
+    def test_a_waiver_does_not_excuse_a_merge_off_the_default_branch(self):
+        self.git("checkout", "-q", "-b", "side", "main")
+        (self.proj / "side.txt").write_text("x\n", encoding="utf-8")
+        self.git("add", "side.txt")
+        self.git("commit", "-q", "-m", "side")
+        side = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-q", "issue-7")
+        self.config(view=issue(self.waiver_comments(), labels=("approved", "tier:heavy"))
+                    .replace(HEX_MERGE, side))
+        self.assert_refused(self.run_script("7"), "is not on origin/HEAD (the default branch)")
+
+    def test_a_waiver_does_not_excuse_a_branch_commit_after_the_merge(self):
+        (self.proj / "late.md").write_text("a record written after the merge\n", encoding="utf-8")
+        self.git("add", "late.md")
+        self.git("commit", "-q", "-m", "late record")
+        self.refuse_view(self.waiver_comments(), "HEAD is not an ancestor of the Merge commit",
+                         labels=("approved", "tier:heavy"))
+
+
 class PaginationTest(CloseBase):
     """GitHub returns 100 comments at most per page: every page is read before the checks."""
 
@@ -806,6 +1077,16 @@ class StaticTest(unittest.TestCase):
         for word in ("--label", "--add-label", "issue edit", "issue reopen", "issue delete",
                      "issue comment", "--body", "eval ", "xargs"):
             self.assertNotIn(word, text)
+
+    def test_the_checker_reuses_the_settings_parser_and_names_no_gate(self):
+        # #218 C4: settings.py is the only parser and the only gate list; the checker copies
+        # neither. Comments (which document the gates) are already stripped by code().
+        code = "\n".join(self.code())
+        for definition in ("def read_settings", "def read_rulings", "def read_overrides",
+                           "def load_issue"):
+            self.assertNotIn(definition, code)
+        for gate in ("heavy-second-qa", "qa-recheck"):
+            self.assertNotIn(gate, code)
 
     def test_not_run_by_verify_or_the_hooks(self):
         for path in [KIT / "scripts" / "verify.sh", KIT / "scripts" / "check-staged.sh"]:
