@@ -345,6 +345,42 @@ class SectionReferenceTest(KitCase):
         self.write("team/qa.md", "QA.\n\n**Reads** (sections):\n- `process.md`, Tiers\n\nBody `process.md` here.\n")
         self.assert_passes()
 
+    def test_a_lower_case_missing_section_is_refused(self):  # F-287-1
+        self.write("team/qa.md", "See `process.md`, nonexistent section.\n")
+        self.assert_fails("agent-kit/team/qa.md:1: reference `process.md`, nonexistent section: no heading")
+
+    def test_a_backticked_missing_section_is_refused(self):  # F-287-1, the shape of process.md line 124
+        self.write("team/qa.md", "See `process.md`, `NOPE_SETTING`.\n")
+        self.assert_fails("agent-kit/team/qa.md:1: reference `process.md`, NOPE_SETTING: no heading")
+
+    def test_a_table_row_is_not_a_section(self):  # F-287-1
+        self.write("customizing.md", "# Customizing\n\n## Settings\n\n| Name | Default |\n|---|---|\n"
+                                     "| `WAIVABLE_GATES` | none |\n")
+        self.write("team/qa.md", "See `customizing.md`, `WAIVABLE_GATES`.\n")
+        self.assert_fails("reference `customizing.md`, WAIVABLE_GATES: no heading")
+        self.write("team/qa.md", "See `customizing.md`, Settings.\n")
+        self.assert_passes()
+
+    def test_backticked_sections_that_resolve_and_lists_of_names_pass(self):  # F-287-1
+        self.write("team/qa.md", "See `process.md`, `Tiers`. Expect `process.md`, `scripts`, `procedures` and more.\n"
+                                 "Copy `process.md`, `x.json` or `process.md` and `team/`.\n")
+        out = self.assert_passes()
+        self.assertIn("1 section references", out)
+
+    def test_a_dot_slash_self_reference_is_refused(self):  # F-287-1
+        self.write("process.md", PROCESS_MD + "\nSee `./process.md`, Nonexistent.\n")
+        self.assert_fails("agent-kit/process.md:20: reference `./process.md`, Nonexistent names the file it is "
+                          "written in")
+        self.write("process.md", PROCESS_MD)
+        self.write("team/qa.md", "See `./qa-other.md`, Intro.\n")
+        self.assert_fails("reference `./qa-other.md`, Intro: no such kit file")
+
+    def test_a_reads_entry_without_backticks_is_refused(self):  # F-287-1
+        for entry in ("- process.md", "- process.md, Nonexistent"):
+            with self.subTest(entry=entry):
+                self.write("team/qa.md", f"QA.\n\n**Reads** (sections):\n- `process.md`, Tiers\n{entry}\n\nBody.\n")
+                self.assert_fails(f"agent-kit/team/qa.md:5: Reads entry is not `<file>.md`, <Section>: {entry}")
+
     def test_agents_md_project_files_and_prose_are_skipped(self):
         self.write("team/qa.md", "See `AGENTS.md`, Issues. See `_docs/specs.md`, Goals. See `.claude/x.md`, Y.\n"
                                  "See `process.md`, then the rest. A list `process.md`, `customizing.md`.\n"

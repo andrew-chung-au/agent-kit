@@ -379,6 +379,24 @@ class CapTest(FixtureKit):
         self.assertEqual(len(problems), 1)
         self.assertIn("team/pm.md: 101 words, over its cap of 100", problems[0])
 
+    def test_a_row_with_extra_or_trailing_spaces_still_applies(self):  # F-287-3
+        self.write("team/pm.md", "word " * 101)
+        for row in ("|  `team/pm.md`  |  100 |", "| `team/pm.md` | 100 | ", "| `team/pm.md` | 100 |\t"):
+            with self.subTest(row=row):
+                self.write("procedures/writing-kit-docs.md", f"# Standard\n\n| File | Cap |\n|---|---|\n{row}\n")
+                problems = dw.check_caps(self.kit)
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn("team/pm.md: 101 words, over its cap of 100", problems[0])
+
+    def test_a_malformed_row_is_refused_by_name(self):  # F-287-3
+        for row in ("| team/pm.md | 100 |", "| `team/pm.md` | a hundred |", "| `team/pm.md` |"):
+            with self.subTest(row=row):
+                self.write("procedures/writing-kit-docs.md",
+                           f"# Standard\n\n| File | Cap |\n|---|---|\n| `team/pm.md` | 100 |\n{row}\n")
+                problems = dw.check_caps(self.kit)
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn("procedures/writing-kit-docs.md:6: malformed cap table row", problems[0])
+
     def test_a_missing_file_or_an_empty_table_fails(self):
         self.write("procedures/writing-kit-docs.md", "| `team/nope.md` | 100 |\n")
         self.assertIn("does not exist", dw.check_caps(self.kit)[0])
@@ -462,6 +480,35 @@ class RepeatTest(FixtureKit):
     def test_the_same_sentence_in_two_roles_paths_passes(self):
         self.write("team/qa-engineer.md", f"QA.\n\n{self.SENTENCE}\n")
         self.assertEqual(dw.check_repeats(self.kit), [])
+
+    def test_a_sentence_twice_in_one_role_file_is_refused(self):  # F-287-2
+        self.write("team/qa-engineer.md", f"QA.\n\n{self.SENTENCE}\n\nLater.\n\n- {self.SENTENCE}\n")
+        problems = dw.check_repeats(self.kit)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("qa: repeated in team/qa-engineer.md, 2 times", problems[0])
+
+    def test_a_sentence_twice_in_one_paragraph_is_refused(self):  # F-287-2
+        self.write("team/qa-engineer.md", f"QA. {self.SENTENCE} {self.SENTENCE}\n")
+        self.assertEqual(len(dw.check_repeats(self.kit)), 1)
+
+    def test_a_sentence_twice_in_one_listed_section_is_refused(self):  # F-287-2
+        self.write("process.md", f"# Process\n\n## Tiers\n\n{self.SENTENCE}\n\n- {self.SENTENCE}\n\n## Other\n\nOther.\n")
+        problems = dw.check_repeats(self.kit)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("pm: repeated in `process.md`, Tiers, 2 times", problems[0])
+
+    def test_a_hard_wrapped_copy_is_refused(self):  # F-287-2
+        first, second = self.SENTENCE.split(" after ")
+        for body in (f"Intro. {first}\nafter {second}\n", f"- **Tier line.** {first}\n  after {second} Done.\n"):
+            with self.subTest(body=body):
+                self.write("team/pm.md", f"PM.\n\n**Reads** (sections):\n- `process.md`, Tiers\n\n{body}")
+                problems = dw.check_repeats(self.kit)
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn("pm: repeated in team/pm.md and `process.md`, Tiers", problems[0])
+
+    def test_a_heading_does_not_run_into_the_sentence_under_it(self):
+        self.write("team/pm.md", f"PM.\n\n**Reads** (sections):\n- `process.md`, Tiers\n\n## Heading words\n{self.SENTENCE}\n")
+        self.assertEqual(len(dw.check_repeats(self.kit)), 1)
 
     def test_a_short_sentence_is_not_a_repeat(self):
         self.write("process.md", "# Process\n\n## Tiers\n\nThe tier line is one word.\n")

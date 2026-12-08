@@ -31,11 +31,15 @@ The same module holds the checks `tests/test_kit_docs.py` runs in `make test`
 (procedures/writing-kit-docs.md, Checks and grading):
 - check_caps: every file in the standard's cap table is within its cap;
 - check_register: the duplication register's rows are well formed and resolve;
-- check_repeats: no sentence of 12 or more words, normalised by dup-report.py's
-  sentences() (applied to one prose line at a time, outside fenced code, so a heading
-  never runs into the sentence under it), is in two units of one role's load set, unless
-  a register row with the reason `reminder` lists that role and holds the sentence in
-  both its sections.
+- check_repeats: no sentence of 12 or more words, normalised as dup-report.py
+  normalises it (its MARKS, SPACE and SPLIT, then sentences()), appears twice in one
+  role's load set, whether in two units or twice in one. Text is read per prose block
+  outside fenced code: a paragraph or a list item with its hard-wrapped lines joined, so
+  a wrapped copy still matches and a heading never runs into the sentence under it. A
+  repeat passes only when a register row with the reason `reminder` lists that role and
+  holds the sentence in both its sections.
+- check_caps also refuses a row of the cap table that is not | `<file>.md` | <cap> |
+  (spaces around the cells are allowed), so a cap is never skipped without a message.
 
 It reads files and runs only `git rev-parse`, `git diff --name-only`, `git ls-files`,
 `git cat-file` and `git show`; it writes nothing and uses no network. Exit 0 when it
@@ -55,8 +59,11 @@ ROLES = {"pm": "team/pm.md", "engineer": "team/software-engineer.md", "qa": "tea
 READERS = ("pm", "engineer", "qa", "orchestrator", "human")
 STANDARD = "procedures/writing-kit-docs.md"
 REGISTER = "procedures/duplication-register.md"
-CAP_ROW = re.compile(r"^\| `([^`]+\.md)` \| (\d+) \|$")
+CAP_ROW = re.compile(r"^\|\s*`([^`]+\.md)`\s*\|\s*(\d+)\s*\|\s*$")
+CAP_HEAD = re.compile(r"^\|\s*File\s*\|\s*Cap\s*\|\s*$")
+TABLE_RULE = re.compile(r"^\|[\s|:-]*\|\s*$")
 REASON = re.compile(r"^(across paths|reminder): \S")
+BLOCK_START = re.compile(r"^\s*(?:[-*+] |\d+\. )")
 PREVIEW = 80
 
 
@@ -92,15 +99,40 @@ class Unit:
     def words(self) -> int:
         return words(self.text())
 
-    def sentences(self) -> set:
-        """dup-report.py's normalised sentences, read one prose line (a paragraph or list item) at a
-        time, outside fenced code, so a heading never runs into the sentence under it."""
+    def blocks(self) -> list:
+        """The unit's prose blocks, outside fenced code: a paragraph or a list item, with its
+        hard-wrapped lines joined; a heading, a table row and a blank line each end a block, so a
+        heading never runs into the sentence under it."""
         text = self.path.read_text(encoding="utf-8")
-        found = set()
+        blocks, current = [], []
         for index, line in claims.prose_lines(text):
-            if self.start <= index < self.end and line.strip():
-                found |= dup.sentences(line)
+            if not self.start <= index < self.end:
+                continue
+            starts = (not line.strip() or claims.HEADING.match(line) or line.lstrip().startswith("|")
+                      or BLOCK_START.match(line))
+            if starts and current:
+                blocks.append(" ".join(current))
+                current = []
+            if line.strip():
+                current.append(line.strip())
+                if claims.HEADING.match(line) or line.lstrip().startswith("|"):
+                    blocks.append(" ".join(current))
+                    current = []
+        if current:
+            blocks.append(" ".join(current))
+        return blocks
+
+    def occurrences(self) -> list:
+        """Every sentence of 12 or more words, one entry per occurrence, normalised by dup-report.py."""
+        found = []
+        for block in self.blocks():
+            flat = dup.SPACE.sub(" ", dup.MARKS.sub(" ", block))
+            for piece in dup.SPLIT.split(flat):
+                found.extend(dup.sentences(piece))
         return found
+
+    def sentences(self) -> set:
+        return set(self.occurrences())
 
     def within(self, other: "Unit") -> bool:
         return (self.path.resolve() == other.path.resolve() and other.start <= self.start
@@ -211,10 +243,18 @@ def check_caps(kit: Path) -> list:
     standard = kit / STANDARD
     if not standard.is_file():
         return [f"{STANDARD}: missing, so no cap table"]
-    problems, rows = [], 0
+    problems, rows, in_table = [], 0, False
     for number, line in enumerate(standard.read_text(encoding="utf-8").splitlines(), 1):
+        if CAP_HEAD.match(line):
+            in_table = True
+            continue
+        if not line.startswith("|"):
+            in_table = False
         match = CAP_ROW.match(line)
         if not match:
+            if in_table and not TABLE_RULE.match(line):
+                problems.append(f"{STANDARD}:{number}: malformed cap table row, not | `<file>.md` | <cap> |: "
+                                f"{line.strip()}")
             continue
         rows += 1
         path, cap = kit / match.group(1), int(match.group(2))
@@ -286,7 +326,7 @@ def check_repeats(kit: Path) -> list:
             continue
         where = {}
         for unit in units:
-            for sentence in unit.sentences():
+            for sentence in unit.occurrences():
                 where.setdefault(sentence, []).append(unit)
         for sentence, holders in sorted(where.items()):
             if len(holders) < 2:
@@ -297,7 +337,9 @@ def check_repeats(kit: Path) -> list:
             if allowed:
                 continue
             preview = sentence if len(sentence) <= PREVIEW else sentence[:PREVIEW] + "..."
-            found.append(f"{role}: repeated in {' and '.join(u.label for u in holders)}: {preview}")
+            labels = [u.label for u in holders]
+            places = " and ".join(labels) if len(set(labels)) > 1 else f"{labels[0]}, {len(labels)} times"
+            found.append(f"{role}: repeated in {places}: {preview}")
     return found
 
 

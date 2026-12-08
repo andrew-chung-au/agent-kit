@@ -45,10 +45,16 @@ code blocks are read; prose is never a claim. Five checks:
    but a new module or first-level directory without a row fails.
 
 4. Section references (#287). A reference is an inline code span naming a
-   `.md` path, then a comma, a space and a section name starting with a
-   capital letter, outside fenced code and outside double-backtick spans:
-   `process.md`, Tiers. The name runs to the first ( ) [ ] ; : . , | " or
-   backtick. The path resolves as in check 2 and must be a file; the section
+   `.md` path, then a comma, a space and a section name, outside fenced code
+   and outside double-backtick spans: `process.md`, Tiers. A name that starts
+   with a letter runs to the first ( ) [ ] ; : . , | " or backtick; one that
+   starts lower case is prose, not a reference, only when its first word is
+   in PROSE_WORDS (connectives such as `and`, `with`, `then`). A backticked
+   name (`customizing.md`, `SETTING`) is a reference too, matched without
+   its backticks, unless it holds a `.` or `/` or a placeholder mark, or a
+   comma, `and` or `or` and another backticked name follow it (a list of
+   names). A table row is not a section. The path resolves as in check 2
+   (`./` included) and must be a file; the section
    must be one of the file's headings or bold run-in labels (a line, or a
    list item, that starts with **...**; a trailing . or : is dropped),
    compared without case, where a name `Fallback: the human pushes` also
@@ -56,11 +62,12 @@ code blocks are read; prose is never a claim. Five checks:
    `## Lifecycle` has a numbered item n. Refused as well: a reference to the
    file it is written in (within a file, write the section alone), and an
    entry of a role file's Reads list (a team/ doc's `**Reads**` line and the
-   list under it) that names a `.md` file without a section. Skipped: spans
+   list under it) that names a `.md` file without a section, or that holds
+   no reference at all (a file name written without backticks). Skipped: spans
    with the placeholder marks of check 2, and project files that aren't in
    the kit: `AGENTS.md`, and paths under `_docs/` (other than
-   `_docs/agent-kit/`) or starting with `.`. A section starting lower case
-   or with a quote is prose, not a reference.
+   `_docs/agent-kit/`) or starting with `.` (but not `./`). A name starting
+   with a quote is prose, not a reference.
 
 5. Doc lines (#287). Each `Doc: `<file>.md`, <Section>` line in the header
    comment of a scripts/ file (the leading `#` lines of a shell script; the
@@ -216,6 +223,14 @@ def path_exists(candidate: Path, want_dir: bool) -> bool:
 
 
 REF = re.compile(r"`([^`\s]+\.md)`, ([A-Z][^`()\[\];:.,|\"\n]*)")
+REF_ANY = re.compile(r"`([^`\s]+\.md)`, (`[^`\n]+`|[A-Za-z][^`()\[\];:.,|\"\n]*)")
+LIST_GOES_ON = re.compile(r"\s*(?:,|and\b|or\b)\s*`")
+# A name starting lower case is prose, not a section, when its first word is one of these.
+PROSE_WORDS = frozenset((
+    "a", "an", "and", "append-only", "as", "at", "but", "do", "each", "enforced", "for", "from", "if",
+    "in", "including", "named", "not", "now", "on", "one", "or", "record", "run", "so", "step", "that",
+    "the", "then", "to", "when", "where", "which", "with", "written",
+))
 DOUBLE_SPAN = re.compile(r"``.*?``")
 LABEL = re.compile(r"^( *)([-*+] +|\d+\. +)?\*\*([^*]+?)\*\*")
 STEP = re.compile(r"^(\d+)\. ")
@@ -328,6 +343,8 @@ def project_file(path: str) -> bool:
     """A project file outside the kit: never resolved by check 4."""
     if path.rsplit("/", 1)[-1] in PROJECT_FILES and not path.startswith(ROOT_PREFIXES):
         return True
+    if path.startswith("./"):
+        return False  # relative to the doc's folder: resolved like any other path
     return path.startswith(".") or (path.startswith("_docs/") and not path.startswith("_docs/agent-kit/"))
 
 
@@ -348,10 +365,20 @@ def resolve_reference(path: str, section: str, doc: Path, kit: Path):
 
 def references(line: str):
     """Yield (path, section) for every reference on one prose line."""
-    for match in REF.finditer(DOUBLE_SPAN.sub("", line)):
-        path, section = match.group(1), match.group(2).strip()
+    text = DOUBLE_SPAN.sub("", line)
+    for match in REF_ANY.finditer(text):
+        path, raw = match.group(1), match.group(2)
         if any(mark in path for mark in PATH_SKIP) or project_file(path):
             continue
+        if raw.startswith("`"):
+            section = raw.strip("`").strip()
+            if (LIST_GOES_ON.match(text, match.end()) or any(ch in section for ch in "./")
+                    or any(mark in section for mark in PATH_SKIP)):
+                continue  # a list of names or paths, not a section
+        else:
+            section = raw.strip()
+            if section[0].islower() and section.split()[0] in PROSE_WORDS:
+                continue  # prose after a file name, not a section
         yield path, section
 
 
@@ -387,12 +414,14 @@ def check_references(kit: Path, failures: list, counts: dict):
         if doc.parent.name != "team":
             continue
         for index, line in reads_list(text.splitlines()):
-            named = {match.group(1) for match in REF.finditer(line)}
-            for span in INLINE.finditer(line):
-                code = span.group(2).strip()
+            named = {path for path, _ in references(line)}
+            spans = [span.group(2).strip() for span in INLINE.finditer(line)]
+            for code in spans:
                 if code.endswith(".md") and code not in named:
                     failures.append(f"{label}:{index + 1}: Reads entry names `{code}` without a section; "
                                     f"write it as `{code}`, <Section>")
+            if not named and not any(code.endswith(".md") for code in spans):
+                failures.append(f"{label}:{index + 1}: Reads entry is not `<file>.md`, <Section>: {line.strip()}")
 
 
 def header_lines(script: Path):
