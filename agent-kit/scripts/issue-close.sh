@@ -16,7 +16,7 @@
 #   completed, Standard or Heavy: the issue is open and has `approved`; the latest `QA:`
 #     verdict is PASS; at least one `QA:` PASS (two for Heavy, by label or by the PM's
 #     approved proposal) was posted at or after the last `Engineer:` comment that reports
-#     a commit; an `Orchestrator:` Close
+#     a commit, unless the human waived a gate (below); an `Orchestrator:` Close
 #     comment at or after the latest PASS has the lines
 #         QA PASS commit: <7 to 40 hex>   (this value must appear in the latest PASS)
 #         Merge commit: <7 to 40 hex>
@@ -40,6 +40,30 @@
 # this case; `settings.py` is imported from the script's directory and a failure refuses.
 # Comments are ordered by createdAt, ties by their order in the list; "at or after"
 # compares createdAt only, so a PASS posted at the same time counts as after.
+# QA gate waivers: the human may waive the Heavy second QA launch or the QA re-check for one
+# issue, and only those (customizing.md, WAIVABLE_GATES; #197 records the waiver and parses
+# it, #218 accepts it here). The Close comment must name each waiver it relies on, one line
+# each from column 1:
+#     Waived: <gate>
+# A waiver counts only when the project's WAIVABLE_GATES setting lists its gate, an owner
+# `Orchestrator: Ruling` comment with a `Human ruled:` line holds a `Waiver: <gate> - <reason>`
+# line, and that comment was posted at or after the latest owner `Engineer:` commit comment
+# and the latest owner `QA:` verdict: a waiver written before the state it waives, or followed
+# by a new commit or verdict, counts for nothing. `heavy-second-qa` lets one owner QA PASS
+# stand for two on an effective-Heavy issue. `qa-recheck` counts PASSes from the last owner
+# Engineer commit comment before the latest PASS (not the last one overall), and lets the
+# latest verdict be FAIL when an owner Engineer commit comment follows it. At least one owner
+# QA PASS is always needed. Refused, closing nothing: a needed waiver the Close comment does
+# not name; a `Waived:` line with no counted `Waiver:` for that gate; a gate the project's
+# WAIVABLE_GATES leaves out (the reason names the setting and its value); a `Waived:` line for
+# a gate the close did not need, so the record says only what happened; any `Waived:` line on
+# a Light or not-planned close; and a refusal from read_settings or read_rulings, whose reason
+# is passed on. The `approved` and `tier:` labels, the body hash, the effective tier and its
+# resolution, the protected-file and push rules and the checks below are never waived. The
+# waiver setting and the rulings are read only when the close needs a waiver or the Close
+# comment has a `Waived:` line, so a project's waiver settings and ruling lines cannot block
+# a close that needs none; a failure to import settings.py is "cannot tell". These are
+# recorded lines, not proof the human said them (all roles share the owner's account).
 # Nothing left outside the pull request (#257): with REASON completed (Standard, Heavy and
 # Light), after the comments pass, it also refuses, closing nothing, when
 #   - `git status --porcelain` prints anything (ignored files such as .scratch/ don't count);
@@ -115,6 +139,18 @@ def refuse(why):
     print(why)
     sys.exit(1)
 
+def kit_settings():
+    """settings.py from the scripts directory (argv[3]), imported only when a check needs it.
+
+    A failure to import it means the check cannot tell, so nothing is closed (exit 2).
+    """
+    try:
+        sys.path.insert(0, sys.argv[3])
+        import settings
+    except Exception:
+        sys.exit(2)
+    return settings
+
 try:
     issue = json.loads(sys.stdin.read())
     repo = json.loads(sys.argv[1])
@@ -181,6 +217,13 @@ def line_value(body, label, pattern=r".+"):
     match = re.search(r"^" + re.escape(label) + r": (" + pattern + r")[ \t]*$", body, re.M)
     return match.group(1) if match else None
 
+WAIVED = re.compile(r"^Waived: (.*?)[ \t]*$", re.M)
+
+def waived_gates(text):
+    # The Close comment's `Waived: <gate>` lines, in the order written; one gate per line from
+    # column 1 (C3). A `Waived:` line indented or with a list marker is not one of these lines.
+    return [match.group(1) for match in WAIVED.finditer(text)]
+
 def prefixed(prefix):
     return [c for c in comments if c[2].startswith(prefix)]
 
@@ -198,6 +241,10 @@ if reason == "not-planned":
         date = line_value(body, "Human approved closure", r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
         review = line_value(body, "Backlog review")
         if date and review:
+            waived = waived_gates(body)
+            if waived:
+                refuse(f"the Close comment names `Waived: {waived[0]}`, but a not-planned close "
+                       "has no QA gate to waive")
             sys.exit(0)
     refuse("no owner Orchestrator comment starting 'Orchestrator: Close as not planned' with "
            "'Human approved closure: <YYYY-MM-DD>' and 'Backlog review: <path or URL>' lines")
@@ -224,11 +271,7 @@ if not any(name.startswith("tier:") for name in names):
             proposed = value
             break
     if not proven:
-        try:
-            sys.path.insert(0, sys.argv[3])
-            import settings
-        except Exception:
-            sys.exit(2)  # cannot tell: settings.py failed to import
+        settings = kit_settings()
         try:
             behaviour = settings.read_settings("agent-kit.conf")["CLOSE_UNPROVEN_TIER"][0]
         except Exception as error:
@@ -266,6 +309,10 @@ if tier == "light":
     if light_close is None:
         refuse("no owner Orchestrator Close comment at or after the tier-check comment with "
                "Merge commit, Verify, Summary and 'Human approved diff: yes' lines (Light)")
+    waived = waived_gates(light_close[2])
+    if waived:
+        refuse(f"the Close comment names `Waived: {waived[0]}`, but a Light close has no QA gate "
+               "to waive")
     print(line_value(light_close[2], "Merge commit", HEX))
     sys.exit(0)
 
@@ -273,16 +320,43 @@ verdicts = [(c, verdict_of(c[2])) for c in prefixed("QA:")]
 verdicts = [(c, v) for c, v in verdicts if v]
 if not verdicts:
     refuse("no owner QA comment with a PASS verdict")
-if verdicts[-1][1] == "FAIL":
-    refuse("the latest owner QA verdict is FAIL")
 engineer = [c for c in prefixed("Engineer:")
             if re.search(r"(?i)\bcommit", c[2])
             and re.search(r"\b" + HEX + r"\b", c[2])]  # any 7 to 40 hex, all-digit included
-floor = engineer[-1][0] if engineer else ""
-passes = [c for c, v in verdicts if v == "PASS" and c[0] >= floor]
+latest_verdict = verdicts[-1]
+latest_verdict_stamp = latest_verdict[0][0]
+latest_engineer = engineer[-1][0] if engineer else ""
+passes_all = [c for c, v in verdicts if v == "PASS"]
+
+def passes_after(floor):
+    return [c for c in passes_all if c[0] >= floor]
+
 needed = 2 if tier == "heavy" else 1
+normal_passes = passes_after(latest_engineer)
+passes = normal_passes
+# Which gates this close needs a waiver for (#218; the gates and the setting are in
+# customizing.md). qa-recheck: the latest verdict is FAIL, or the latest PASS comes before an
+# Engineer commit comment, so the normal floor hides every PASS. heavy-second-qa: a Heavy issue
+# with only one counted PASS.
+recheck_needed = False
+second_needed = False
+if latest_verdict[1] == "FAIL":
+    recheck_needed = True
+    if not [c for c in engineer if c[0] >= latest_verdict_stamp]:
+        refuse("the latest owner QA verdict is FAIL and no owner Engineer commit comment follows "
+               "it, so no waiver can close this issue")
+    if not passes_all:
+        refuse("no owner QA comment with a PASS verdict")
+    before = [c for c in engineer if c[0] <= passes_all[-1][0]]
+    passes = passes_after(before[-1][0] if before else "")
+elif not normal_passes:
+    recheck_needed = True
+    before = [c for c in engineer if c[0] <= passes_all[-1][0]]
+    passes = passes_after(before[-1][0] if before else "")
 if len(passes) < needed:
-    refuse(f"needs {needed} owner QA PASS comment(s) at or after the last Engineer commit comment; found {len(passes)}")
+    if not passes:
+        refuse("no owner QA comment with a PASS verdict")
+    second_needed = True
 latest = passes[-1]
 close = close_comment(latest[0], True)
 if close is None:
@@ -291,6 +365,55 @@ if close is None:
 named = line_value(close[2], "QA PASS commit", HEX)
 if named not in latest[2]:
     refuse("the QA PASS commit named in the Close comment does not appear in the latest owner QA PASS comment")
+waived = waived_gates(close[2])
+if recheck_needed or second_needed or waived:
+    settings = kit_settings()
+    try:
+        gates = settings.TABLE["WAIVABLE_GATES"][2][1]
+    except Exception:
+        sys.exit(2)  # cannot tell: settings.py holds no kit gate list to read
+    # The gate names come from settings.py's one list, never copied here; its order is the
+    # Heavy second launch, then the re-check (customizing.md, WAIVABLE_GATES).
+    second_gate, recheck_gate = gates[0], gates[1]
+    try:
+        value = settings.read_settings("agent-kit.conf")["WAIVABLE_GATES"][0]
+        waivable = () if value == "none" else tuple(value.split(","))
+    except Exception as error:
+        refuse(str(error))  # the reader's reason is passed on
+    for gate in waived:
+        if gate not in waivable:
+            refuse(f"the Close comment names `Waived: {settings.echo(gate)}`, but WAIVABLE_GATES is "
+                   f"{settings.echo(value)} in agent-kit.conf, so {settings.echo(gate)} cannot be waived here")
+    needed_gates = ([second_gate] if second_needed else []) + ([recheck_gate] if recheck_needed else [])
+    for gate in needed_gates:
+        if gate not in waivable:
+            refuse(f"the close needs the {gate} waiver, but WAIVABLE_GATES is {settings.echo(value)} "
+                   "in agent-kit.conf, so it cannot be waived here")
+    # A waiver counts only when its ruling comment was posted at or after the latest Engineer
+    # commit comment and the latest QA verdict; a tie counts as at or after.
+    after = max(latest_engineer, latest_verdict_stamp)
+    try:
+        counted = {gate for item in settings.read_rulings(issue, owner, waivable)
+                   if item["createdAt"] >= after for gate, _, _ in item["waivers"]}
+    except Exception as error:
+        refuse(str(error))  # the reader's reason is passed on
+    for gate in needed_gates:
+        if gate not in waived:
+            if gate == recheck_gate and latest_verdict[1] == "FAIL":
+                refuse(f"the latest owner QA verdict is FAIL, and the close needs the {gate} waiver, "
+                       f"but the Close comment has no `Waived: {gate}` line")
+            count = len(normal_passes) if gate == recheck_gate else len(passes)
+            refuse(f"needs {needed} owner QA PASS comment(s) at or after the last Engineer commit "
+                   f"comment; found {count}; the close needs the {gate} waiver, and the Close comment "
+                   f"has no `Waived: {gate}` line")
+        if gate not in counted:
+            refuse(f"the Close comment names `Waived: {gate}`, but no counted `Waiver: {gate} - "
+                   "<reason>` line in an owner Orchestrator: Ruling comment is posted at or after the "
+                   "latest Engineer commit comment and QA verdict")
+    for gate in waived:
+        if gate not in needed_gates:
+            refuse(f"the Close comment names `Waived: {gate}`, but the close did not need that "
+                   "waiver; name only the gates it relied on")
 # On success with REASON completed, the one line printed is the Close comment's Merge commit.
 print(line_value(close[2], "Merge commit", HEX))
 sys.exit(0)

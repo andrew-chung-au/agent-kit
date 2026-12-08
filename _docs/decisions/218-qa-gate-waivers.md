@@ -1,0 +1,16 @@
+# Decision: the human may waive the Heavy second QA launch or the QA re-check for one issue, and `make issue-close` accepts the recorded waiver only when the Close comment names it
+
+Issue #218 (Heavy). The human approved this record in the Confirm comment on #218 (2026-12-07), copied here from the issue body.
+
+- **Decision:** a `Waiver: <gate> - <reason>` line in an owner `Orchestrator: Ruling` comment (#197), posted after the latest Engineer commit comment and QA verdict, waives `heavy-second-qa` or `qa-recheck` for that issue when the project's `WAIVABLE_GATES` setting lists that gate. `heavy-second-qa` applies to the effective tier #219 resolves, whether it comes from a `tier:heavy` label or an approved Heavy proposal. `make issue-close` accepts the waiver in place of the gate when the Close comment names it with `Waived: <gate>`, reading it with #197's `read_rulings` and reusing #219's settings import. At least one owner `QA:` PASS is always needed, and the labels, hash, effective tier and its resolution, protected-file and push rules, and #257's close checks can't be named.
+- **Reason:** on #196 the human judged QA done after three launches and waived the rest; the script had no way to accept that, so the human closed by hand and the record lives only in prose. Limiting waivers to two QA gates keeps the security rules out of reach; requiring the Close comment to name the waiver makes the close say what it relied on. Reading the effective tier means a Heavy-by-proposal issue gets the same gate as one carrying the label.
+- **Alternatives:**
+  - Keep closing by hand when a gate is waived: no change, but the close bypasses every check the script makes.
+  - A general waiver of any named gate: rejected, it would let a recorded line waive the label or protected-file rules.
+  - Only `heavy-second-qa`: smaller, but #196 itself would still need a hand close (its last fix had no re-check); the human chose both.
+  - Apply `heavy-second-qa` only to a `tier:heavy` label: rejected, it would leave a Heavy-by-proposal issue waivable on one PASS while the same issue with the label needs two.
+  - Waive by a setting (`HEAVY_SECOND_QA=off` as a ruling): rejected, that is the bound #197 refuses; a waiver is a one-off judgement with a reason, not a value.
+  - A waivable-gate list fixed in the script or in `settings.py`: rejected (human's answer 7), a project chooses it in `agent-kit.conf` through `WAIVABLE_GATES`.
+  - Count a waiver whenever it was posted: rejected, a waiver written at grooming would waive QA nobody had run yet.
+- **Trade-offs:** a waived `qa-recheck` closes an issue whose last commits QA hasn't seen, or whose latest verdict was a FAIL the Engineer then fixed; the Close comment's "not verified" text must say so (prose, not checked). A project chooses which of the two gates may be waived with `WAIVABLE_GATES`; a gate beyond those two needs an issue. The script checks recorded lines, not that the human said them. #257's close checks run after the checker and are never waived.
+- **Evidence:** #196 (ruling comments of 2026-11-20 05:45 and 07:34, and the Close comment); `agent-kit/scripts/issue-close.sh`; #197's grooming comment (the human's answers of 2026-11-20); `_docs/decisions/219-close-unproven-tier.md`; #257's close checks.
