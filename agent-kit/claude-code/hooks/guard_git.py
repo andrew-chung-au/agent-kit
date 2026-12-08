@@ -10,24 +10,34 @@ Blocks, with the reason and the allowed alternative:
 - `git commit -a` / `--all` (also in clusters such as `-am`, and prefixes such as `--al`)
 - skipping hooks: `--no-verify` and unambiguous prefixes such as `--no-ver`, and
   `git commit -n` (also in clusters such as `-nm`)
-- `git push`, except the opt-in push of the agent's own issue branch (below)
+- `git push`, except the opt-in push of the agent's own issue branch (below), and git's
+  plumbing pushes `git send-pack` and `git http-push` (#281, D-281-2)
 - merging a pull request: `gh pr merge` (also with options before `merge`, such as
   `gh pr -R o/r merge`, and with a redirection between or glued to the words, such as
   `gh pr 2>/dev/null merge` or `gh pr merge>out.txt`), a `gh api` call whose path ends in `/merge`
   (before any `?query` or `#fragment`), and a `gh api` call naming the GraphQL mutation
-  `mergePullRequest` or `enablePullRequestAutoMerge`, at any setting (only the human
-  merges into the default branch)
+  `mergePullRequest`, `enablePullRequestAutoMerge` or `enqueuePullRequest` (a merge
+  queue merges what it holds), at any setting (only the human merges into the default branch)
 - changing `core.hooksPath`, including `git -c core.hooksPath=...`,
   `git -c core.hooksPath ...` and `git --config-env=core.hooksPath=...`, in any case
+- a git alias defined in the command, whatever it runs (#281, D-281-1): `git -c alias.<name>=...`,
+  `git -calias.<name>=...`, `git --config-env alias.<name>=...` and
+  `git --config-env=alias.<name>=...`, in any case, also after other global options
 
 Finding the command (#264): in each simple command, the checks start from every word
 whose last path part is `git` or `gh`, not only from the first word, so a keyword or
 wrapper before it doesn't hide it: `time`, `if ...; then`, `do`, `{`, `!`, `coproc`,
 `nohup`, `exec`, `nice -n 5`, `timeout 5`, `env -i`, `sudo -u x`, `command -p`, `stdbuf`,
 `setsid`, `xargs`, `find -exec`, a redirection (`>x git push origin main`) or an
-assignment. Before the checks, `$'...'` is decoded as bash decodes ANSI-C quoting
-(hex, octal, `u` and `U` Unicode, control and letter escapes; decode_ansi_c) and
-`$"..."` is read as `"..."`, so `git $'push'` and its hex-escaped form are `git push`.
+assignment. A word whose last path part is `git-<sub>`, git's dashed program in its exec
+path (`/usr/lib/git-core/git-push`, `"$(git --exec-path)"/git-push`), is read as
+`git <sub>` (#281). The subcommand is the first word after git's global options, and
+the git 2.43 options that take the next word as their value read it that way: `-C`,
+`-c`, `--git-dir`, `--work-tree`, `--namespace`, `--attr-source`, `--config-env` and
+`--shallow-file` (so `git --attr-source HEAD push` is `git push`). Before the checks,
+`$'...'` is decoded as bash decodes ANSI-C quoting (hex, octal, `u` and `U` Unicode,
+control and letter escapes; decode_ansi_c) and `$"..."` is read as `"..."`, so
+`git $'push'` and its hex-escaped form are `git push`.
 Comments are read three ways, and the command is refused if any reading refuses
 (D-264-9): with every comment dropped; with an unquoted `#` comment dropped, as bash
 ignores it, until a `$(`, a backtick, a `${` or a `$[` has appeared outside single
@@ -36,10 +46,12 @@ text (an arithmetic command `((`, also `for ((`, a compound assignment `=(`, the
 word after `=~`, an extglob pattern such as `@(`, or an array subscript `a[`), after
 which comments are kept; and with no comment dropped, every `#` and the words after it
 checked as words, since bash may read a `#` as text in a place the guard doesn't know
-(F-264-10). The last reading is also taken on the text joined with every
-backslash-newline removed, comments or not (F-264-11). When it can't be parsed, as when
-a comment holds an apostrophe (`# it's`), it fails closed without refusing plain
-comments: the text from the first comment to the end gets the raw scan below, and the
+(F-264-10). Every reading is then taken again on the text joined as if no `#` started
+a comment (run_checks(), F-264-11): there every backslash-newline outside single quotes
+is removed, comments or not, and one inside single quotes stays, as bash keeps it. When
+it can't be parsed, as when a comment holds an apostrophe (`# it's`), it fails closed
+without refusing plain comments: the text from the first comment to the end gets the
+raw scan below, and the
 command is also read with only the comments whose quotes don't close dropped. When it
 can be parsed but a comment holds a quote (`'` or `"`), the whole text gets the raw scan
 (F-264-12, D-264-10): bash ignores the quotes in a real comment, but every reading pairs
@@ -54,9 +66,12 @@ single quotes and a backslash keep it literal, as in bash.
 Over-refused by design (#264, failing closed): a bare `git` or `gh` word followed by a
 forbidden subcommand as plain arguments, such as `echo git push origin main`,
 `man git push`, `rg git push`, `git log --grep git push` and `true &>x gh pr merge 5`
-(bash runs `true` with those words as arguments); a heredoc body line naming one, such
-as a commit message line `Refuse time git push origin main` or a backticked command in
-`git commit -F - <<'EOF'`, because heredoc bodies are read as commands; and a comment
+(bash runs `true` with those words as arguments); a `git-<sub>` word read as a command
+(#281), such as `man git-push` or `ls /usr/lib/git-core/git-push`; a harmless git alias
+defined in the command (D-281-1), such as `git -c alias.st=status st`; a heredoc body
+line naming one, such as a commit message line `Refuse time git push origin main` or a
+backticked command in `git commit -F - <<'EOF'`, because heredoc bodies are read as
+commands; and a comment
 naming a forbidden git or gh command, wherever it is (D-264-9), such as
 `true # git push origin main`, a comment line `# then git push origin main`,
 `x=$(date) # then git push origin main` or `(( n++ )) # then git push origin main`
@@ -88,13 +103,17 @@ Fails closed: invalid JSON, an unexpected payload, or an internal error exits 2 
 message. `claude-code/settings.json` registers the hook as
 `python3 .../guard_git.py || exit 2`, so a crash blocks instead of letting the command run.
 When the command cannot be parsed, a raw scan still blocks the high-risk patterns (`git
-push`, `gh pr merge`, a `gh api` `/merge` path, `--no-ver`, `git commit -n` alone or in a
-short cluster where `n` comes before any letter that takes a value, `core.hooksPath`,
-broad `git add`, `.env`), with or without a path (`/usr/bin/git`) or a backtick before
-`git` or `gh`. The raw scan can't trust quotes, so it also refuses a message naming such
-a flag, such as `git commit -m 'fix -n handling'`. It reads the joined text and also the
-text with every backslash-newline removed, since a quote that never closes (an apostrophe
-in a heredoc body, such as `don't`) stops the join for the rest of the command.
+push`, `git send-pack`, `git http-push`, a git alias defined in the command (`-c alias.`,
+`--config-env alias.`), `gh pr merge`, a `gh api` `/merge` path, `--no-ver`, `git commit -n`
+alone or in a short cluster where `n` comes before any letter that takes a value,
+`core.hooksPath`, broad `git add`, `.env`), with or without a path (`/usr/bin/git`) or a
+backtick before `git` or `gh`. It also reads the text with `git-<sub>` as `git <sub>`
+and with git's global options after a `git` word removed (#281), so
+`/usr/lib/git-core/git-push` and `git --attr-source HEAD push` match. The raw scan can't
+trust quotes, so it also refuses a message naming such a flag, such as
+`git commit -m 'fix -n handling'`. It reads the joined text and also the text with every
+backslash-newline removed, since a quote that never closes (an apostrophe in a heredoc
+body, such as `don't`) stops the join for the rest of the command.
 
 Agent push (opt-in, #257): a push is let through only when all of these hold:
 - `AGENT_KIT_PUSH=1` (the project opts in, for example in `.claude/settings.json` `env`);
@@ -128,11 +147,23 @@ against habits, not a security boundary.
 
 Known gaps (documented, not fixed; this docstring is the full list): commands in a
 string a shell runs later (`bash -c "git push"`, `sh -c`, `eval`, `env -S "..."`,
-`ssh host "..."`); scripts, aliases and shell functions defined elsewhere; a variable
-holding the command or a word of it (`$cmd`, `git $sub`) or the env file's name
-(`f=.env; cat $f`); globs such as `cat .e*`; a command that never names the env file but
-reads it, such as `cat *` in a folder that has one; `GIT_CONFIG_*` variables; in the raw
-scan of a command that can't be parsed, quoting read literally (`git $'push'` is not
+`ssh host "..."`); scripts and shell functions defined elsewhere, and git aliases
+defined outside the command, as in a git config file, including one `git config` sets
+earlier or in the same command (`git config alias.p push; git p origin main`; only a
+`-c alias.*` or `--config-env alias.*` definition is refused, #281); a variable holding
+the command or a word of it (`$cmd`, `git $sub`) or the env file's name
+(`f=.env; cat $f`); a substitution that supplies the command word, the subcommand, or
+an option or its value such as an alias definition or the `-c` before it
+(`$(echo git) push origin main`, `` `echo git` push origin main ``,
+`git $(echo push) origin main`, `git -c $(printf alias.p=push) p origin main`): the text
+inside it is checked as its own command, not what it prints; globs such as `cat .e*`; a
+command that never names the env file but reads it, such as `cat *` in a folder that
+has one; a broad add through pathspec magic, such as `git add ':(top)'`; `GIT_CONFIG_*`
+variables; the routes that set core.hooksPath without naming the key in a `git config`
+or `git -c` command (D-280-1): `git config include.path <file>` (or
+`git -c include.path=<file>`) with a file another command wrote that sets it, and
+`.git/config` edited with a file tool; in the raw scan of a command that can't be
+parsed, quoting read literally (`git $'push'` is not
 decoded there); so the F-264-12 forms whose forbidden word is quoted (D-264-10): when a
 quote in a real comment pairs with a later quote in every reading, the lines between get
 only that raw scan, so `"git" push origin main`, `git $'push' origin main`,
@@ -168,7 +199,17 @@ import subprocess
 import sys
 
 OPERATOR_CHARS = ";&|\n()"
-GIT_GLOBAL_OPTS_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace"}
+# The git 2.43 global options that take the next word as their value (#281 C3): the
+# usage text of git 2.43.0 (`git` with no arguments) and `git <option> <value> version`
+# run for each candidate. `--attr-source` and the undocumented `--shallow-file` are not in
+# the usage text; `--exec-path`, `--list-cmds` and `--super-prefix` take no separate value.
+GIT_GLOBAL_OPTS_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace",
+                              "--attr-source", "--config-env", "--shallow-file"}
+# git's own name for a dashed program in its exec path: `git-push` runs `git push` (#281).
+GIT_DASHED = "git-"
+# The git subcommands that push: `push`, and the plumbing `send-pack` and `http-push`
+# (#281 C10, D-281-2).
+PUSH_SUBCOMMANDS = ("push", "send-pack", "http-push")
 BROAD_ADD = {".", "./", "-A", "--all", "-u", "--update", ":/", "*", "--no-ignore-removal"}
 # Long options this guard checks. Git accepts any unambiguous prefix of a long option,
 # so `--no-ver` and `--al` must be read as `--no-verify` and `--all`.
@@ -186,6 +227,8 @@ COMMIT_N_REFUSED = ("Never skip git hooks (git commit -n). If a hook blocks you,
                     "ask the human.")
 HOOKS_PATH_REFUSED = "Don't change core.hooksPath: it switches off the kit's git hooks. Ask the human."
 BROAD_ADD_REFUSED = "Stage explicit paths only (git add path/to/file), never everything at once."
+ALIAS_REFUSED = ("Don't define a git alias in the command (git -c alias.<name>=... or "
+                 "--config-env alias.<name>=...); run the git command itself, or ask the human.")
 ENV_REFUSED = "don't open, print or copy `.env` files from the shell. Use `.env.example`, or ask the human."
 # What may come before `git` or `gh` in the raw scan (#264 C6, C7): a word break, a
 # backtick, and a path (`/usr/bin/`, `./`).
@@ -273,13 +316,18 @@ class CommitN:
 # Each runs in linear or near-linear time in the text's length (#264 fix 6): the hook runs
 # on every Bash call, and one that runs past the tool's hook timeout may let it through.
 RAW_RISK = (
-    (re.compile(RAW_START + r"git\s+push(?:[\s;&|()<>`]|$)", re.IGNORECASE), PUSH_REFUSED),
+    (re.compile(RAW_START + r"git\s+(?:push|send-pack|http-push)(?:[\s;&|()<>`]|$)", re.IGNORECASE),
+     PUSH_REFUSED),
+    # A git alias defined in the command (#281 C2, C9), the key in any case, with or
+    # without a space or a quote after `-c`, and `--config-env` with `=` or a space.
+    (re.compile(r"(?<![^\s;&|()<>`'\"])(?:-c[ \t]*|--config-env(?:=|[ \t]+))['\"]?(?i:alias\.)"),
+     ALIAS_REFUSED),
     # `<` and `>` count as word breaks too, so a redirection glued to `pr` or `merge` matches.
     (InOrder(RAW_START + r"gh(?=[\s<>])", r"(?<=[\s<>&])pr(?=[\s<>])",
              r"(?<=[\s<>&])merge(?=[\s;&|()<>`]|$)", flags=re.IGNORECASE),
      MERGE_REFUSED),
     (GhApiCall(r"/merge\b"), MERGE_REFUSED),
-    (GhApiCall(r"mergePullRequest|enablePullRequestAutoMerge"), MERGE_REFUSED),
+    (GhApiCall(r"mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest"), MERGE_REFUSED),
     (re.compile(r"--no-ver", re.IGNORECASE), NO_VERIFY_REFUSED),
     # `git commit -n` within one command (#264 C8).
     (CommitN(), COMMIT_N_REFUSED),
@@ -289,6 +337,23 @@ RAW_RISK = (
      BROAD_ADD_REFUSED),
     (re.compile(r"\.env(?!\.example)(?:$|[\s;&|)'\"])", re.IGNORECASE), ENV_REFUSED),
 )
+
+# The raw scan also reads the text with git's other spellings rewritten to `git <sub>`
+# (#281 C9), so RAW_RISK's patterns match them: a `git-` at the start of a word or after
+# a `/` becomes `git ` (`/usr/lib/git-core/git-push` reads as `.../git push`), and the
+# global options after a `git` word are removed, a value-taking one with its value
+# (`git --attr-source HEAD push` reads as `git push`). Each is one left-to-right pass with
+# nothing after the repeated group that can fail, so it runs in linear time.
+RAW_WORD = r"[^\s;&|()<>`]+"
+RAW_DASHED = re.compile(r"(?<![^\s;&|()<>`/])git-")
+RAW_GLOBAL_OPTIONS = re.compile(
+    r"(?<![^\s;&|()<>`/])(git)(?:[ \t]+(?:(?:%s)[ \t]+%s|-%s))+"
+    % ("|".join(re.escape(opt) for opt in sorted(GIT_GLOBAL_OPTS_WITH_VALUE)), RAW_WORD, RAW_WORD))
+
+
+def raw_simplified(text: str) -> str:
+    """`text` with `git-<sub>` read as `git <sub>` and git's global options removed."""
+    return RAW_GLOBAL_OPTIONS.sub(r"\1", RAW_DASHED.sub("git ", text))
 
 
 # The characters after which an unquoted `#` starts a word, and so a comment.
@@ -794,7 +859,16 @@ def command_name(word: str) -> str:
     return word.rsplit("/", 1)[-1]
 
 
-MERGE_MUTATIONS = re.compile(r"mergePullRequest|enablePullRequestAutoMerge", re.IGNORECASE)
+def starts_command(word: str) -> bool:
+    """True for a word the git and gh checks start from: its last path part is `git`, `gh`
+    or `git-<sub>`, git's dashed program for `git <sub>` (#281 C1)."""
+    name = command_name(word)
+    return name in ("git", "gh") or name.startswith(GIT_DASHED)
+
+
+# `enqueuePullRequest` adds a pull request to a merge queue, which merges it (#281 C6).
+MERGE_MUTATIONS = re.compile(r"mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest",
+                             re.IGNORECASE)
 
 
 def names_merge(word: str) -> bool:
@@ -887,29 +961,33 @@ def canonical_long(arg: str) -> str:
     return matches[0] if len(matches) == 1 else arg
 
 
+def global_config_step(tokens, i: int):
+    """Read the git global option at `tokens[i]`: (entry, j), where `entry` is the lowered
+    config entry it sets (`-c <entry>`, `-c<entry>`, `--config-env <entry>` or
+    `--config-env=<entry>`), else None, and the global options go on at `tokens[j]`; `j`
+    is None when `tokens[i]` isn't an option, which ends them."""
+    arg = tokens[i]
+    if arg in ("-c", "--config-env"):
+        return (tokens[i + 1] if i + 1 < len(tokens) else "").lower(), i + 2
+    if arg.startswith("--config-env="):
+        return arg.split("=", 1)[1].lower(), i + 1
+    if arg.startswith("-c"):
+        return arg[2:].lower(), i + 1
+    if arg in GIT_GLOBAL_OPTS_WITH_VALUE:
+        return None, i + 2
+    if not arg.startswith("-"):
+        return None, None
+    return None, i + 1
+
+
 def hooks_path_step(tokens, i: int):
     """Read the git global option at `tokens[i]` for hooks_path_override(): (True, None)
     when it sets core.hooksPath, (False, j) to go on at `tokens[j]`, or (False, None) when
     `tokens[i]` isn't an option, which ends the global options."""
-    arg = tokens[i]
-    if arg in ("-c", "--config-env"):
-        value = tokens[i + 1] if i + 1 < len(tokens) else ""
-        if value.lower().startswith("core.hookspath"):
-            return True, None
-        return False, i + 2
-    if arg.startswith("--config-env="):
-        if arg.split("=", 1)[1].lower().startswith("core.hookspath"):
-            return True, None
-        return False, i + 1
-    if arg.startswith("-c") and arg != "-c":
-        if arg[2:].lower().startswith("core.hookspath"):
-            return True, None
-        return False, i + 1
-    if arg in GIT_GLOBAL_OPTS_WITH_VALUE:
-        return False, i + 2
-    if not arg.startswith("-"):
-        return False, None
-    return False, i + 1
+    entry, j = global_config_step(tokens, i)
+    if entry is not None and entry.startswith("core.hookspath"):
+        return True, None
+    return False, j
 
 
 def hooks_path_override(tokens) -> bool:
@@ -962,7 +1040,7 @@ def check(sub: str, flags: int) -> str | None:
             return "Don't use git commit -a. Stage explicit paths with git add, then commit."
         if flags & FLAG_COMMIT_N:
             return COMMIT_N_REFUSED
-    if sub == "push":
+    if sub in PUSH_SUBCOMMANDS:
         return push_refused_reason()
     if sub == "config" and flags & FLAG_HOOKS_PATH and not flags & FLAG_GET:
         return HOOKS_PATH_REFUSED
@@ -972,9 +1050,10 @@ def check(sub: str, flags: int) -> str | None:
 class CommandTails:
     """What the git and gh checks find in each tail of one simple command (#264 fix 7).
 
-    The checks start from every word whose last path part is `git` or `gh`, not only the
-    first word, so a keyword, wrapper, redirection or assignment before it can't hide it
-    (#264, D-264-1 B). Each check reads only the words after its start, and reads them the
+    The checks start from every word whose last path part is `git`, `gh` or `git-<sub>`
+    (starts_command()), not only the first word, so a keyword, wrapper, redirection or
+    assignment before it can't hide it (#264, D-264-1 B). Each check reads only the words
+    after its start, and reads them the
     same way whatever came before, so one pass from the last word to the first records, for
     each position k, what each check finds in `tokens[k:]`; each start then costs a few
     lookups. Reading every tail on its own walked all the later words once per start:
@@ -992,12 +1071,16 @@ class CommandTails:
       merge_word[k]: a word at k or later names a `/merge` path or a merge mutation
       (names_merge()); a `gh api` call refuses when a word after its first `api` does.
     - hooks_path[k]: the git global options from k set core.hooksPath (hooks_path_step()).
+    - alias[k]: the git global options from k define a git alias (`alias.<name>`, in any
+      case; global_config_step()), refused whatever it runs (#281, D-281-1).
     - subcommand[k]: where the git subcommand is after the global options from k, a global
       option in GIT_GLOBAL_OPTS_WITH_VALUE taking the next word (len(tokens) if none).
     - flags[k]: the FLAG_ bits of the flags from k. The word after a message or file option
       (MESSAGE_OPTS) is its value, not a flag: `git commit -m "--no-verify"` mentions the
       flag in its message and isn't read as it. An attached value (`-mtext`,
       `--message=text`) is one word.
+    A start at a `git-<sub>` word (git's dashed program) is read as `git <sub>`: its
+    subcommand is `<sub>` and its flags start at the next word (#281 C1).
     The checks see only the words they are given: check_text also passes the words with
     redirections removed (segments_without_redirections), and forms the parser can't see,
     the Known gaps in the module docstring, still get past.
@@ -1012,6 +1095,7 @@ class CommandTails:
         self.next_api = [n] * (n + 2)
         self.merge_word = [False] * (n + 2)
         self.hooks_path = [False] * (n + 2)
+        self.alias = [False] * (n + 2)
         self.subcommand = [n] * (n + 2)
         self.flags = [0] * (n + 2)
         for k in range(n - 1, -1, -1):
@@ -1026,8 +1110,11 @@ class CommandTails:
             self.pr_merge[k] = (word == "pr" and merge_from[k + 1]) or self.pr_merge[k + 1]
             self.next_api[k] = k if word == "api" else self.next_api[k + 1]
             self.merge_word[k] = names_merge(word) or self.merge_word[k + 1]
-            found, j = hooks_path_step(tokens, k)
-            self.hooks_path[k] = found or (j is not None and self.hooks_path[j])
+            entry, j = global_config_step(tokens, k)
+            entry = entry or ""
+            self.hooks_path[k] = (entry.startswith("core.hookspath")
+                                  or (j is not None and self.hooks_path[j]))
+            self.alias[k] = entry.startswith("alias.") or (j is not None and self.alias[j])
             if word.startswith("-"):
                 self.subcommand[k] = self.subcommand[k + 2 if word in GIT_GLOBAL_OPTS_WITH_VALUE else k + 1]
             else:
@@ -1035,7 +1122,8 @@ class CommandTails:
             self.flags[k] = flag_bits(word) | self.flags[k + 2 if word in MESSAGE_OPTS else k + 1]
 
     def refusal(self, start: int, push_ok: bool) -> str | None:
-        """The reason to refuse the command that starts at `tokens[start]` (a git or gh word)."""
+        """The reason to refuse the command that starts at `tokens[start]` (a starts_command()
+        word)."""
         tokens, n = self.tokens, len(self.tokens)
         name = command_name(tokens[start])
         if name == "gh":
@@ -1044,8 +1132,14 @@ class CommandTails:
                 return MERGE_REFUSED
         if self.hooks_path[start + 1]:
             return HOOKS_PATH_REFUSED
+        if name.startswith(GIT_DASHED):
+            # git's dashed program (`git-push`) runs `git <sub>`; the push opt-in reads only
+            # the plain `git push` (#281 C1).
+            return check(name[len(GIT_DASHED):], self.flags[start + 1])
         if name != "git":
             return None
+        if self.alias[start + 1]:
+            return ALIAS_REFUSED
         sub = self.subcommand[start + 1]
         if sub >= n:
             return None
@@ -1056,8 +1150,8 @@ class CommandTails:
 
 def first_refusal(tokens, push_ok: bool) -> str | None:
     """The reason to refuse the first command in `tokens` (one simple command) that starts
-    at a `git` or `gh` word and is refused, else None (CommandTails)."""
-    starts = [i for i, token in enumerate(tokens) if command_name(token) in ("git", "gh")]
+    at a `git`, `gh` or `git-<sub>` word and is refused, else None (CommandTails)."""
+    starts = [i for i, token in enumerate(tokens) if starts_command(token)]
     if not starts:
         return None
     tails = CommandTails(tokens)
@@ -1082,8 +1176,12 @@ def raw_scan(command: str) -> None:
     # An unclosed quote (an apostrophe in a heredoc body) stops the join, so the scan
     # also reads the text with every backslash-newline removed (F-266-1). It only refuses.
     stripped = command.replace("\\\n", "")
+    texts = [command, stripped]
+    for text in (raw_simplified(command), raw_simplified(stripped)):
+        if text not in texts:
+            texts.append(text)
     for pattern, reason in RAW_RISK:
-        if pattern.search(command) or pattern.search(stripped):
+        if any(pattern.search(text) for text in texts):
             block(reason, raw=True)
 
 

@@ -85,7 +85,7 @@ Known gaps:
 - The owner's token can merge its own pull request through the API, and no ruleset can stop it. What stops it is the git guard's refusal of `gh pr merge`, `gh api .../merge` and a `gh api graphql` merge mutation (Claude Code, CodeBuddy and Antigravity), each layer's ask on `gh api`, and your review.
 - The guard checks the branch name, not where the push lands. `git push origin <branch>` follows the repository's `remote.origin.push` setting (a refspec such as `refs/heads/<branch>:refs/heads/main`) and the remote's URL, which the guard doesn't read. On GitHub the default-branch ruleset is the boundary for that; a repository without the rulesets has none.
 - OpenCode and Kiro run no guard, so there the push prompt is the only check of the marker and the branch.
-- The guard checks from every `git` or `gh` word, so keywords, wrappers, `$'...'` quoting, redirections and substitutions don't hide a command; a command in a string a shell runs later (`bash -c`, `eval`), a script, an alias or a variable still does. The full list of its gaps and over-refusals is the docstring of `claude-code/hooks/guard_git.py`.
+- The guard checks from every `git` or `gh` word, so keywords, wrappers, `$'...'` quoting, redirections and substitutions don't hide a command; git's dashed programs (`/usr/lib/git-core/git-push`), its global options and a git alias defined in the command don't either (#281). A command in a string a shell runs later (`bash -c`, `eval`), a script, a git alias defined outside the command (in a git config file) or a variable still does. The full list of its gaps and over-refusals is the docstring of `claude-code/hooks/guard_git.py`.
 
 ## Fallback: the human pushes the issue branch
 
