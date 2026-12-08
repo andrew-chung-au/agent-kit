@@ -1,0 +1,45 @@
+{
+  "issue": 281,
+  "logged": "2026-12-08T03:00Z",
+  "findings": [
+    {
+      "id": "F-281-2",
+      "impact": "M",
+      "effort": "S",
+      "scope": "out",
+      "criterion": "none",
+      "category": "defect",
+      "group": "guard-git-other-names",
+      "related": "#283",
+      "recommendation": "Have the PM file a follow-up for the human: refuse `git subtree push` with the push message, as D-281-2 did for `send-pack` and `http-push`, or name it in Known gaps; check git's remote helpers (`git remote-https` with a `push` line on stdin) in the same issue.",
+      "what": "`git subtree push --prefix=<dir> <remote> <branch>` pushes: the installed /usr/lib/git-core/git-subtree runs `git push \"$repository\" \"$localrev\":\"refs/heads/$remoteref\"` (line 1086) in its own process, which the guard never sees. The guard reads the subcommand `subtree` and allows it, and the Known gaps list doesn't name it. It is a push under another command, the class D-281-2 answered with \"refuse\". The same holds at a27e9a0. A remote helper fed a `push` command on stdin (`printf 'push refs/heads/x:refs/heads/main\\n\\n' | git remote-https origin <url>`) is also allowed by the guard; whether it pushes was not tried with real git (it needs a reachable https remote).",
+      "how_found": "Read /usr/lib/git-core/git-subtree (search for `git push`); .scratch/qa281/probe.py cases remote-https and dashed-remote-https (exit 0); no push was run."
+    },
+    {
+      "id": "F-281-3",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "C3",
+      "category": "defect",
+      "group": "guard-option-list-source",
+      "related": "none",
+      "recommendation": "none, because QA read git.c at v2.43.0 and the guard's list matches it exactly, so only the comment's naming of the source differs from C3's wording.",
+      "what": "C3 asks the Engineer's comment to name the git documentation read for the option list (the OPTIONS section of `git help git` for 2.43, or `git.c`). The comment names git 2.43.0's usage text plus a per-option probe instead, since the man page isn't installed and `git.c` wasn't reachable for the Engineer. QA fetched https://raw.githubusercontent.com/git/git/v2.43.0/git.c and read handle_options(): the options that take the next word are exactly `--git-dir`, `--namespace`, `--work-tree`, `-c`, `--config-env`, `--shallow-file`, `-C` and `--attr-source`, which is GIT_GLOBAL_OPTS_WITH_VALUE (guard_git.py lines 179-180); `--exec-path` and `--list-cmds` take only an attached `=` value. The substance of C3 is met.",
+      "how_found": "Read the Engineer's comment; read git.c v2.43.0 handle_options() (fetched); compared with GIT_GLOBAL_OPTS_WITH_VALUE."
+    },
+    {
+      "id": "F-281-4",
+      "impact": "L",
+      "effort": "S",
+      "scope": "out",
+      "criterion": "none",
+      "category": "defect",
+      "group": "guard-git-other-names",
+      "related": "#283",
+      "recommendation": "Name in the docstring's Known gaps that git run under any other name gets past: a link or copy of the git binary with another basename (`ln -s /usr/bin/git g; ./g push origin main`), and on a case-insensitive filesystem (macOS default) a differently cased name such as `GIT push` or `.../Git-Push`; or let the human decide in a follow-up whether to refuse more.",
+      "what": "The new docstring and CHANGELOG say git \"run under another name\" is now refused, but only the names `git` and `git-<sub>` (exact case) are read. Real git 2.43 runs as plain git under any basename that doesn't start with `git-` (a symlink named `notgit` ran `notgit version`, exit 0), so `ln -s /usr/bin/git .scratch/g; .scratch/g push origin main` exits 0 at the guard, and so do `GIT push origin main` and `/usr/lib/git-core/Git-Push origin main` (which run git only where the filesystem ignores case; not tried on macOS here). The Known gaps list (\"the full list\") doesn't name either form. The same holds at a27e9a0, so #281 did not cause it; it only narrows what \"another name\" covers.",
+      "how_found": ".scratch/qa281b/probe.py (guard as a subprocess on JSON input; real git only as `version` through a throwaway symlink under .scratch/qa281b/link, removed after)."
+    }
+  ]
+}
