@@ -40,6 +40,19 @@
       "recommendation": "Name in the docstring's Known gaps that git run under any other name gets past: a link or copy of the git binary with another basename (`ln -s /usr/bin/git g; ./g push origin main`), and on a case-insensitive filesystem (macOS default) a differently cased name such as `GIT push` or `.../Git-Push`; or let the human decide in a follow-up whether to refuse more.",
       "what": "The new docstring and CHANGELOG say git \"run under another name\" is now refused, but only the names `git` and `git-<sub>` (exact case) are read. Real git 2.43 runs as plain git under any basename that doesn't start with `git-` (a symlink named `notgit` ran `notgit version`, exit 0), so `ln -s /usr/bin/git .scratch/g; .scratch/g push origin main` exits 0 at the guard, and so do `GIT push origin main` and `/usr/lib/git-core/Git-Push origin main` (which run git only where the filesystem ignores case; not tried on macOS here). The Known gaps list (\"the full list\") doesn't name either form. The same holds at a27e9a0, so #281 did not cause it; it only narrows what \"another name\" covers.",
       "how_found": ".scratch/qa281b/probe.py (guard as a subprocess on JSON input; real git only as `version` through a throwaway symlink under .scratch/qa281b/link, removed after)."
+    },
+    {
+      "id": "F-281-6",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "C8",
+      "category": "defect",
+      "group": "guard-known-gaps-pointer",
+      "related": "F-281-1",
+      "recommendation": "Bring the #281 CHANGELOG entry and the environments.md guard line in line with the corrected docstring in #283 or the next kit change: say only a `-c alias.*` or `--config-env alias.*` definition is refused, that an alias `git config` sets (also in the same command) still gets past, and that the substitution gap covers an option or its value.",
+      "what": "141e425 corrected the docstring for F-281-1 and F-281-5, but the summaries #281 added still carry the old wording. agent-kit/CHANGELOG.md line 61 says \"any git alias defined in the command is refused\" and \"Known gaps now also name a substitution that supplies the command word or subcommand\"; agent-kit/environments.md line 88 says \"a git alias defined in the command\" doesn't hide a command. `git config alias.p push; git p origin main` is an alias defined in the command and exits 0, and the CHANGELOG's substitution list misses the option form. D-281-3 q2=A scoped the fix to the docstring, so this is logged, not failed.",
+      "how_found": "Searched agent-kit/ for \"alias\" after reading the diff; probed the forms with .scratch/qa281d/check.py."
     }
   ]
 }
