@@ -148,18 +148,22 @@ against habits, not a security boundary.
 Known gaps (documented, not fixed; this docstring is the full list): commands in a
 string a shell runs later (`bash -c "git push"`, `sh -c`, `eval`, `env -S "..."`,
 `ssh host "..."`); scripts and shell functions defined elsewhere, and git aliases
-defined outside the command, as in a git config file (one defined in the command is
-refused, #281); a variable holding the command or a word of it (`$cmd`, `git $sub`) or
-the env file's name (`f=.env; cat $f`); a substitution that supplies the command word or
-the subcommand (`$(echo git) push origin main`, `` `echo git` push origin main ``,
-`git $(echo push) origin main`): the text inside it is checked as its own command, not
-what it prints; globs such as `cat .e*`; a command that never names the env file but
-reads it, such as `cat *` in a folder that has one; a broad add through pathspec magic,
-such as `git add ':(top)'`; `GIT_CONFIG_*` variables; the routes that set core.hooksPath
-without naming the key in a `git config` or `git -c` command (D-280-1): `git config
-include.path <file>` (or `git -c include.path=<file>`) with a file another command wrote
-that sets it, and `.git/config` edited with a file tool; in the raw
-scan of a command that can't be parsed, quoting read literally (`git $'push'` is not
+defined outside the command, as in a git config file, including one `git config` sets
+earlier or in the same command (`git config alias.p push; git p origin main`; only a
+`-c alias.*` or `--config-env alias.*` definition is refused, #281); a variable holding
+the command or a word of it (`$cmd`, `git $sub`) or the env file's name
+(`f=.env; cat $f`); a substitution that supplies the command word, the subcommand, or
+an option or its value such as an alias definition or the `-c` before it
+(`$(echo git) push origin main`, `` `echo git` push origin main ``,
+`git $(echo push) origin main`, `git -c $(printf alias.p=push) p origin main`): the text
+inside it is checked as its own command, not what it prints; globs such as `cat .e*`; a
+command that never names the env file but reads it, such as `cat *` in a folder that
+has one; a broad add through pathspec magic, such as `git add ':(top)'`; `GIT_CONFIG_*`
+variables; the routes that set core.hooksPath without naming the key in a `git config`
+or `git -c` command (D-280-1): `git config include.path <file>` (or
+`git -c include.path=<file>`) with a file another command wrote that sets it, and
+`.git/config` edited with a file tool; in the raw scan of a command that can't be
+parsed, quoting read literally (`git $'push'` is not
 decoded there); so the F-264-12 forms whose forbidden word is quoted (D-264-10): when a
 quote in a real comment pairs with a later quote in every reading, the lines between get
 only that raw scan, so `"git" push origin main`, `git $'push' origin main`,
