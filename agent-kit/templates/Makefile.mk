@@ -149,6 +149,16 @@ kit-feedback: ## Write a read-only feedback bundle under .scratch/ from a projec
 dup-report: ## Report repeated sentences and decision keys with differing status in the docs (read-only; never a gate)
 	@python3 -B _docs/agent-kit/scripts/dup-report.py --exclude .scratch/ --exclude _session-summaries/ .
 
+# --- When a change edits the kit's docs (procedures/writing-kit-docs.md) ---------
+# Read-only. BASE is checked as verify checks it (no $); ROLE is one word from the list.
+# At least one of the two is needed; with both, it prints both reports.
+
+doc-words: ## Word counts of the kit docs: the delta since BASE, or what a ROLE's launch loads: make doc-words BASE=<commit> | ROLE=<pm|engineer|qa>
+	$(if $(or $(value BASE),$(value ROLE)),,$(error Usage: make doc-words BASE=<commit> | ROLE=<pm|engineer|qa>))
+	$(if $(findstring $$,$(value BASE)),$(error Usage: make doc-words BASE=<commit> | ROLE=<pm|engineer|qa> - BASE must not contain $$))
+	$(if $(value ROLE),$(if $(and $(filter 1,$(words $(value ROLE))),$(filter pm engineer qa,$(value ROLE))),,$(error Usage: make doc-words BASE=<commit> | ROLE=<pm|engineer|qa> - ROLE is pm, engineer or qa)))
+	@python3 -B _docs/agent-kit/scripts/doc-words.py --base="$$BASE" --role="$$ROLE"
+
 # --- When the project keeps the permission log (procedures/permission-log.md) ---
 
 # Both targets follow the validation rule above. permission-report passes SINCE on and the

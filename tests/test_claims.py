@@ -284,6 +284,113 @@ class TemplateFilesTest(KitCase):
             self.assertIn(f"templates/{name}", out)
 
 
+PROCESS_MD = """\
+# Process
+
+## Tiers
+
+- **Heavy gates.** Two launches.
+  - **Second QA launch.** The close counts them.
+
+## Lifecycle
+
+1. Pick.
+2. Groom.
+6. On FAIL, route.
+   - nested item
+7. On PASS.
+
+## Fallback: the human pushes
+
+Text.
+"""
+
+
+class SectionReferenceTest(KitCase):
+    """Check 4 (#287 C9): `file.md`, Section references resolve."""
+
+    def setUp(self):
+        super().setUp()
+        self.write("process.md", PROCESS_MD)
+
+    def test_heading_bold_label_and_lifecycle_step_pass(self):
+        self.write("team/qa.md", "See `process.md`, Tiers. See `process.md`, Heavy gates; and "
+                                 "(`process.md`, Second QA launch) and `process.md`, Lifecycle step 6.\n"
+                                 "Also `_docs/agent-kit/process.md`, Lifecycle step 2, and `process.md`, Fallback.\n")
+        out = self.assert_passes()
+        self.assertIn("6 section references", out)
+
+    def test_a_missing_section_is_refused(self):
+        self.write("team/qa.md", "Intro.\nSee `process.md`, Nope here.\n")
+        self.assert_fails("agent-kit/team/qa.md:2: reference `process.md`, Nope here: no heading, bold label or "
+                          "Lifecycle step called Nope here in process.md")
+
+    def test_a_missing_lifecycle_step_is_refused(self):
+        self.write("team/qa.md", "See `process.md`, Lifecycle step 5.\n")
+        self.assert_fails("agent-kit/team/qa.md:1: reference `process.md`, Lifecycle step 5: no heading")
+
+    def test_a_missing_file_is_refused(self):
+        self.write("team/qa.md", "See `procedures/missing.md`, Tiers.\n")
+        self.assert_fails("agent-kit/team/qa.md:1: reference `procedures/missing.md`, Tiers: no such kit file")
+
+    def test_a_reference_to_its_own_file_is_refused(self):
+        self.write("team/qa.md", "## Intro\n\nSee `team/qa.md`, Intro.\n")
+        self.assert_fails("agent-kit/team/qa.md:3: reference `team/qa.md`, Intro names the file it is written in")
+
+    def test_a_bare_file_reads_entry_is_refused(self):
+        self.write("team/qa.md", "QA.\n\n**Reads** (sections):\n- `process.md`, Tiers\n- `process.md`\n\nBody.\n")
+        self.assert_fails("agent-kit/team/qa.md:5: Reads entry names `process.md` without a section")
+
+    def test_a_reads_entry_with_a_section_passes(self):
+        self.write("team/qa.md", "QA.\n\n**Reads** (sections):\n- `process.md`, Tiers\n\nBody `process.md` here.\n")
+        self.assert_passes()
+
+    def test_agents_md_project_files_and_prose_are_skipped(self):
+        self.write("team/qa.md", "See `AGENTS.md`, Issues. See `_docs/specs.md`, Goals. See `.claude/x.md`, Y.\n"
+                                 "See `process.md`, then the rest. A list `process.md`, `customizing.md`.\n"
+                                 "Write it as `` `file.md`, Section ``. A placeholder `team/<role>.md`, Reads.\n"
+                                 "```\nSee `process.md`, Nope.\n```\n")
+        self.assert_passes()
+
+
+class DocLineTest(KitCase):
+    """Check 5 (#287 C13): a script's Doc: line names a section that names the script."""
+
+    def setUp(self):
+        super().setUp()
+        self.write("process.md", PROCESS_MD.replace("The close counts them.", "`make issue-close` counts them."))
+        self.write("templates/Makefile.mk", MAKEFILE_MK + "issue-close: ## Close\n\t@bash scripts/issue-close.sh\n")
+
+    def test_resolving_doc_lines_pass(self):
+        self.write("scripts/issue-close.sh", "#!/bin/sh\n# Close.\n# Doc: `process.md`, Second QA launch\nexit 0\n")
+        self.write("scripts/check-claims.py", '"""Claims.\n\nDoc: `process.md`, Tiers\n"""\n')
+        self.write("scripts/doc-words.py", "#!/usr/bin/env python3\n# Doc: `process.md`, Tiers\n")
+        self.write("process.md", PROCESS_MD.replace("Two launches.", "Two launches; check-claims.py and doc-words.py.")
+                   .replace("The close counts them.", "`make issue-close` counts them."))
+        out = self.assert_passes()
+        self.assertIn("3 Doc: lines", out)
+
+    def test_an_unresolved_doc_line_is_refused(self):
+        self.write("scripts/issue-close.sh", "#!/bin/sh\n# Doc: `process.md`, Nope\n")
+        self.assert_fails("scripts/issue-close.sh:2: Doc: reference `process.md`, Nope: no heading")
+
+    def test_a_section_that_does_not_name_the_script_is_refused(self):
+        self.write("scripts/issue-close.sh", "#!/bin/sh\n# Doc: `process.md`, Fallback\n")
+        self.assert_fails("scripts/issue-close.sh:2: Doc: section Fallback of process.md does not mention "
+                          "issue-close.sh or make issue-close")
+
+    def test_a_required_script_with_no_doc_line_is_refused(self):
+        for name in ("issue-close.sh", "check-claims.py", "doc-words.py"):
+            with self.subTest(name=name):
+                self.write(f"scripts/{name}", "#!/bin/sh\n# No doc line here.\necho '# Doc: `process.md`, Tiers'\n")
+                self.assert_fails(f"scripts/{name}: no `Doc:` line in its header comment")
+                (self.kit / "scripts" / name).unlink()
+
+    def test_another_script_needs_no_doc_line(self):
+        self.write("scripts/other.sh", "#!/bin/sh\necho hi\n")
+        self.assert_passes()
+
+
 class RealKitTest(unittest.TestCase):
     def test_every_loose_template_has_a_blueprints_row(self):
         kit = REPO / "agent-kit"

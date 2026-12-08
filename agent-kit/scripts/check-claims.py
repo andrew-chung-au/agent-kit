@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Claims check: fail when the kit's docs promise something the kit doesn't ship.
 
+Doc: `procedures/writing-kit-docs.md`, Checks and grading
+
 Run from the repo root as part of `make test`, or directly:
     python3 -B agent-kit/scripts/check-claims.py [--kit <kit folder>]
 
 It reads every Markdown file under the kit folder (default: the folder above
-this script) and nothing outside it. Only inline code spans and fenced code
-blocks are read; prose is never a claim. Three checks:
+this script), and the header comments of the scripts in its scripts/ folder,
+and nothing outside it. For checks 1 to 3, only inline code spans and fenced
+code blocks are read; prose is never a claim. Five checks:
 
 1. Make targets. In code, the target of `make` is the first bare token after
    skipping VAR=value (including GNU Make's dotted special variables such as
@@ -41,12 +44,45 @@ blocks are read; prose is never a claim. Three checks:
    names a path inside it. So a directory row covers new files inside it,
    but a new module or first-level directory without a row fails.
 
+4. Section references (#287). A reference is an inline code span naming a
+   `.md` path, then a comma, a space and a section name starting with a
+   capital letter, outside fenced code and outside double-backtick spans:
+   `process.md`, Tiers. The name runs to the first ( ) [ ] ; : . , | " or
+   backtick. The path resolves as in check 2 and must be a file; the section
+   must be one of the file's headings or bold run-in labels (a line, or a
+   list item, that starts with **...**; a trailing . or : is dropped),
+   compared without case, where a name `Fallback: the human pushes` also
+   answers to its part before the colon, `Fallback`; or `Lifecycle step <n>` where the file's
+   `## Lifecycle` has a numbered item n. Refused as well: a reference to the
+   file it is written in (within a file, write the section alone), and an
+   entry of a role file's Reads list (a team/ doc's `**Reads**` line and the
+   list under it) that names a `.md` file without a section. Skipped: spans
+   with the placeholder marks of check 2, and project files that aren't in
+   the kit: `AGENTS.md`, and paths under `_docs/` (other than
+   `_docs/agent-kit/`) or starting with `.`. A section starting lower case
+   or with a quote is prose, not a reference.
+
+5. Doc lines (#287). Each `Doc: `<file>.md`, <Section>` line in the header
+   comment of a scripts/ file (the leading `#` lines of a shell script; the
+   leading `#` lines and module docstring of a Python script) must resolve as
+   in check 4, and that section must mention the script's file name or
+   `make <target>` for a target whose recipe in a templates/*.mk file runs it.
+   issue-close.sh, check-claims.py and doc-words.py, when present, must have
+   at least one Doc: line.
+
+A section is its heading or bold label line through the line before the next
+heading of the same or a higher level; a list-item label ends at the next
+line indented no deeper than its item; a paragraph label ends at the next
+label no deeper than it, or at a blank line followed by a plain paragraph no
+deeper than it; `Lifecycle step <n>` ends at the next unindented line.
+
 Prints `doc:line: claim` for each failure and exits 1, or prints one pass line.
 Standard library only.
 """
 from __future__ import annotations
 
 import argparse
+import ast
 import os
 import re
 import sys
@@ -179,6 +215,249 @@ def path_exists(candidate: Path, want_dir: bool) -> bool:
     return candidate.is_dir() if want_dir else candidate.exists()
 
 
+REF = re.compile(r"`([^`\s]+\.md)`, ([A-Z][^`()\[\];:.,|\"\n]*)")
+DOUBLE_SPAN = re.compile(r"``.*?``")
+LABEL = re.compile(r"^( *)([-*+] +|\d+\. +)?\*\*([^*]+?)\*\*")
+STEP = re.compile(r"^(\d+)\. ")
+LIFECYCLE_REF = re.compile(r"^Lifecycle step (\d+)$")
+PROJECT_FILES = ("AGENTS.md",)
+DOC_LINE = re.compile(r"^\s*#?\s*Doc: (`[^`]+`, .*?)\s*$")
+DOC_REQUIRED = ("issue-close.sh", "check-claims.py", "doc-words.py")
+
+
+def fold(name: str) -> str:
+    return " ".join(name.split()).casefold()
+
+
+def prose_lines(text: str):
+    """Yield (index, line) for every line outside fenced code, 0-based."""
+    fence = None
+    for index, line in enumerate(text.splitlines()):
+        match = FENCE.match(line)
+        if fence:
+            if match and match.group(1)[0] == fence[0] and len(match.group(1)) >= len(fence):
+                fence = None
+            continue
+        if match:
+            fence = match.group(1)
+            continue
+        yield index, line
+
+
+def indent_of(line: str) -> int:
+    return len(line) - len(line.lstrip(" "))
+
+
+def outline(text: str):
+    """Return [(name, start, end)] for every heading, bold label and Lifecycle step; end is exclusive.
+
+    The span rules are in the module docstring. A label inside fenced code is not a label.
+    """
+    lines = text.splitlines()
+    prose = dict(prose_lines(text))
+    marks = []  # (index, kind, level, name)
+    lifecycle = None
+    for index in sorted(prose):
+        line = prose[index]
+        heading = HEADING.match(line)
+        if heading:
+            level = len(line.lstrip()) - len(line.lstrip().lstrip("#"))
+            marks.append((index, "heading", level, heading.group(1)))
+            lifecycle = index if heading.group(1).strip() == "Lifecycle" and level == 2 else None
+            continue
+        label = LABEL.match(line)
+        if label:
+            kind = "item" if label.group(2) else "para"
+            name = label.group(3).strip().rstrip(".:").strip()
+            marks.append((index, kind, len(label.group(1)), name))
+        if lifecycle is not None:
+            step = STEP.match(line)
+            if step:
+                marks.append((index, "step", 0, "Lifecycle step " + step.group(1)))
+    result = []
+    for index, kind, level, name in marks:
+        result.append((name, index, section_end(lines, prose, index, kind, level)))
+    return result
+
+
+def section_end(lines, prose, start, kind, level):
+    total = len(lines)
+    for index in range(start + 1, total):
+        line = lines[index]
+        if index not in prose:
+            continue  # fenced code belongs to the section it sits in
+        heading = HEADING.match(line)
+        if heading:
+            this = len(line.lstrip()) - len(line.lstrip().lstrip("#"))
+            if kind != "heading" or this <= level:
+                return index
+            continue
+        if not line.strip():
+            continue
+        depth = indent_of(line)
+        if kind in ("item", "step") and depth <= level:
+            return index
+        if kind == "para":
+            label = LABEL.match(line)
+            if label and depth <= level:
+                return index
+            previous = lines[index - 1] if index > 0 else ""
+            plain = not re.match(r"^ *([-*+] |\d+\. |\|)", line)
+            if not previous.strip() and plain and depth <= level and not label:
+                return index
+    return total
+
+
+def find_section(text: str, name: str):
+    """Return (start, end) of the first section called name, or None."""
+    want = fold(name)
+    for found, start, end in outline(text):
+        if want in (fold(found), fold(found.split(": ", 1)[0])):
+            return start, end
+    return None
+
+
+def section_text(text: str, name: str):
+    span = find_section(text, name)
+    if span is None:
+        return None
+    return "\n".join(text.splitlines()[span[0]:span[1]])
+
+
+def project_file(path: str) -> bool:
+    """A project file outside the kit: never resolved by check 4."""
+    if path.rsplit("/", 1)[-1] in PROJECT_FILES and not path.startswith(ROOT_PREFIXES):
+        return True
+    return path.startswith(".") or (path.startswith("_docs/") and not path.startswith("_docs/agent-kit/"))
+
+
+def resolve_reference(path: str, section: str, doc: Path, kit: Path):
+    """Return (problem or None, target file or None) for one reference written in doc."""
+    found = [c for c in resolve(path, doc, kit) if c.is_file()]
+    if not found:
+        return f"reference `{path}`, {section}: no such kit file", None
+    target = found[0]
+    if target.resolve() == doc.resolve():
+        return (f"reference `{path}`, {section} names the file it is written in; "
+                f"within a file, write the section alone"), target
+    if find_section(target.read_text(encoding="utf-8"), section) is None:
+        return (f"reference `{path}`, {section}: no heading, bold label or Lifecycle step "
+                f"called {section} in {path}"), target
+    return None, target
+
+
+def references(line: str):
+    """Yield (path, section) for every reference on one prose line."""
+    for match in REF.finditer(DOUBLE_SPAN.sub("", line)):
+        path, section = match.group(1), match.group(2).strip()
+        if any(mark in path for mark in PATH_SKIP) or project_file(path):
+            continue
+        yield path, section
+
+
+def reads_list(lines):
+    """Return [(index, line)] of the Reads list's entries in a role file, or []."""
+    for index, line in enumerate(lines):
+        if line.startswith("**Reads**"):
+            entries = []
+            for number in range(index + 1, len(lines)):
+                if not lines[number].strip():
+                    if entries:
+                        break
+                    continue
+                if not lines[number].startswith("- "):
+                    break
+                entries.append((number, lines[number]))
+            return entries
+    return []
+
+
+def check_references(kit: Path, failures: list, counts: dict):
+    for doc in sorted(kit.rglob("*.md")):
+        if any(part in IGNORED_NAMES for part in doc.parts):
+            continue
+        label = doc_label(doc, kit)
+        text = doc.read_text(encoding="utf-8")
+        for index, line in prose_lines(text):
+            for path, section in references(line):
+                counts["references"] += 1
+                problem, _ = resolve_reference(path, section, doc, kit)
+                if problem:
+                    failures.append(f"{label}:{index + 1}: {problem}")
+        if doc.parent.name != "team":
+            continue
+        for index, line in reads_list(text.splitlines()):
+            named = {match.group(1) for match in REF.finditer(line)}
+            for span in INLINE.finditer(line):
+                code = span.group(2).strip()
+                if code.endswith(".md") and code not in named:
+                    failures.append(f"{label}:{index + 1}: Reads entry names `{code}` without a section; "
+                                    f"write it as `{code}`, <Section>")
+
+
+def header_lines(script: Path):
+    """The header comment of a script as [(line number, line)]: its leading # lines, and for
+    Python the module docstring's lines too."""
+    lines = script.read_text(encoding="utf-8", errors="replace").splitlines()
+    end = 0
+    while end < len(lines) and (lines[end].startswith("#") or not lines[end].strip()):
+        end += 1
+    if script.suffix == ".py":
+        try:
+            body = ast.parse("\n".join(lines)).body
+        except (SyntaxError, ValueError):
+            body = []
+        first = body[0] if body else None
+        if (isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant)
+                and isinstance(first.value.value, str)):
+            end = max(end, first.end_lineno or 0)
+    return list(enumerate(lines[:end], 1))
+
+
+def script_targets(kit: Path, name: str):
+    """The make targets whose recipe in a kit templates/*.mk file runs scripts/<name>."""
+    found = set()
+    for makefile in sorted((kit / "templates").glob("*.mk")):
+        target = None
+        for line in makefile.read_text(encoding="utf-8").splitlines():
+            if not line.startswith(("\t", " ", "#")) and line.strip():
+                match = TARGET_LINE.match(line)
+                target = match.group(1).split()[0] if match else None
+            elif line.startswith("\t") and target and f"scripts/{name}" in line:
+                found.add(target)
+    return found
+
+
+def check_doc_lines(kit: Path, failures: list, counts: dict):
+    folder = kit / "scripts"
+    if not folder.is_dir():
+        return
+    for script in sorted(folder.iterdir()):
+        if not script.is_file() or script.suffix not in (".sh", ".py"):
+            continue
+        label = doc_label(script, kit)
+        lines = [(n, DOC_LINE.match(line)) for n, line in header_lines(script)]
+        docs = [(n, m.group(1)) for n, m in lines if m]
+        if not docs and script.name in DOC_REQUIRED:
+            failures.append(f"{label}: no `Doc:` line in its header comment naming the doc section it enforces")
+        targets = script_targets(kit, script.name)
+        for number, value in docs:
+            counts["doc_lines"] += 1
+            match = REF.fullmatch(value) or REF.match(value)
+            if not match:
+                failures.append(f"{label}:{number}: `Doc:` line is not `<file>.md`, <Section>: {value}")
+                continue
+            path, section = match.group(1), match.group(2).strip()
+            problem, target = resolve_reference(path, section, script, kit)
+            if problem:
+                failures.append(f"{label}:{number}: Doc: {problem}")
+                continue
+            body = section_text(target.read_text(encoding="utf-8"), section) or ""
+            if script.name not in body and not any(f"make {t}" in body for t in targets):
+                named = " or ".join([script.name] + [f"make {t}" for t in sorted(targets)])
+                failures.append(f"{label}:{number}: Doc: section {section} of {path} does not mention {named}")
+
+
 def check_docs(kit: Path, failures: list, counts: dict):
     base_targets = makefile_targets(kit / "templates" / "Makefile.mk")
     for doc in sorted(kit.rglob("*.md")):
@@ -293,16 +572,19 @@ def main(argv=None) -> int:
         print(f"claims: FAIL. {kit} has no templates/Makefile.mk", file=sys.stderr)
         return 1
     failures: list = []
-    counts = {"docs": 0, "targets": 0, "paths": 0, "installable": 0}
+    counts = {"docs": 0, "targets": 0, "paths": 0, "installable": 0, "references": 0, "doc_lines": 0}
     check_docs(kit, failures, counts)
     check_coverage(kit, failures, counts)
+    check_references(kit, failures, counts)
+    check_doc_lines(kit, failures, counts)
     if failures:
         for failure in failures:
             print(failure)
         print(f"claims: FAIL ({len(failures)} unshipped claim(s))")
         return 1
     print(f"claims: OK ({counts['docs']} docs, {counts['targets']} make targets, "
-          f"{counts['paths']} kit paths, {counts['installable']} installable paths covered)")
+          f"{counts['paths']} kit paths, {counts['installable']} installable paths covered, "
+          f"{counts['references']} section references, {counts['doc_lines']} Doc: lines)")
     return 0
 
 

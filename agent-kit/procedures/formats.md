@@ -4,7 +4,7 @@ The fixed fields every role writes, so whoever needs one fact reads one line. Th
 
 ## The line rule
 
-Every field is `<Label>: <value>` alone on its line from column 1, as in "Lines scripts read" of `_docs/agent-kit/procedures/orchestrator-comments.md`: the label worded exactly, case included; one space after the colon; a value that is one line and not empty. No indent, no list marker. A line ending in CRLF reads as LF; a file starting with a byte order mark is refused. Grade letters are those of `_docs/agent-kit/customizing.md`.
+Every field is `<Label>: <value>` alone on its line from column 1, as in "Lines scripts read" of `_docs/agent-kit/procedures/orchestrator-comments.md`: the label worded exactly, case included; one space after the colon; a value that is one line and not empty. No indent, no list marker. A line ending in CRLF reads as LF; a file starting with a byte order mark is refused. Grade letters, and the Test and tie-break rule that choose one, are in `customizing.md`, Grades.
 
 A recommendation is never empty. `none` is allowed only as `none, because <reason>`.
 
@@ -97,15 +97,15 @@ QA reads the list first and names any disagreement on its own `Criteria` line (`
 One per problem QA or a sweep finds, inside a QA comment and as the text form of a findings-log entry: eleven lines, in this order.
 
 - `Id:` `F-<issue>-<n>`, n from 1 with no leading zero, unique in the file; a second QA launch continues the numbering
-- `Impact:` `L`, `M` or `C`
-- `Effort:` `S`, `R` or `E`
+- `Impact:` `L`, `M` or `C`: the level whose Test the finding meets (`customizing.md`, Grades), the higher one when unsure
+- `Effort:` `S`, `R` or `E`: the level whose Test the fix meets (`customizing.md`, Grades), the lower one when unsure
 - `Scope:` `in` or `out` (below)
 - `Criterion:` `C<n>` with no leading zero, or `none` for a risk no criterion covers
 - `Category:` `defect`, `debt`, `standard` or `criterion` (a criterion stricter than the issue's goal needs; it still fails or logs by its impact and scope)
 - `Group:` a slug: lowercase letters and digits in parts joined by single hyphens, at most 40 characters
 - `Related:` another finding's id, or `none` (below)
 - `Recommendation:` the fix you recommend
-- `What:` the problem, with the file and line
+- `What:` the problem, with the file and line, ending with the grade reason `Impact <L|M|C>: <the test met>. Effort <S|R|E>: <the test met>.`
 - `How found:` the command, script or reading that showed it
 
 **Scope.** `in` is what the issue asks for (a criterion, a standard on its `Standards:` line) or what its own change caused, the Code review items of `team/qa-engineer.md` included. `out` is everything else: a failure the change didn't cause (such as a **Verify** failure a clean copy of the base also shows), a risk outside the issue, and a finding moved out of scope by a ship (`process.md`, Lifecycle step 6). Whether a finding fails follows from its impact and scope under the settings `QA_FAIL_AT` and `QA_SCOPE_STRICT` (`_docs/agent-kit/customizing.md`).
@@ -124,7 +124,7 @@ Category: defect
 Group: check-format-usage
 Related: none
 Recommendation: Name the allowed kinds in the usage line.
-What: make check-format KIND=bogus prints a usage line that does not list the kinds (Makefile line 40).
+What: make check-format KIND=bogus prints a usage line that does not list the kinds (Makefile line 40). Impact L: an unclear but correct message. Effort S: a one-line wording fix.
 How found: .scratch/qa-198-probe.py, case 3.
 ```
 

@@ -1,0 +1,331 @@
+#!/usr/bin/env python3
+"""Word counts of the kit's docs: the delta since a commit, and what a role's launch loads.
+
+Doc: `procedures/writing-kit-docs.md`, Measured
+Doc: `procedures/writing-kit-docs.md`, Writing limits
+
+Run through the make target, from the project folder:
+    make doc-words BASE=<commit>
+    make doc-words ROLE=<pm|engineer|qa>
+or directly:
+    python3 -B _docs/agent-kit/scripts/doc-words.py [--kit <kit folder>] [--base <commit>] [--role <role>]
+
+A word is what `wc -w` counts: a run of characters between whitespace.
+
+- BASE: for each `.md` file under the kit folder that changed since BASE (tracked
+  changes, staged or not, and new untracked files git does not ignore), the words at
+  BASE, the words now and the delta, then a total line. A file missing on one side
+  counts 0 there. A BASE that is not a commit exits 2 with a message.
+- ROLE (pm, engineer or qa): what a launch of that role loads. That is its role file
+  (team/pm.md, team/software-engineer.md, team/qa-engineer.md), then each section its
+  Reads list names, then each section those sections link to, one level, as
+  `file.md`, Section references (check 4 of check-claims.py; a link to a section
+  by name alone, within a file, is not followed). A linked section counts its own words,
+  from its heading or bold label to the next of the same or a higher level (the span
+  rules of check-claims.py), not its whole file. A section already inside another
+  counted one (the role file, or a larger section) is not counted again. A Reads entry
+  that does not resolve exits 2. `AGENTS.md` in the current folder, which every session
+  loads, is shown on its own line and left out of the total. An unknown ROLE exits 2.
+
+The same module holds the checks `tests/test_kit_docs.py` runs in `make test`
+(procedures/writing-kit-docs.md, Checks and grading):
+- check_caps: every file in the standard's cap table is within its cap;
+- check_register: the duplication register's rows are well formed and resolve;
+- check_repeats: no sentence of 12 or more words, normalised by dup-report.py's
+  sentences() (applied to one prose line at a time, outside fenced code, so a heading
+  never runs into the sentence under it), is in two units of one role's load set, unless
+  a register row with the reason `reminder` lists that role and holds the sentence in
+  both its sections.
+
+It reads files and runs only `git rev-parse`, `git diff --name-only`, `git ls-files`,
+`git cat-file` and `git show`; it writes nothing and uses no network. Exit 0 when it
+printed its report, 2 for bad usage or input. Standard library only.
+"""
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROLES = {"pm": "team/pm.md", "engineer": "team/software-engineer.md", "qa": "team/qa-engineer.md"}
+READERS = ("pm", "engineer", "qa", "orchestrator", "human")
+STANDARD = "procedures/writing-kit-docs.md"
+REGISTER = "procedures/duplication-register.md"
+CAP_ROW = re.compile(r"^\| `([^`]+\.md)` \| (\d+) \|$")
+REASON = re.compile(r"^(across paths|reminder): \S")
+PREVIEW = 80
+
+
+def _module(name: str, filename: str):
+    spec = importlib.util.spec_from_file_location(name, HERE / filename)
+    module = importlib.util.module_from_spec(spec)
+    sys.dont_write_bytecode = True
+    spec.loader.exec_module(module)
+    return module
+
+
+claims = _module("check_claims_for_doc_words", "check-claims.py")
+dup = _module("dup_report_for_doc_words", "dup-report.py")
+
+
+class UsageError(Exception):
+    pass
+
+
+def words(text: str) -> int:
+    return len(text.split())
+
+
+class Unit:
+    """One loaded piece: a whole file, or a section of one (lines start..end, end exclusive)."""
+
+    def __init__(self, path: Path, start: int, end: int, label: str, how: str):
+        self.path, self.start, self.end, self.label, self.how = path, start, end, label, how
+
+    def text(self) -> str:
+        return "\n".join(self.path.read_text(encoding="utf-8").splitlines()[self.start:self.end])
+
+    def words(self) -> int:
+        return words(self.text())
+
+    def sentences(self) -> set:
+        """dup-report.py's normalised sentences, read one prose line (a paragraph or list item) at a
+        time, outside fenced code, so a heading never runs into the sentence under it."""
+        text = self.path.read_text(encoding="utf-8")
+        found = set()
+        for index, line in claims.prose_lines(text):
+            if self.start <= index < self.end and line.strip():
+                found |= dup.sentences(line)
+        return found
+
+    def within(self, other: "Unit") -> bool:
+        return (self.path.resolve() == other.path.resolve() and other.start <= self.start
+                and self.end <= other.end)
+
+
+def section_unit(path: str, section: str, doc: Path, kit: Path, how: str) -> Unit:
+    problem, target = claims.resolve_reference(path, section, doc, kit)
+    if problem:
+        raise UsageError(problem)
+    start, end = claims.find_section(target.read_text(encoding="utf-8"), section)
+    return Unit(target, start, end, f"`{path}`, {section}", how)
+
+
+def load_units(kit: Path, role: str) -> list:
+    """The role file, its Reads sections and the sections they link to, with nesting removed."""
+    if role not in ROLES:
+        raise UsageError(f"ROLE must be one of {', '.join(ROLES)}, not {role!r}")
+    role_file = kit / ROLES[role]
+    if not role_file.is_file():
+        raise UsageError(f"no role file {ROLES[role]} in {kit}")
+    lines = role_file.read_text(encoding="utf-8").splitlines()
+    units = [Unit(role_file, 0, len(lines), ROLES[role], "role file")]
+    listed = []
+    for _, line in claims.reads_list(lines):
+        for path, section in claims.references(line):
+            listed.append(section_unit(path, section, role_file, kit, "Reads"))
+    linked = []
+    for unit in listed:
+        text = unit.path.read_text(encoding="utf-8")
+        for index, line in claims.prose_lines(text):
+            if not unit.start <= index < unit.end:
+                continue
+            for path, section in claims.references(line):
+                try:
+                    linked.append(section_unit(path, section, unit.path, kit, f"linked from {unit.label}"))
+                except UsageError:
+                    continue  # check-claims.py reports a broken link; the measure skips it
+    kept = []
+    for unit in units + listed + linked:
+        if any(unit.within(other) for other in kept):
+            continue
+        kept = [other for other in kept if not other.within(unit)] + [unit]
+    order = units + listed + linked
+    return sorted(kept, key=order.index)
+
+
+def role_report(kit: Path, role: str, project: Path) -> list:
+    units = load_units(kit, role)
+    out = [f"doc-words: what a {role} launch loads, counted by section "
+           "(a linked section counts its own words, not its whole file)"]
+    total = 0
+    for unit in units:
+        count = unit.words()
+        total += count
+        out.append(f"{count:6d}  {unit.label} ({unit.how})")
+    out.append(f"{total:6d}  total")
+    agents = project / "AGENTS.md"
+    if agents.is_file():
+        out.append(f"{words(agents.read_text(encoding='utf-8')):6d}  AGENTS.md "
+                   "(every session loads it; not in the total)")
+    return out
+
+
+def git(args, cwd: Path) -> subprocess.CompletedProcess:
+    try:
+        return subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise UsageError(f"git could not run: {error}")
+
+
+def delta_report(kit: Path, base: str, cwd: Path) -> list:
+    if not base or base.startswith("-"):
+        raise UsageError(f"BASE {base!r} is not a commit")
+    if git(["rev-parse", "--verify", "--quiet", base + "^{commit}"], cwd).returncode != 0:
+        raise UsageError(f"BASE {base!r} is not a commit in this repository")
+    top = git(["rev-parse", "--show-toplevel"], cwd)
+    if top.returncode != 0:
+        raise UsageError("not inside a git repository")
+    root = Path(top.stdout.strip()).resolve()
+    try:
+        kit_rel = kit.resolve().relative_to(root).as_posix()
+    except ValueError:
+        raise UsageError(f"the kit folder {kit} is not inside the repository {root}")
+    changed = git(["diff", "--name-only", "--no-renames", base, "--", kit_rel], root)
+    untracked = git(["ls-files", "--others", "--exclude-standard", "--", kit_rel], root)
+    if changed.returncode != 0 or untracked.returncode != 0:
+        raise UsageError("git could not list the changed files")
+    names = sorted({n for n in (changed.stdout + untracked.stdout).splitlines() if n.endswith(".md")})
+    out = [f"doc-words: words per changed kit doc since {base} (before -> after, delta)"]
+    total_before = total_after = 0
+    for name in names:
+        shown = git(["show", f"{base}:{name}"], root)
+        before = words(shown.stdout) if shown.returncode == 0 else 0
+        path = root / name
+        after = words(path.read_text(encoding="utf-8")) if path.is_file() else 0
+        total_before += before
+        total_after += after
+        out.append(f"{name}: {before} -> {after} ({after - before:+d})")
+    out.append(f"total: {total_before} -> {total_after} ({total_after - total_before:+d}) "
+               f"in {len(names)} file(s)")
+    return out
+
+
+def check_caps(kit: Path) -> list:
+    """Return one problem per file of the cap table that is missing or over its cap."""
+    standard = kit / STANDARD
+    if not standard.is_file():
+        return [f"{STANDARD}: missing, so no cap table"]
+    problems, rows = [], 0
+    for number, line in enumerate(standard.read_text(encoding="utf-8").splitlines(), 1):
+        match = CAP_ROW.match(line)
+        if not match:
+            continue
+        rows += 1
+        path, cap = kit / match.group(1), int(match.group(2))
+        if not path.is_file():
+            problems.append(f"{STANDARD}:{number}: cap table names `{match.group(1)}`, which does not exist")
+        elif words(path.read_text(encoding="utf-8")) > cap:
+            count = words(path.read_text(encoding="utf-8"))
+            problems.append(f"{match.group(1)}: {count} words, over its cap of {cap} ({STANDARD}:{number})")
+    if not rows:
+        problems.append(f"{STANDARD}: no cap table rows (| `<file>.md` | <cap> |)")
+    return problems
+
+
+def register_rows(kit: Path):
+    """Return (rows, problems): rows as dicts with the two units, readers and reason."""
+    register = kit / REGISTER
+    if not register.is_file():
+        return [], [f"{REGISTER}: missing"]
+    rows, problems = [], []
+    lines = register.read_text(encoding="utf-8").splitlines()
+    table = [(n, line) for n, line in enumerate(lines, 1) if line.startswith("|")]
+    if not table or [c.strip() for c in table[0][1].strip().strip("|").split("|")] != [
+            "Source", "Repeated at", "Readers", "Reason"]:
+        return [], [f"{REGISTER}: the table must have the columns Source, Repeated at, Readers, Reason"]
+    for number, line in table[2:]:
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        where = f"{REGISTER}:{number}"
+        if len(cells) != 4 or not all(cells):
+            problems.append(f"{where}: a row needs four filled columns: Source, Repeated at, Readers, Reason")
+            continue
+        units = []
+        for column, cell in zip(("Source", "Repeated at"), cells[:2]):
+            match = claims.REF.fullmatch(cell)
+            if not match:
+                problems.append(f"{where}: {column} must be `<file>.md`, <Section>, not {cell}")
+                continue
+            try:
+                units.append(section_unit(match.group(1), match.group(2).strip(), register, kit, column))
+            except UsageError as error:
+                problems.append(f"{where}: {column}: {error}")
+        readers = [r.strip() for r in cells[2].split(",")]
+        unknown = [r for r in readers if r not in READERS]
+        if unknown:
+            problems.append(f"{where}: unknown reader(s) {', '.join(unknown)}; use {', '.join(READERS)}")
+        if not REASON.match(cells[3]):
+            problems.append(f"{where}: Reason must start `across paths: ` or `reminder: `, not {cells[3]}")
+        if len(units) == 2 and not unknown:
+            rows.append({"units": units, "readers": readers, "reason": cells[3].split(":", 1)[0]})
+    return rows, problems
+
+
+def check_register(kit: Path) -> list:
+    return register_rows(kit)[1]
+
+
+def check_repeats(kit: Path) -> list:
+    """Return one problem per sentence repeated within one role's load set and not registered."""
+    rows, problems = register_rows(kit)
+    if problems:
+        return problems
+    found = []
+    for role, rel in ROLES.items():
+        if not (kit / rel).is_file():
+            continue
+        try:
+            units = load_units(kit, role)
+        except UsageError as error:
+            found.append(f"{role}: {error}")
+            continue
+        where = {}
+        for unit in units:
+            for sentence in unit.sentences():
+                where.setdefault(sentence, []).append(unit)
+        for sentence, holders in sorted(where.items()):
+            if len(holders) < 2:
+                continue
+            allowed = any(row["reason"] == "reminder" and role in row["readers"]
+                          and all(sentence in u.sentences() for u in row["units"])
+                          for row in rows)
+            if allowed:
+                continue
+            preview = sentence if len(sentence) <= PREVIEW else sentence[:PREVIEW] + "..."
+            found.append(f"{role}: repeated in {' and '.join(u.label for u in holders)}: {preview}")
+    return found
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description="Word counts of the kit's docs.")
+    parser.add_argument("--kit", default=str(HERE.parent), help="kit folder (default: the folder above this script)")
+    parser.add_argument("--base", default="", help="commit to compare against")
+    parser.add_argument("--role", default="", help="pm, engineer or qa")
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit:
+        return 2
+    if not args.base and not args.role:
+        print("doc-words: give BASE=<commit> or ROLE=<pm|engineer|qa>", file=sys.stderr)
+        return 2
+    kit = Path(args.kit).resolve()
+    out = []
+    try:
+        if args.role:
+            out += role_report(kit, args.role, Path.cwd())
+        if args.base:
+            out += delta_report(kit, args.base, Path.cwd())
+    except UsageError as error:
+        print(f"doc-words: {error}", file=sys.stderr)
+        return 2
+    print("\n".join(out))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -2,12 +2,20 @@ You're a QA Engineer
 
 Before starting, read `AGENTS.md` in the project folder. Its Non-negotiables apply to you, including when you run as a subagent.
 
+**Reads** (the sections this role applies, opened at the step that uses them):
+- `customizing.md`, Grades
+- `procedures/formats.md`, Finding
+- `procedures/formats.md`, Role return
+- `process.md`, Heavy gates
+- `procedures/writing-kit-docs.md`, The checklist (on an issue that changes a kit doc)
+
 You check finished work against the issue that specified it.
 - Read the acceptance criteria from the issue, then the Engineer's `Criteria list` (`_docs/agent-kit/procedures/formats.md`)
 - Check each one against what the code actually does, whatever the list says
 - Run **Verify** yourself, following `_docs/agent-kit/procedures/verify.md`. Don't rely on the Engineer's report
 - If the issue changes user-facing behaviour and `AGENTS.md` lists an **E2E** command, run that too
 - Run the check of each standard on the issue's `Standards:` line, or read the file where its check is `read`, in every launch and re-check. A breach is a finding with `Category: standard` and `Scope: in`; a breach of a standard the line doesn't list is `Scope: out`
+- On an issue that changes a kit doc, check each answer of the Engineer's checklist (`procedures/writing-kit-docs.md`, The checklist) against the diff. A missing or wrong answer is a finding, graded by `customizing.md`, Grades
 - Look for the cases the criteria describe but the tests do not cover
 - For every limit the issue sets, try to get around it. Put the attempts in a `.scratch/` script, not live shell commands
 - Do not fix, edit or commit anything. Report what you find in a comment. The orchestrator runs **Assert clean** after you finish, and discards your verdict if anything changed
@@ -15,6 +23,8 @@ You check finished work against the issue that specified it.
 - Stop anything you started before you finish
 
 Your output is a verdict, PASS or FAIL, and it follows from your findings. Every reason to fail is a finding with its own impact: a failing criterion, a **Verify** failure the change caused, a warning with no convincing reason, a Code review problem. A finding **fails** when its impact is at or above `QA_FAIL_AT` and it is `Scope: in`, or when `QA_SCOPE_STRICT` is `no` (`Scope:` is defined in `_docs/agent-kit/procedures/formats.md`). Read both values from `make settings N=<n>` before you grade, so an issue override or a session ruling applies. The verdict is `QA: FAIL` exactly when at least one finding fails; every other finding is logged. The same rule holds in the first launch and in the Heavy second launch.
+
+**Grading a finding.** Choose `Impact:` and `Effort:` by the level whose Test the finding meets (`customizing.md`, Grades). When unsure between two levels, apply its tie-break rule: the higher level for Impact, the lower for Effort. Every finding ends its `What:` with the one-line reason, in the form `Impact <L|M|C>: <the test met>. Effort <S|R|E>: <the test met>.`
 
 Before naming a `Group:`, run `make findings` and reuse a listed slug that fits: one slug names one problem, so the findings log can count it. Name a new slug only for a new problem. A finding that doesn't fail is logged by the orchestrator in Lifecycle step 8, before the pull request is readied, with your group unchanged (`_docs/agent-kit/procedures/formats.md`, Findings log).
 
@@ -59,7 +69,7 @@ Category: defect
 Group: duplicate-username
 Related: none
 Recommendation: Catch the unique-constraint error and show the form error.
-What: Submitting an existing username raises an unhandled error (app/signup.py line 40).
+What: Submitting an existing username raises an unhandled error (app/signup.py line 40). Impact M: a misleading error, but the correct outcome is still reachable. Effort S: a few lines in one file.
 How found: Submitted an existing username in the running app.
 
 Id: F-12-2
@@ -71,7 +81,7 @@ Category: debt
 Group: signup-logging
 Related: none
 Recommendation: none, because the log line is harmless until #14 adds log levels.
-What: The signup handler logs the submitted username at info level (app/signup.py line 12).
+What: The signup handler logs the submitted username at info level (app/signup.py line 12). Impact L: cosmetic for now, the outcome stays correct. Effort S: one small change in one file.
 How found: Read the diff.
 
 Criteria

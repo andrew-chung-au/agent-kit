@@ -29,7 +29,14 @@ Fixed: first line `Orchestrator: Ruling`, then `Human ruled: <YYYY-MM-DD>`; reco
 
 ## Close
 
-Fixed: who built it, what moved or wasn't done, what isn't verified, and these lines, which `make issue-close` matches: `QA PASS commit: <7 to 40 hex>` (named in the latest `QA:` PASS; not for Light), `Merge commit: <7 to 40 hex>` (the work's pull request's merge commit on the default branch), `Verify: <text>`, `Summary: <path>`, and for Light `Human approved diff: yes`. A waived gate the close relied on gets one `Waived: <gate>` line: never a gate `WAIVABLE_GATES` leaves out, and never on a Light or not-planned close.
+Fixed: who built it, what moved or wasn't done, what isn't verified, and the lines below. `make issue-close` (`scripts/issue-close.sh`) refuses unless:
+- it is an owner comment starting `Orchestrator:`, posted at or after the latest owner `QA:` PASS (by `createdAt`). One posted before a later PASS doesn't count, so post a new one. When several qualify, the latest counts;
+- `QA PASS commit: <7 to 40 hex>` (its text appears in the latest owner `QA:` PASS; not for Light) and `Merge commit: <7 to 40 hex>` (the work's pull request's merge commit on the default branch) each hold exactly one lowercase hash with nothing after it on the line;
+- when a record was committed after the work's merge, `Merge commit:` names the records-only pull request's merge commit instead: the latest merge commit HEAD is an ancestor of (`process.md`, Records-only pull requests);
+- `Verify: <text>` and `Summary: <path>` hold any one-line text;
+- for Light, `Human approved diff: yes`, in a comment at or after the `tier-check: PASS` Engineer comment;
+- `Waived: <gate>`: one line per gate the close relied on, only a gate it needed, each backed by a counted `Waiver:` (Ruling); never a gate `WAIVABLE_GATES` leaves out, and never on a Light or not-planned close;
+- then, on a completed close: a clean working tree, HEAD on the issue branch or a `claude/...` branch, the merge commit present locally (after `git fetch origin`) and on the default branch, and HEAD an ancestor of it.
 Logged findings: `Findings (<grade>: logged)` headings, one bullet each (`asking-the-human.md`).
 **Fact:** every value in those lines; each shipped finding, and how; each logged finding; each decision point, with its impact, effort, mode and answer.
 Never close without QA PASS. Post after the human's merge and `git fetch origin`, then `make issue-close N=<n>`. Close as not planned only after the human approved that closure: `Orchestrator: Close as not planned` with `Human approved closure: <YYYY-MM-DD>` and `Backlog review: <path or comment URL>`, then add `REASON=not-planned`.

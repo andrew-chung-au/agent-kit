@@ -57,8 +57,49 @@ class ProcessHeavyGatesTest(unittest.TestCase):
                 self.assertIn(phrase, self.tiers)
 
     def test_done_only_after_both_pass(self):
-        self.assertIn("The issue is done only when both launches have posted PASS", self.tiers)
-        self.assertIn("QA has posted PASS (for Heavy, both launches)", self.text)
+        self.assertIn("The issue is done only when both launches have posted PASS since the last fix", self.tiers)
+        # #287 C4: the Definition of done links the Heavy gates count, waiver exception included.
+        done = self.text[self.text.index("## Definition of done"):]
+        self.assertIn("QA has posted PASS as Heavy gates counts it (for Heavy, both launches after the last fix, "
+                      "unless a waiver of QA gate waivers stands in)", done)
+
+    def test_the_close_count_is_stated_once_in_tiers_and_names_the_script(self):
+        # #287 C3: the rule scripts/issue-close.sh enforces (lines 320 to 367 at ccf4201).
+        rule = ("A Heavy issue closes only when at least two owner `QA:` PASS comments were posted at or after "
+                "the last owner `Engineer:` comment that reports a commit, and the latest owner `QA:` verdict is "
+                "PASS; Standard needs one such PASS.")
+        self.assertIn(rule, self.tiers)
+        self.assertEqual(self.text.count(rule), 1)
+        self.assertIn("`scripts/issue-close.sh` (`make issue-close`) enforces this count", self.tiers)
+        self.assertIn("An `Engineer:` comment reports a commit when it says \"commit\" and holds 7 to 40 hex "
+                      "characters, so one that only names a commit restarts the count too", self.tiers)
+        self.assertIn("Every fix round, including one the human asks for after both launches passed, therefore "
+                      "needs a QA re-check and a fresh second launch after it", self.tiers)
+
+    def test_the_replaced_sentence_is_gone(self):
+        self.assertNotIn("again only after a fix that follows its own FAIL", self.text)
+
+    def test_the_waiver_condition_is_stated_once_in_tiers(self):
+        # #218's waiver meaning, stated once (QA gate waivers), not again in Lifecycle step 6.
+        for phrase in ("One counted `heavy-second-qa` waiver lets one PASS stand for two",
+                       "a `qa-recheck` waiver counts PASSes from the last `Engineer:` commit comment before the "
+                       "latest PASS",
+                       "A waiver records only what the human said in the session",
+                       "the Close comment names it with a `Waived: <gate>` line",
+                       "the Close comment's \"not verified\" text names the commits QA hasn't seen"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, self.tiers)
+        self.assertEqual(self.text.count("waiver records only what the human said"), 1)
+
+    def test_lifecycle_steps_6_and_7_link_heavy_gates(self):
+        lifecycle = self.text[self.text.index("## Lifecycle"):self.text.index("### Approved text")]
+        step6 = lifecycle[lifecycle.index("6. On FAIL"):lifecycle.index("7. On PASS")]
+        step7 = lifecycle[lifecycle.index("7. On PASS"):lifecycle.index("8. Write the issue's records")]
+        route = step6[step6.index("**`route engineer`:**"):step6.index("**`route human`:**")]
+        self.assertIn("(Heavy gates)", route)
+        self.assertNotIn("Waiver: qa-recheck", route)
+        self.assertIn("QA re-checks only what changed, and for Heavy the second launch runs again (Heavy gates)",
+                      step7)
 
     def test_tier_is_never_lowered_by_an_agent(self):
         self.assertIn("An agent never lowers a Heavy issue to Standard or Light; "

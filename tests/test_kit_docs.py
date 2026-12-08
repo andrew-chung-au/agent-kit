@@ -1,0 +1,578 @@
+"""Tests for issue #287: the kit's writing standard and the rules it places.
+
+The doc tests pin where each rule is stated or linked (grading, the PM's tier line, the
+Reads lists, the checklist), with whitespace normalised. The check tests run the functions
+of agent-kit/scripts/doc-words.py (the cap table, the duplication register, repeats within a
+role's load set) on the real kit and on small fixture kits under .scratch/, and run the script
+itself on a throwaway git repository under .scratch/.
+"""
+from __future__ import annotations
+
+import ast
+import importlib.util
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+KIT = REPO / "agent-kit"
+SCRATCH = REPO / ".scratch"
+SCRIPTS = KIT / "scripts"
+DOC_WORDS = SCRIPTS / "doc-words.py"
+STANDARD = KIT / "procedures" / "writing-kit-docs.md"
+REGISTER = KIT / "procedures" / "duplication-register.md"
+
+sys.dont_write_bytecode = True
+
+
+def _load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+dw = _load("doc_words_under_test", DOC_WORDS)
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_standards  # noqa: E402  (its label and cap rules, reused for C16)
+
+GRADE_REASON = re.compile(r"Impact ([LMC]): [^.]+\. Effort ([SRE]): [^.]+\.$")
+TIER_LINE = re.compile(r"^Proposed tier: (light|standard|heavy)$")
+FIVE_QUESTIONS = [
+    "Where each rule lives, and who reads it there.",
+    "Is the rule linked directly, and does any role's path now load it twice? If so, is it in the register?",
+    "What enforces it, and do doc and script agree?",
+    "What moved, and were the references updated?",
+    "The word and load delta.",
+]
+PART_HEADINGS = ["Placement", "Direct links", "No repeats within a path", "Measured", "Naming",
+                 "Layered loading", "Doc and script name each other", "Writing limits", "The checklist"]
+
+
+def flat(text: str) -> str:
+    return " ".join(text.split())
+
+
+def read(path: Path) -> str:
+    return path.read_text(encoding="utf-8")
+
+
+def section(path: Path, name: str) -> str:
+    text = dw.claims.section_text(read(path), name)
+    assert text is not None, f"{path.name} has no section {name}"
+    return flat(text)
+
+
+def example_findings(text: str):
+    """Every finding block (Id: F-... to How found:) inside fenced code, as dicts of label to value."""
+    blocks, current, fence = [], None, False
+    for line in text.splitlines():
+        if line.lstrip().startswith("```"):
+            fence = not fence
+            current = None
+            continue
+        if not fence:
+            continue
+        if line.startswith("Id: F-"):
+            current = {}
+            blocks.append(current)
+        if current is not None and ": " in line:
+            label, value = line.split(": ", 1)
+            current[label] = value
+    return blocks
+
+
+def reason_problem(block: dict):
+    """None when the block's What: ends with the grade reason matching its Impact: and Effort:."""
+    match = GRADE_REASON.search(block.get("What", ""))
+    if not match:
+        return "What: does not end with the grade reason"
+    if (match.group(1), match.group(2)) != (block.get("Impact"), block.get("Effort")):
+        return "the reason's letters differ from Impact: and Effort:"
+    return None
+
+
+def tier_lines(text: str):
+    """Every line that starts `Proposed tier:`, after indentation and a list marker."""
+    out = []
+    for line in text.splitlines():
+        stripped = re.sub(r"^\s*(?:[-*+] +)?", "", line)
+        if stripped.startswith("Proposed tier:"):
+            out.append(stripped)
+    return out
+
+
+def tier_line_ok(line: str) -> bool:
+    return "<light|standard|heavy>" in line or bool(TIER_LINE.match(line))
+
+
+def close_script_tier_rule():
+    """The PROPOSED pattern and TIERS of scripts/issue-close.sh, read from its source."""
+    source = read(SCRIPTS / "issue-close.sh")
+    pattern = re.search(r'^PROPOSED = re\.compile\((r"[^"]*")\)$', source, re.M).group(1)
+    tiers = re.search(r"^TIERS = (\([^)]*\))$", source, re.M).group(1)
+    return re.compile(ast.literal_eval(pattern)), ast.literal_eval(tiers)
+
+
+def close_accepts(line: str) -> bool:
+    proposed, tiers = close_script_tier_rule()
+    match = proposed.fullmatch(line)
+    return bool(match) and match.group(1) in tiers
+
+
+class GradingTest(unittest.TestCase):
+    """C1 and C2."""
+
+    def test_qa_and_formats_link_the_grades_section(self):
+        for path in (KIT / "team" / "qa-engineer.md", KIT / "procedures" / "formats.md"):
+            with self.subTest(path=path.name):
+                self.assertIn("`customizing.md`, Grades", flat(read(path)))
+
+    def test_qa_grading_says_test_tie_break_and_reason_form(self):
+        text = section(KIT / "team" / "qa-engineer.md", "Grading a finding")
+        for needle in ("by the level whose Test the finding meets (`customizing.md`, Grades)",
+                       "the higher level for Impact, the lower for Effort",
+                       "Every finding ends its `What:` with the one-line reason, in the form "
+                       "`Impact <L|M|C>: <the test met>. Effort <S|R|E>: <the test met>.`"):
+            self.assertIn(needle, text)
+
+    def test_formats_lines_link_tests_and_tie_break(self):
+        text = flat(read(KIT / "procedures" / "formats.md"))
+        self.assertIn("Grade letters, and the Test and tie-break rule that choose one, are in "
+                      "`customizing.md`, Grades.", text)
+        self.assertIn("`Impact:` `L`, `M` or `C`: the level whose Test the finding meets "
+                      "(`customizing.md`, Grades), the higher one when unsure", text)
+        self.assertIn("`Effort:` `S`, `R` or `E`: the level whose Test the fix meets "
+                      "(`customizing.md`, Grades), the lower one when unsure", text)
+        self.assertIn("ending with the grade reason `Impact <L|M|C>: <the test met>. "
+                      "Effort <S|R|E>: <the test met>.`", text)
+
+    def test_every_example_finding_ends_its_what_with_the_reason(self):
+        for path in (KIT / "team" / "qa-engineer.md", KIT / "procedures" / "formats.md"):
+            blocks = example_findings(read(path))
+            self.assertGreaterEqual(len(blocks), 1, path.name)
+            for block in blocks:
+                with self.subTest(path=path.name, finding=block.get("Id")):
+                    self.assertIsNone(reason_problem(block))
+
+    def test_a_finding_without_the_reason_or_with_other_letters_is_refused(self):
+        good = {"Impact": "M", "Effort": "S", "What": "x (a.py line 1). Impact M: a wrong output. Effort S: one line."}
+        self.assertIsNone(reason_problem(good))
+        self.assertIsNotNone(reason_problem(dict(good, What="x (a.py line 1).")))
+        self.assertIsNotNone(reason_problem(dict(good, Impact="C")))
+        self.assertIsNotNone(reason_problem(dict(good, What="x. Impact M: a wrong output. Effort S: one line. More.")))
+
+    def test_other_grading_places_link_grades_and_ask_for_the_reason(self):
+        pm = flat(read(KIT / "team" / "pm.md"))
+        self.assertIn("by the level whose Test it meets, with the tie-break (`customizing.md`, Grades), and give "
+                      "each grade its one-line reason in the full question that follows the block", pm)
+        self.assertIn("Grade each question's `Impact:` and `Effort:`, and the Effort and Reasoning you give an issue",
+                      pm)
+        points = section(KIT / "process.md", "Decision points")
+        self.assertIn("by the Impact tests of `customizing.md`, Grades", points)
+        self.assertIn("by the Effort tests of `customizing.md`, Grades", points)
+        self.assertIn("each with its one-line reason in the full question that follows the block", points)
+        message = section(KIT / "procedures" / "asking-the-human.md", "Message to the human")
+        self.assertIn("In both blocks, grade `Impact:` and `Effort:` by the level whose Test applies, with the "
+                      "tie-break (`customizing.md`, Grades), and give each grade its one-line reason", message)
+
+    def test_the_tier_stays_under_the_tier_rules_and_pm_links_them(self):
+        tier = section(KIT / "team" / "pm.md", "Tier line")
+        self.assertIn("(`process.md`, Tiers; the escalation list in `scripts/check-tier.sh`)", tier)
+
+
+class TierLineTest(unittest.TestCase):
+    """C5."""
+
+    def test_pm_states_the_rule_where_it_writes_the_line_and_names_the_script(self):
+        tier = section(KIT / "team" / "pm.md", "Tier line")
+        for needle in ("`scripts/issue-close.sh`",
+                       "the line is exactly `Proposed tier: light`, `Proposed tier: standard` or "
+                       "`Proposed tier: heavy`, alone on its line, with nothing after the word: no period, "
+                       "no reason, no \"unchanged\"",
+                       "the one-line reason and the expected paths go on the next lines",
+                       "`make issue-close` reads the first owner `PM:` comment that names the current body hash "
+                       "and has a `Proposed tier:` line, and refuses the close when that line's value is "
+                       "anything else",
+                       "a later `PM:` comment for the same hash can't repair it; only a new hash record after a "
+                       "body change, or a tier label, can"):
+            self.assertIn(needle, tier)
+
+    def test_pm_shows_one_correct_example_and_the_light_launch_links_the_step(self):
+        pm = read(KIT / "team" / "pm.md")
+        exact = [line for line in tier_lines(pm) if TIER_LINE.match(line)]
+        self.assertEqual(exact, ["Proposed tier: heavy"])
+        self.assertIn("the tier line (Tier line), and do not rewrite the body", flat(pm))
+
+    def test_process_and_template_link_the_step_and_do_not_restate_it(self):
+        proposals = section(KIT / "process.md", "Proposals")
+        self.assertIn("(`team/pm.md`, Tier line)", proposals)
+        self.assertNotIn("one-line reason", proposals)
+        light = section(KIT / "process.md", "Light issues get a short PM launch")
+        self.assertIn("the tier line (`team/pm.md`, Tier line)", light)
+        template = read(KIT / "templates" / "task-template.md")
+        constraints = flat(template[template.index("## Constraints"):])
+        self.assertIn("(`team/pm.md`, Tier line)", constraints)
+        self.assertNotIn("with a one-line reason", constraints)
+
+    def test_every_tier_line_in_the_three_files_is_a_placeholder_or_exact(self):
+        for path in (KIT / "team" / "pm.md", KIT / "process.md", KIT / "templates" / "task-template.md"):
+            for line in tier_lines(read(path)):
+                with self.subTest(path=path.name, line=line):
+                    self.assertTrue(tier_line_ok(line))
+
+    def test_the_line_check_refuses_a_reason_on_the_line(self):
+        for line in ("Proposed tier: heavy, unchanged", "Proposed tier: heavy. It adds refusals.",
+                     "Proposed tier: light, standard or heavy, with a reason"):
+            self.assertFalse(tier_line_ok(line), line)
+
+    def test_the_close_script_refuses_what_the_docs_refuse(self):
+        self.assertTrue(close_accepts("Proposed tier: heavy"))
+        self.assertTrue(close_accepts("Proposed tier: standard"))
+        for line in ("Proposed tier: heavy, unchanged", "Proposed tier: heavy. It adds refusals."):
+            with self.subTest(line=line):
+                self.assertFalse(close_accepts(line))
+
+
+class StandardTest(unittest.TestCase):
+    """C8, C16 and C17's word caps."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.text = read(STANDARD)
+        cls.flat = flat(cls.text)
+
+    def test_part_headings_in_order(self):
+        headings = [line[3:] for line in self.text.splitlines() if line.startswith("## ")]
+        self.assertEqual(headings[:len(PART_HEADINGS)], PART_HEADINGS)
+
+    def test_the_five_questions(self):
+        for question in FIVE_QUESTIONS:
+            self.assertIn(question, self.flat)
+        self.assertIn("The Engineer answers five questions in the comment of every doc-changing issue, "
+                      "and QA checks them", self.flat)
+
+    def test_word_cap(self):
+        self.assertLessEqual(len(self.text.split()), 1000)
+
+    def test_it_names_the_checks_and_the_grading(self):
+        checks = section(STANDARD, "Checks and grading")
+        for needle in ("`scripts/check-claims.py`, check 4", "`scripts/check-claims.py`, check 5",
+                       "`tests/test_kit_docs.py` fails a file over its cap",
+                       "`tests/test_kit_docs.py` checks the register's rows",
+                       "normalised as `scripts/dup-report.py` normalises it", "`make dup-report` stays a report",
+                       "Judged at review, not checked: Placement, Naming",
+                       "#289 assesses Placement and Naming for the kit already written",
+                       "graded like any other by `customizing.md`, Grades"):
+            self.assertIn(needle, checks)
+
+    def test_registered_standard_follows_the_template(self):
+        path = REPO / "_docs" / "standards" / "kit-docs.md"
+        text = read(path)
+        self.assertTrue(text.startswith("# Standard: "))
+        self.assertEqual(test_standards.labels(text), test_standards.LABELS)
+        self.assertTrue(test_standards.within_cap(text), len(text.split()))
+        for needle in ("a change to a kit doc follows `agent-kit/procedures/writing-kit-docs.md`",
+                       "every issue that changes a file under `agent-kit/` ending in `.md`",
+                       "`make test`", "#287"):
+            self.assertIn(needle, flat(text))
+
+    def test_index_names_the_standard_and_the_decision_record(self):
+        index = read(REPO / "_docs" / "index.md")
+        self.assertIn("`kit-docs.md`", index)
+        self.assertIn("_docs/decisions/287-kit-docs-standard.md", index)
+        self.assertTrue((REPO / "_docs" / "decisions" / "287-kit-docs-standard.md").is_file())
+
+
+class ReadsListTest(unittest.TestCase):
+    """C12: each role file opens with a Reads list under the AGENTS.md line."""
+
+    ROLE_NEEDS = {
+        "pm.md": ["`customizing.md`, Grades", "`process.md`, Tiers"],
+        "software-engineer.md": ["`customizing.md`, Grades", "`process.md`, Heavy gates",
+                                 "`procedures/writing-kit-docs.md`, The checklist"],
+        "qa-engineer.md": ["`customizing.md`, Grades", "`process.md`, Heavy gates",
+                           "`procedures/writing-kit-docs.md`, The checklist"],
+    }
+
+    def test_each_role_file_opens_with_a_capped_reads_list(self):
+        for name, needs in self.ROLE_NEEDS.items():
+            lines = read(KIT / "team" / name).splitlines()
+            with self.subTest(role=name):
+                agents = next(i for i, line in enumerate(lines) if "read `AGENTS.md`" in line)
+                self.assertTrue(lines[agents + 2].startswith("**Reads**"), lines[agents + 2])
+                entries = dw.claims.reads_list(lines)
+                self.assertGreaterEqual(len(entries), len(needs))
+                listed = "\n".join([lines[agents + 2]] + [line for _, line in entries])
+                self.assertLessEqual(len(listed.split()), 80)
+                for need in needs:
+                    self.assertIn(need, listed)
+                for _, line in entries:
+                    self.assertTrue(list(dw.claims.references(line)), line)
+
+
+class ChecklistDutyTest(unittest.TestCase):
+    """C15."""
+
+    def test_engineer_answers_the_five_questions_with_both_outputs(self):
+        self.assertIn("On an issue that changes a kit doc, your `Engineer:` comment answers the five questions of "
+                      "`procedures/writing-kit-docs.md`, The checklist, with the `make doc-words BASE=<branch point>` "
+                      "output and the `make doc-words ROLE=<role>` output, before and after, for each role whose path "
+                      "changed", flat(read(KIT / "team" / "software-engineer.md")))
+
+    def test_qa_checks_each_answer_and_grades_a_bad_one(self):
+        self.assertIn("On an issue that changes a kit doc, check each answer of the Engineer's checklist "
+                      "(`procedures/writing-kit-docs.md`, The checklist) against the diff. A missing or wrong answer "
+                      "is a finding, graded by `customizing.md`, Grades", flat(read(KIT / "team" / "qa-engineer.md")))
+
+
+class FixtureKit(unittest.TestCase):
+    """A small kit under .scratch/ with the three role files, a standard and a register."""
+
+    REGISTER_HEAD = "# Register\n\n| Source | Repeated at | Readers | Reason |\n|---|---|---|---|\n"
+
+    def setUp(self):
+        SCRATCH.mkdir(exist_ok=True)
+        self.root = Path(tempfile.mkdtemp(prefix="kit-docs-", dir=SCRATCH))
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.kit = self.root / "agent-kit"
+        self.write("process.md", "# Process\n\n## Tiers\n\nTiers text with five words.\n\n## Other\n\nOther.\n")
+        self.write("customizing.md", "# Customizing\n\n## Grades\n\nThe grade words here.\n")
+        self.write("team/pm.md", "PM.\n\n**Reads** (sections):\n- `process.md`, Tiers\n\nPM body.\n")
+        self.write("team/software-engineer.md", "Engineer.\n")
+        self.write("team/qa-engineer.md", "QA.\n")
+        self.write("procedures/writing-kit-docs.md", "# Standard\n\n| File | Cap |\n|---|---|\n| `team/pm.md` | 100 |\n")
+        self.write("procedures/duplication-register.md", self.REGISTER_HEAD)
+
+    def write(self, rel, text):
+        path = self.kit / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        return path
+
+
+class CapTest(FixtureKit):
+    """C14: the cap table."""
+
+    def test_the_kit_is_within_its_caps(self):
+        self.assertEqual(dw.check_caps(KIT), [])
+
+    def test_the_cap_table_lists_every_changed_doc(self):
+        caps = {m.group(1) for m in map(dw.CAP_ROW.match, read(STANDARD).splitlines()) if m}
+        for name in ("process.md", "team/pm.md", "team/software-engineer.md", "team/qa-engineer.md",
+                     "procedures/formats.md", "procedures/asking-the-human.md",
+                     "procedures/orchestrator-comments.md", "templates/task-template.md", "blueprints.md",
+                     "README.md", "CHANGELOG.md", "procedures/writing-kit-docs.md",
+                     "procedures/duplication-register.md"):
+            self.assertIn(name, caps)
+
+    def test_a_file_one_word_over_its_cap_fails(self):
+        self.write("team/pm.md", "word " * 100)
+        self.assertEqual(dw.check_caps(self.kit), [])
+        self.write("team/pm.md", "word " * 101)
+        problems = dw.check_caps(self.kit)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("team/pm.md: 101 words, over its cap of 100", problems[0])
+
+    def test_a_missing_file_or_an_empty_table_fails(self):
+        self.write("procedures/writing-kit-docs.md", "| `team/nope.md` | 100 |\n")
+        self.assertIn("does not exist", dw.check_caps(self.kit)[0])
+        self.write("procedures/writing-kit-docs.md", "# Standard\n")
+        self.assertIn("no cap table rows", dw.check_caps(self.kit)[0])
+
+
+class RegisterTest(FixtureKit):
+    """C18: the duplication register."""
+
+    ROW = "| `process.md`, Tiers | `team/pm.md`, Tier line | pm | reminder: the PM writes it here |\n"
+
+    def setUp(self):
+        super().setUp()
+        self.write("team/pm.md", "PM.\n\n- **Tier line.** The line.\n")
+
+    def test_the_kit_register_passes(self):
+        self.assertEqual(dw.check_register(KIT), [])
+
+    def test_a_good_row_passes(self):
+        self.write("procedures/duplication-register.md", self.REGISTER_HEAD + self.ROW)
+        self.assertEqual(dw.check_register(self.kit), [])
+
+    def assert_refused(self, row, needle):
+        self.write("procedures/duplication-register.md", self.REGISTER_HEAD + row)
+        problems = dw.check_register(self.kit)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn(needle, problems[0])
+
+    def test_a_missing_column_is_refused(self):
+        self.assert_refused("| `process.md`, Tiers | `team/pm.md`, Tier line | pm |\n", "four filled columns")
+        self.assert_refused("| `process.md`, Tiers | `team/pm.md`, Tier line |  | reminder: x |\n",
+                            "four filled columns")
+
+    def test_a_reference_that_does_not_resolve_is_refused(self):
+        self.assert_refused(self.ROW.replace("Tiers", "Nope"), "Source")
+        self.assert_refused(self.ROW.replace("`team/pm.md`", "`team/missing.md`"), "Repeated at")
+
+    def test_an_unknown_reader_is_refused(self):
+        self.assert_refused(self.ROW.replace("| pm |", "| pm, reviewer |"), "unknown reader(s) reviewer")
+
+    def test_another_reason_is_refused(self):
+        self.assert_refused(self.ROW.replace("reminder: ", "because: "), "Reason must start")
+        self.assert_refused(self.ROW.replace("reminder: the PM writes it here", "reminder"), "Reason must start")
+
+    def test_the_wrong_columns_are_refused(self):
+        self.write("procedures/duplication-register.md", "| Source | Where | Readers | Reason |\n|---|---|---|---|\n")
+        self.assertIn("must have the columns", dw.check_register(self.kit)[0])
+
+
+class RepeatTest(FixtureKit):
+    """C19: no repeats within one role's load set."""
+
+    SENTENCE = "The tier line is exactly one word after the colon and nothing else at all."
+
+    def setUp(self):
+        super().setUp()
+        self.write("process.md", f"# Process\n\n## Tiers\n\n{self.SENTENCE} More.\n\n## Other\n\nOther.\n")
+
+    def test_the_kit_has_no_unregistered_repeat(self):
+        self.assertEqual(dw.check_repeats(KIT), [])
+
+    def test_a_sentence_twice_in_one_roles_path_is_refused(self):
+        self.write("team/pm.md", "PM.\n\n**Reads** (sections):\n- `process.md`, Tiers\n\n"
+                                 f"- **Tier line.** {self.SENTENCE} Done.\n")
+        problems = dw.check_repeats(self.kit)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("pm: repeated in team/pm.md and `process.md`, Tiers", problems[0])
+
+    def test_it_passes_once_registered_as_a_reminder_for_that_role(self):
+        self.test_a_sentence_twice_in_one_roles_path_is_refused()
+        row = "| `process.md`, Tiers | `team/pm.md`, Tier line | pm | reminder: the PM writes it here |\n"
+        self.write("procedures/duplication-register.md", self.REGISTER_HEAD + row)
+        self.assertEqual(dw.check_repeats(self.kit), [])
+        self.write("procedures/duplication-register.md", self.REGISTER_HEAD + row.replace("| pm |", "| qa |"))
+        self.assertEqual(len(dw.check_repeats(self.kit)), 1)
+        self.write("procedures/duplication-register.md",
+                   self.REGISTER_HEAD + row.replace("reminder: ", "across paths: "))
+        self.assertEqual(len(dw.check_repeats(self.kit)), 1)
+
+    def test_the_same_sentence_in_two_roles_paths_passes(self):
+        self.write("team/qa-engineer.md", f"QA.\n\n{self.SENTENCE}\n")
+        self.assertEqual(dw.check_repeats(self.kit), [])
+
+    def test_a_short_sentence_is_not_a_repeat(self):
+        self.write("process.md", "# Process\n\n## Tiers\n\nThe tier line is one word.\n")
+        self.write("team/pm.md", "PM.\n\n**Reads** (sections):\n- `process.md`, Tiers\n\nThe tier line is one word.\n")
+        self.assertEqual(dw.check_repeats(self.kit), [])
+
+
+class DocWordsScriptTest(FixtureKit):
+    """C14: the script itself, on a throwaway git repository under .scratch/."""
+
+    def setUp(self):
+        super().setUp()
+        folder = self.kit / "scripts"
+        folder.mkdir(parents=True, exist_ok=True)
+        for name in ("doc-words.py", "check-claims.py", "dup-report.py"):
+            shutil.copyfile(SCRIPTS / name, folder / name)
+        self.env = {"PATH": "/usr/bin:/bin", "HOME": str(self.root), "GIT_CONFIG_GLOBAL": str(self.root / "none"),
+                    "GIT_CONFIG_SYSTEM": str(self.root / "none"), "GIT_CONFIG_NOSYSTEM": "1"}
+        (self.root / "none").write_text("", encoding="utf-8")
+        self.git("init", "-q", "-b", "main")
+        self.git("add", "-A")
+        self.git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false",
+                 "commit", "-q", "-m", "base")
+        self.base = self.git("rev-parse", "HEAD").stdout.strip()
+
+    def git(self, *args):
+        result = subprocess.run(["git", *args], cwd=self.root, env=self.env, capture_output=True, text=True,
+                                timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result
+
+    def run_script(self, *args):
+        return subprocess.run([sys.executable, "-B", str(self.kit / "scripts" / "doc-words.py"), *args],
+                              cwd=self.root, env=self.env, capture_output=True, text=True, timeout=60)
+
+    def test_delta_shows_before_after_delta_and_total(self):
+        self.write("customizing.md", "# Customizing\n\n## Grades\n\nThe grade words here, and more.\n")
+        self.write("procedures/new.md", "one two three\n")
+        (self.kit / "team" / "qa-engineer.md").unlink()
+        done = self.run_script(f"--base={self.base}")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("agent-kit/customizing.md: 8 -> 10 (+2)", done.stdout)
+        self.assertIn("agent-kit/procedures/new.md: 0 -> 3 (+3)", done.stdout)
+        self.assertIn("agent-kit/team/qa-engineer.md: 1 -> 0 (-1)", done.stdout)
+        self.assertIn("total: 9 -> 13 (+4) in 3 file(s)", done.stdout)
+        self.assertNotIn("process.md", done.stdout)
+
+    def test_a_bad_base_or_role_exits_non_zero_with_a_message(self):
+        for args, needle in ((["--base=nope"], "is not a commit"),
+                             (["--base=-x"], "is not a commit"), (["--role=boss"], "ROLE must be one of"),
+                             ([], "give BASE=<commit> or ROLE=<pm|engineer|qa>")):
+            with self.subTest(args=args):
+                done = self.run_script(*args)
+                self.assertEqual(done.returncode, 2, done.stdout)
+                self.assertIn(needle, done.stderr)
+                self.assertEqual(done.stdout, "")
+
+    def test_role_total_is_the_role_file_plus_listed_and_linked_sections(self):
+        self.write("process.md", "# Process\n\n## Tiers\n\nTiers link (`customizing.md`, Grades).\n\n"
+                                 "## Other\n\nOther words that are not loaded.\n")
+        tiers = len("## Tiers\n\nTiers link (`customizing.md`, Grades).\n".split())
+        grades = len("## Grades\n\nThe grade words here.".split())
+        role = len(read(self.kit / "team" / "pm.md").split())
+        (self.root / "AGENTS.md").write_text("four words of triggers\n", encoding="utf-8")
+        done = self.run_script("--role=pm")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("counted by section", done.stdout)
+        self.assertRegex(done.stdout, rf"\n\s+{tiers}  `process.md`, Tiers \(Reads\)")
+        self.assertRegex(done.stdout, rf"\n\s+{grades}  `customizing.md`, Grades \(linked from `process.md`, Tiers\)")
+        self.assertRegex(done.stdout, rf"\n\s+{role + tiers + grades}  total\n")
+        self.assertRegex(done.stdout, r"\n\s+4  AGENTS.md \(every session loads it; not in the total\)")
+        self.assertNotIn("Other", done.stdout)
+
+    def test_a_section_already_loaded_is_not_counted_twice(self):
+        self.write("team/pm.md", "PM.\n\n**Reads** (sections):\n- `process.md`, Tiers\n- `process.md`, Tiers\n")
+        done = self.run_script("--role=pm")
+        self.assertEqual(done.stdout.count("`process.md`, Tiers"), 1, done.stdout)
+
+    def test_an_unresolved_reads_entry_exits_2(self):
+        self.write("team/pm.md", "PM.\n\n**Reads** (sections):\n- `process.md`, Nope\n")
+        done = self.run_script("--role=pm")
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("no heading, bold label or Lifecycle step called Nope", done.stderr)
+
+
+class MakeTargetTest(unittest.TestCase):
+    """C14: the target in this repo's Makefile and the template."""
+
+    def make(self, *args):
+        # `make verify BASE=...` exports BASE to the tests; a stray BASE or ROLE must not reach this make.
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("BASE", "ROLE", "MAKEFLAGS", "MFLAGS", "MAKELEVEL")}
+        return subprocess.run(["make", "-s", "-C", str(REPO), "doc-words", *args], capture_output=True, text=True,
+                              timeout=120, env=env)
+
+    def test_the_target_refuses_no_variable_and_a_bad_role(self):
+        for args in ((), ("ROLE=boss",), ("ROLE=pm qa",), ("BASE=$$x",)):
+            with self.subTest(args=args):
+                done = self.make(*args)
+                self.assertNotEqual(done.returncode, 0)
+                self.assertIn("Usage: make doc-words", done.stderr)
+
+    def test_the_target_measures_a_role(self):
+        done = self.make("ROLE=qa")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("team/qa-engineer.md (role file)", done.stdout)
+
+    def test_both_makefiles_have_the_target(self):
+        for path in (REPO / "Makefile", KIT / "templates" / "Makefile.mk"):
+            self.assertIn("\ndoc-words: ##", read(path))
+
+
+if __name__ == "__main__":
+    unittest.main()
