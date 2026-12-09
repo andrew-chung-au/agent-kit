@@ -53,8 +53,11 @@ code blocks are read; prose is never a claim. Five checks:
    name (`customizing.md`, `SETTING`) is a reference too, matched without
    its backticks, unless it holds a `.` or `/` or a placeholder mark, or a
    comma, `and` or `or` and another backticked name follow it (a list of
-   names). A table row is not a section. The path resolves as in check 2
-   (`./` included) and must be a file; the section
+   names). A table row is not a section. The path resolves as in check 2,
+   except that a path starting `./` or `../` resolves against the doc's folder
+   only, and any `.` or `..` segment (nested ones too) is folded; it must be a
+   file inside the kit, and a relative path that lands outside the kit is
+   skipped as a project file. The section
    must be one of the file's headings or bold run-in labels (a line, or a
    list item, that starts with **...**; a trailing . or : is dropped),
    compared without case, where a name `Fallback: the human pushes` also
@@ -66,7 +69,7 @@ code blocks are read; prose is never a claim. Five checks:
    no reference at all (a file name written without backticks). Skipped: spans
    with the placeholder marks of check 2, and project files that aren't in
    the kit: `AGENTS.md`, and paths under `_docs/` (other than
-   `_docs/agent-kit/`) or starting with `.` (but not `./`). A name starting
+   `_docs/agent-kit/`) or starting with `.` (but not `./` or `../`). A name starting
    with a quote is prose, not a reference.
 
 5. Doc lines (#287). Each `Doc: `<file>.md`, <Section>` line in the header
@@ -176,11 +179,30 @@ def makefile_targets(path: Path):
 
 
 def resolve(span: str, doc: Path, kit: Path):
-    """Return the candidate paths for a kit path span."""
+    """Return the candidate paths for a kit path span. A span starting `./` or `../` is
+    relative to the doc it is written in, so it resolves against the doc's folder only."""
     for prefix in ROOT_PREFIXES:
         if span.startswith(prefix):
             return [kit / span[len(prefix):]]
+    if span.startswith(("./", "../")):
+        return [doc.parent / span]
     return [doc.parent / span, kit / span]
+
+
+def relative_path(path: str) -> bool:
+    """True when the path has a `.` or `..` segment anywhere (`./x.md`, `../x.md`, `a/../x.md`)."""
+    return any(part in (".", "..") for part in path.split("/"))
+
+
+def kit_candidates(path: str, doc: Path, kit: Path):
+    """The candidates of resolve(), with `.` and `..` segments folded, that lie inside the kit."""
+    root = os.path.abspath(kit)
+    found = []
+    for candidate in resolve(path, doc, kit):
+        folded = os.path.normpath(os.path.abspath(candidate))
+        if folded == root or folded.startswith(root + os.sep):
+            found.append(Path(folded))
+    return found
 
 
 def is_kit_path(span: str) -> bool:
@@ -343,14 +365,14 @@ def project_file(path: str) -> bool:
     """A project file outside the kit: never resolved by check 4."""
     if path.rsplit("/", 1)[-1] in PROJECT_FILES and not path.startswith(ROOT_PREFIXES):
         return True
-    if path.startswith("./"):
-        return False  # relative to the doc's folder: resolved like any other path
+    if relative_path(path):
+        return False  # relative (`./`, `../`, nested): resolved against the doc, skipped only outside the kit
     return path.startswith(".") or (path.startswith("_docs/") and not path.startswith("_docs/agent-kit/"))
 
 
 def resolve_reference(path: str, section: str, doc: Path, kit: Path):
     """Return (problem or None, target file or None) for one reference written in doc."""
-    found = [c for c in resolve(path, doc, kit) if c.is_file()]
+    found = [c for c in kit_candidates(path, doc, kit) if c.is_file()]
     if not found:
         return f"reference `{path}`, {section}: no such kit file", None
     target = found[0]
@@ -363,13 +385,17 @@ def resolve_reference(path: str, section: str, doc: Path, kit: Path):
     return None, target
 
 
-def references(line: str):
-    """Yield (path, section) for every reference on one prose line."""
+def references(line: str, doc: Path = None, kit: Path = None):
+    """Yield (path, section) for every reference on one prose line. Given the doc the line is
+    written in and the kit, a relative path that resolves outside the kit is skipped as a
+    project file."""
     text = DOUBLE_SPAN.sub("", line)
     for match in REF_ANY.finditer(text):
         path, raw = match.group(1), match.group(2)
         if any(mark in path for mark in PATH_SKIP) or project_file(path):
             continue
+        if doc is not None and kit is not None and relative_path(path) and not kit_candidates(path, doc, kit):
+            continue  # relative, and outside the kit: a project file
         if raw.startswith("`"):
             section = raw.strip("`").strip()
             if (LIST_GOES_ON.match(text, match.end()) or any(ch in section for ch in "./")
@@ -406,7 +432,7 @@ def check_references(kit: Path, failures: list, counts: dict):
         label = doc_label(doc, kit)
         text = doc.read_text(encoding="utf-8")
         for index, line in prose_lines(text):
-            for path, section in references(line):
+            for path, section in references(line, doc, kit):
                 counts["references"] += 1
                 problem, _ = resolve_reference(path, section, doc, kit)
                 if problem:
@@ -414,7 +440,7 @@ def check_references(kit: Path, failures: list, counts: dict):
         if doc.parent.name != "team":
             continue
         for index, line in reads_list(text.splitlines()):
-            named = {path for path, _ in references(line)}
+            named = {path for path, _ in references(line, doc, kit)}
             spans = [span.group(2).strip() for span in INLINE.finditer(line)]
             for code in spans:
                 if code.endswith(".md") and code not in named:

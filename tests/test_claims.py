@@ -375,6 +375,48 @@ class SectionReferenceTest(KitCase):
         self.write("team/qa.md", "See `./qa-other.md`, Intro.\n")
         self.assert_fails("reference `./qa-other.md`, Intro: no such kit file")
 
+    def test_a_dot_dot_reference_is_checked(self):  # F-287-8
+        self.write("team/qa.md", "## Intro\n\nSee `../process.md`, Nonexistent.\n")
+        self.assert_fails("agent-kit/team/qa.md:3: reference `../process.md`, Nonexistent: no heading")
+        self.write("team/qa.md", "## Intro\n\nSee `../process.md`, Tiers; and `../team/../process.md`, Heavy gates.\n")
+        out = self.assert_passes()
+        self.assertIn("2 section references", out)
+
+    def test_a_dot_dot_self_reference_is_refused(self):  # F-287-8
+        for path in ("../team/qa.md", "./qa.md", "../team/./qa.md", "team/../team/qa.md"):
+            with self.subTest(path=path):
+                self.write("team/qa.md", f"## Intro\n\nSee `{path}`, Intro.\n")
+                self.assert_fails(f"agent-kit/team/qa.md:3: reference `{path}`, Intro names the file it is written in")
+
+    def test_a_nested_relative_path_to_a_missing_section_is_refused(self):  # F-287-8
+        for path in ("team/../process.md", "./../process.md", "../procedures/../process.md"):
+            with self.subTest(path=path):
+                self.write("team/qa.md", f"See `{path}`, Nope.\n")
+                self.assert_fails(f"agent-kit/team/qa.md:1: reference `{path}`, Nope: no heading")
+
+    def test_a_relative_path_resolves_against_its_own_doc_only(self):  # F-287-8
+        self.write("team/qa.md", "See `./process.md`, Tiers.\n")  # kit/process.md exists, team/process.md doesn't
+        self.assert_fails("agent-kit/team/qa.md:1: reference `./process.md`, Tiers: no such kit file")
+        self.write("team/qa-other.md", "## Re-checks\n\nText.\n")
+        self.write("team/qa.md", "See `./qa-other.md`, Re-checks.\n")
+        self.assert_passes()
+        self.write("team/qa.md", "See `./qa-other.md`, Nonexistent.\n")
+        self.assert_fails("reference `./qa-other.md`, Nonexistent: no heading")
+
+    def test_a_relative_path_outside_the_kit_is_skipped(self):  # F-287-8
+        (self.root / "outside.md").write_text("# Outside\n", encoding="utf-8")
+        self.write("team/qa.md", "See `../../outside.md`, Nope and `../../_docs/specs.md`, Goals.\n")
+        out = self.assert_passes()
+        self.assertIn("0 section references", out)
+
+    def test_a_dot_dot_reads_entry_is_checked(self):  # F-287-8
+        self.write("team/qa.md", "QA.\n\n**Reads** (sections):\n- `../process.md`, Tiers\n\nBody.\n")
+        self.assert_passes()
+        self.write("team/qa.md", "QA.\n\n**Reads** (sections):\n- `../process.md`, Tiers\n- `../process.md`\n\nBody.\n")
+        self.assert_fails("agent-kit/team/qa.md:5: Reads entry names `../process.md` without a section")
+        self.write("team/qa.md", "QA.\n\n**Reads** (sections):\n- `../process.md`, Nonexistent\n\nBody.\n")
+        self.assert_fails("agent-kit/team/qa.md:4: reference `../process.md`, Nonexistent: no heading")
+
     def test_a_reads_entry_without_backticks_is_refused(self):  # F-287-1
         for entry in ("- process.md", "- process.md, Nonexistent"):
             with self.subTest(entry=entry):

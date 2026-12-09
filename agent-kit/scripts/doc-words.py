@@ -36,10 +36,15 @@ The same module holds the checks `tests/test_kit_docs.py` runs in `make test`
   role's load set, whether in two units or twice in one. Text is read per prose block
   outside fenced code: a paragraph or a list item with its hard-wrapped lines joined, so
   a wrapped copy still matches and a heading never runs into the sentence under it. A
-  repeat passes only when a register row with the reason `reminder` lists that role and
-  holds the sentence in both its sections.
-- check_caps also refuses a row of the cap table that is not | `<file>.md` | <cap> |
-  (spaces around the cells are allowed), so a cap is never skipped without a message.
+  repeat passes only when it is exactly a registered pair: a register row with the
+  reason `reminder` lists that role, and the role's load set holds the sentence twice,
+  once inside each of the row's two sections. A third copy anywhere, or a second copy
+  inside one of the sections, is refused.
+- check_caps also refuses, with its line number, every line of the cap table (from the
+  `| File | Cap |` header, indented or without outer bars, to the next blank line) that
+  is neither the rule line nor | `<file>.md` | <cap> | (spaces around the cells are
+  allowed), so a cap row is never skipped without a message: an indented row, or one
+  without its outer bars, is refused.
 
 It reads files and runs only `git rev-parse`, `git diff --name-only`, `git ls-files`,
 `git cat-file` and `git show`; it writes nothing and uses no network. Exit 0 when it
@@ -60,8 +65,8 @@ READERS = ("pm", "engineer", "qa", "orchestrator", "human")
 STANDARD = "procedures/writing-kit-docs.md"
 REGISTER = "procedures/duplication-register.md"
 CAP_ROW = re.compile(r"^\|\s*`([^`]+\.md)`\s*\|\s*(\d+)\s*\|\s*$")
-CAP_HEAD = re.compile(r"^\|\s*File\s*\|\s*Cap\s*\|\s*$")
-TABLE_RULE = re.compile(r"^\|[\s|:-]*\|\s*$")
+CAP_HEAD = re.compile(r"^\s*\|?\s*File\s*\|\s*Cap\s*\|?\s*$")
+TABLE_RULE = re.compile(r"^\s*\|?\s*:?-+:?\s*\|\s*:?-+:?\s*\|?\s*$")
 REASON = re.compile(r"^(across paths|reminder): \S")
 BLOCK_START = re.compile(r"^\s*(?:[-*+] |\d+\. )")
 PREVIEW = 80
@@ -100,39 +105,47 @@ class Unit:
         return words(self.text())
 
     def blocks(self) -> list:
-        """The unit's prose blocks, outside fenced code: a paragraph or a list item, with its
-        hard-wrapped lines joined; a heading, a table row and a blank line each end a block, so a
-        heading never runs into the sentence under it."""
+        """The unit's prose blocks as (first line index, text), outside fenced code: a paragraph or
+        a list item, with its hard-wrapped lines joined; a heading, a table row and a blank line
+        each end a block, so a heading never runs into the sentence under it."""
         text = self.path.read_text(encoding="utf-8")
-        blocks, current = [], []
+        blocks, current, first = [], [], None
         for index, line in claims.prose_lines(text):
             if not self.start <= index < self.end:
                 continue
             starts = (not line.strip() or claims.HEADING.match(line) or line.lstrip().startswith("|")
                       or BLOCK_START.match(line))
             if starts and current:
-                blocks.append(" ".join(current))
+                blocks.append((first, " ".join(current)))
                 current = []
             if line.strip():
+                if not current:
+                    first = index
                 current.append(line.strip())
                 if claims.HEADING.match(line) or line.lstrip().startswith("|"):
-                    blocks.append(" ".join(current))
+                    blocks.append((first, " ".join(current)))
                     current = []
         if current:
-            blocks.append(" ".join(current))
+            blocks.append((first, " ".join(current)))
         return blocks
 
-    def occurrences(self) -> list:
-        """Every sentence of 12 or more words, one entry per occurrence, normalised by dup-report.py."""
+    def located(self) -> list:
+        """Every sentence of 12 or more words as (sentence, line index of its block), one entry
+        per occurrence, normalised by dup-report.py."""
         found = []
-        for block in self.blocks():
+        for first, block in self.blocks():
             flat = dup.SPACE.sub(" ", dup.MARKS.sub(" ", block))
             for piece in dup.SPLIT.split(flat):
-                found.extend(dup.sentences(piece))
+                found.extend((sentence, first) for sentence in dup.sentences(piece))
         return found
 
-    def sentences(self) -> set:
-        return set(self.occurrences())
+    def occurrences(self) -> list:
+        """Every sentence of 12 or more words, one entry per occurrence."""
+        return [sentence for sentence, _ in self.located()]
+
+    def holds(self, path: Path, index: int) -> bool:
+        """True when line index of path lies inside this unit."""
+        return self.path.resolve() == path.resolve() and self.start <= index < self.end
 
     def within(self, other: "Unit") -> bool:
         return (self.path.resolve() == other.path.resolve() and other.start <= self.start
@@ -158,7 +171,7 @@ def load_units(kit: Path, role: str) -> list:
     units = [Unit(role_file, 0, len(lines), ROLES[role], "role file")]
     listed = []
     for _, line in claims.reads_list(lines):
-        for path, section in claims.references(line):
+        for path, section in claims.references(line, role_file, kit):
             listed.append(section_unit(path, section, role_file, kit, "Reads"))
     linked = []
     for unit in listed:
@@ -166,7 +179,7 @@ def load_units(kit: Path, role: str) -> list:
         for index, line in claims.prose_lines(text):
             if not unit.start <= index < unit.end:
                 continue
-            for path, section in claims.references(line):
+            for path, section in claims.references(line, unit.path, kit):
                 try:
                     linked.append(section_unit(path, section, unit.path, kit, f"linked from {unit.label}"))
                 except UsageError:
@@ -239,7 +252,9 @@ def delta_report(kit: Path, base: str, cwd: Path) -> list:
 
 
 def check_caps(kit: Path) -> list:
-    """Return one problem per file of the cap table that is missing or over its cap."""
+    """Return one problem per file of the cap table that is missing or over its cap, and one per
+    line of the table, from its `| File | Cap |` header (indented or without outer bars too) to
+    the next blank line, that is neither the rule line nor a row | `<file>.md` | <cap> |."""
     standard = kit / STANDARD
     if not standard.is_file():
         return [f"{STANDARD}: missing, so no cap table"]
@@ -248,7 +263,7 @@ def check_caps(kit: Path) -> list:
         if CAP_HEAD.match(line):
             in_table = True
             continue
-        if not line.startswith("|"):
+        if not line.strip():
             in_table = False
         match = CAP_ROW.match(line)
         if not match:
@@ -310,6 +325,18 @@ def check_register(kit: Path) -> list:
     return register_rows(kit)[1]
 
 
+def registered_pair(row: dict, role: str, places: list) -> bool:
+    """True when places, the (unit, line index) of every copy of one sentence in the role's load
+    set, are exactly the row's pair: a `reminder` row for that role, two copies, one inside each
+    of its two sections. A third copy, or a second copy inside one section, is not the pair."""
+    if row["reason"] != "reminder" or role not in row["readers"] or len(places) != 2:
+        return False
+    (one, first), (two, second) = places
+    a, b = row["units"]
+    return ((a.holds(one.path, first) and b.holds(two.path, second))
+            or (b.holds(one.path, first) and a.holds(two.path, second)))
+
+
 def check_repeats(kit: Path) -> list:
     """Return one problem per sentence repeated within one role's load set and not registered."""
     rows, problems = register_rows(kit)
@@ -326,20 +353,17 @@ def check_repeats(kit: Path) -> list:
             continue
         where = {}
         for unit in units:
-            for sentence in unit.occurrences():
-                where.setdefault(sentence, []).append(unit)
-        for sentence, holders in sorted(where.items()):
-            if len(holders) < 2:
+            for sentence, index in unit.located():
+                where.setdefault(sentence, []).append((unit, index))
+        for sentence, places in sorted(where.items()):
+            if len(places) < 2:
                 continue
-            allowed = any(row["reason"] == "reminder" and role in row["readers"]
-                          and all(sentence in u.sentences() for u in row["units"])
-                          for row in rows)
-            if allowed:
+            if any(registered_pair(row, role, places) for row in rows):
                 continue
             preview = sentence if len(sentence) <= PREVIEW else sentence[:PREVIEW] + "..."
-            labels = [u.label for u in holders]
-            places = " and ".join(labels) if len(set(labels)) > 1 else f"{labels[0]}, {len(labels)} times"
-            found.append(f"{role}: repeated in {places}: {preview}")
+            labels = [u.label for u, _ in places]
+            shown = " and ".join(labels) if len(set(labels)) > 1 else f"{labels[0]}, {len(labels)} times"
+            found.append(f"{role}: repeated in {shown}: {preview}")
     return found
 
 

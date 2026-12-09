@@ -388,6 +388,32 @@ class CapTest(FixtureKit):
                 self.assertEqual(len(problems), 1, problems)
                 self.assertIn("team/pm.md: 101 words, over its cap of 100", problems[0])
 
+    def test_any_line_in_the_table_that_is_not_a_row_is_refused(self):  # F-287-10
+        for row in (" | `process.md` | 7200 |", "  | `process.md` | 7200 |", "   | `process.md` | 7200 |",
+                    "`process.md` | 7200", "| `process.md` | 7200", "`process.md` | 7200 |",
+                    "A line of prose inside the table", "| `process.md` | 7,200 |"):
+            with self.subTest(row=row):
+                self.write("procedures/writing-kit-docs.md",
+                           f"# Standard\n\n| File | Cap |\n|---|---|\n| `team/pm.md` | 100 |\n{row}\n")
+                problems = dw.check_caps(self.kit)
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn("procedures/writing-kit-docs.md:6: malformed cap table row", problems[0])
+
+    def test_an_indented_or_barless_header_still_opens_the_table(self):  # F-287-10
+        for head, rule in ((" | File | Cap |", " |---|---|"), ("File | Cap", "---|---"), ("|File|Cap|", "|:---|---:|")):
+            with self.subTest(head=head):
+                self.write("procedures/writing-kit-docs.md",
+                           f"# Standard\n\n{head}\n{rule}\n| `team/pm.md` | 100 |\n  | `process.md` | 1 |\n")
+                problems = dw.check_caps(self.kit)
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn("procedures/writing-kit-docs.md:6: malformed cap table row", problems[0])
+
+    def test_a_blank_line_ends_the_table(self):  # F-287-10
+        self.write("procedures/writing-kit-docs.md",
+                   "# Standard\n\n| File | Cap |\n|---|---|\n| `team/pm.md` | 100 |\n\nProse after the table.\n"
+                   "  | an indented line outside it |\n")
+        self.assertEqual(dw.check_caps(self.kit), [])
+
     def test_a_malformed_row_is_refused_by_name(self):  # F-287-3
         for row in ("| team/pm.md | 100 |", "| `team/pm.md` | a hundred |", "| `team/pm.md` |"):
             with self.subTest(row=row):
@@ -476,6 +502,49 @@ class RepeatTest(FixtureKit):
         self.write("procedures/duplication-register.md",
                    self.REGISTER_HEAD + row.replace("reminder: ", "across paths: "))
         self.assertEqual(len(dw.check_repeats(self.kit)), 1)
+
+    ROW = "| `process.md`, Tiers | `team/pm.md`, Tier line | pm | reminder: the PM writes it here |\n"
+
+    def registered(self, pm_body: str, tiers: str = None):
+        """The registered pair (process.md Tiers and pm.md Tier line), with pm_body after the Tier line."""
+        tiers = tiers if tiers is not None else f"{self.SENTENCE} More."
+        self.write("process.md", f"# Process\n\n## Tiers\n\n{tiers}\n\n## Other\n\nOther. {self.SENTENCE}\n")
+        self.write("team/pm.md", "PM.\n\n**Reads** (sections):\n- `process.md`, Tiers\n\n"
+                                 f"- **Tier line.** {self.SENTENCE} Done.\n{pm_body}")
+        self.write("procedures/duplication-register.md", self.REGISTER_HEAD + self.ROW)
+        return dw.check_repeats(self.kit)
+
+    def test_the_registered_pair_alone_passes(self):  # F-287-9, QA's g0
+        self.assertEqual(self.registered(""), [])
+
+    def test_a_third_copy_in_the_role_file_is_refused(self):  # F-287-9, QA's g1
+        problems = self.registered(f"\nLater. {self.SENTENCE}\n")
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("pm: repeated in", problems[0])
+
+    def test_a_third_copy_in_another_loaded_section_is_refused(self):  # F-287-9, QA's g2
+        problems = self.registered("")
+        self.assertEqual(problems, [])
+        self.write("team/pm.md", "PM.\n\n**Reads** (sections):\n- `process.md`, Tiers\n- `process.md`, Other\n\n"
+                                 f"- **Tier line.** {self.SENTENCE} Done.\n")
+        problems = dw.check_repeats(self.kit)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("`process.md`, Other", problems[0])
+
+    def test_a_second_copy_inside_a_registered_section_is_refused(self):  # F-287-9
+        for pm_body, tiers in ((f"  {self.SENTENCE}\n", None), ("", f"{self.SENTENCE}\n\n- {self.SENTENCE}")):
+            with self.subTest(pm_body=pm_body, tiers=tiers):
+                problems = self.registered(pm_body, tiers)
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn("pm: repeated in", problems[0])
+
+    def test_two_copies_in_one_registered_section_are_not_the_pair(self):  # F-287-9
+        self.write("process.md", f"# Process\n\n## Tiers\n\n{self.SENTENCE}\n\n- {self.SENTENCE}\n\n## Other\n\nOther.\n")
+        self.write("team/pm.md", "PM.\n\n**Reads** (sections):\n- `process.md`, Tiers\n\n- **Tier line.** The line.\n")
+        self.write("procedures/duplication-register.md", self.REGISTER_HEAD + self.ROW)
+        problems = dw.check_repeats(self.kit)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("pm: repeated in `process.md`, Tiers, 2 times", problems[0])
 
     def test_the_same_sentence_in_two_roles_paths_passes(self):
         self.write("team/qa-engineer.md", f"QA.\n\n{self.SENTENCE}\n")
