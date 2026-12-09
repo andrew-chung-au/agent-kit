@@ -66,7 +66,7 @@ The Engineer answers five questions in the comment of every doc-changing issue, 
 `make test` checks these parts:
 - Direct links: `scripts/check-claims.py`, check 4, resolves every `` `file.md`, Section `` reference, and refuses one that names its own file and a Reads entry with no section.
 - Doc and script: `scripts/check-claims.py`, check 5, resolves each script's `Doc:` line and refuses a section that names neither the script nor its `make` target.
-- Writing limits: `tests/test_kit_docs.py` fails a file over its cap in the table above.
+- Writing limits: `tests/test_kit_docs.py` fails a file over its cap in the table above, and refuses a second cap table header, a missing one, or a cap row outside the table.
 - No repeats: `tests/test_kit_docs.py` checks the register's rows, and refuses a sentence of 12 or more words, normalised as `scripts/dup-report.py` normalises it, that appears twice in one role's load set (as `make doc-words ROLE=` counts it), unless the register lists that pair as a `reminder` for that role. `make dup-report` stays a report.
 
 Judged at review, not checked: Placement, Naming, whether a link goes through a page that links on (question 2), and the checklist answers. #289 assesses Placement and Naming for the kit already written. A breach is a finding with `Category: standard`, graded like any other by `customizing.md`, Grades.

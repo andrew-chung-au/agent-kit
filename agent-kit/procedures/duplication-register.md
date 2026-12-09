@@ -7,7 +7,7 @@ One row per repeat:
 - Readers lists the roles whose paths load the repeat: `pm`, `engineer`, `qa`, `orchestrator` or `human`, comma-separated.
 - Reason is `across paths: ` or `reminder: `, then one line.
 
-`tests/test_kit_docs.py` refuses a row with a missing column, a reference that doesn't resolve, an unknown reader or another reason. A `reminder` row for a role lets that role's load set hold the sentence twice.
+`tests/test_kit_docs.py` refuses a row with a missing column, a reference that doesn't resolve, an unknown reader, another reason, or two sections that are one or nest. A `reminder` row for a role lets that role's load set hold the sentence twice.
 
 | Source | Repeated at | Readers | Reason |
 |---|---|---|---|

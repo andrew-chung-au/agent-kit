@@ -30,7 +30,9 @@ A word is what `wc -w` counts: a run of characters between whitespace.
 The same module holds the checks `tests/test_kit_docs.py` runs in `make test`
 (procedures/writing-kit-docs.md, Checks and grading):
 - check_caps: every file in the standard's cap table is within its cap;
-- check_register: the duplication register's rows are well formed and resolve;
+- check_register: the duplication register's rows are well formed and resolve, and each
+  row's two sections are separate: a row naming one section twice, or one section and a
+  section inside it (in any spelling of the path), is refused with its line;
 - check_repeats: no sentence of 12 or more words, normalised as dup-report.py
   normalises it (its MARKS, SPACE and SPLIT, then sentences()), appears twice in one
   role's load set, whether in two units or twice in one. Text is read per prose block
@@ -38,13 +40,17 @@ The same module holds the checks `tests/test_kit_docs.py` runs in `make test`
   a wrapped copy still matches and a heading never runs into the sentence under it. A
   repeat passes only when it is exactly a registered pair: a register row with the
   reason `reminder` lists that role, and the role's load set holds the sentence twice,
-  once inside each of the row's two sections. A third copy anywhere, or a second copy
-  inside one of the sections, is refused.
+  once inside each of the row's two sections and outside the other. A third copy
+  anywhere, or a second copy inside one of the sections, is refused.
 - check_caps also refuses, with its line number, every line of the cap table (from the
   `| File | Cap |` header, indented or without outer bars, to the next blank line) that
   is neither the rule line nor | `<file>.md` | <cap> | (spaces around the cells are
   allowed), so a cap row is never skipped without a message: an indented row, or one
-  without its outer bars, is refused.
+  without its outer bars, is refused. The standard must hold exactly one such header:
+  none, or a second one, is refused. Outside the table, a line with a `|` that names a
+  `.md` file, or that has a cell naming a cap (a reworded header such as
+  `| File | Word cap |`), is refused with its line number, so only a row inside the
+  one recognised table sets a cap.
 
 It reads files and runs only `git rev-parse`, `git diff --name-only`, `git ls-files`,
 `git cat-file` and `git show`; it writes nothing and uses no network. Exit 0 when it
@@ -67,6 +73,8 @@ REGISTER = "procedures/duplication-register.md"
 CAP_ROW = re.compile(r"^\|\s*`([^`]+\.md)`\s*\|\s*(\d+)\s*\|\s*$")
 CAP_HEAD = re.compile(r"^\s*\|?\s*File\s*\|\s*Cap\s*\|?\s*$")
 TABLE_RULE = re.compile(r"^\s*\|?\s*:?-+:?\s*\|\s*:?-+:?\s*\|?\s*$")
+MD_NAME = re.compile(r"[\w.-]\.md\b")
+CAP_WORD = re.compile(r"\bcap\b", re.IGNORECASE)
 REASON = re.compile(r"^(across paths|reminder): \S")
 BLOCK_START = re.compile(r"^\s*(?:[-*+] |\d+\. )")
 PREVIEW = 80
@@ -150,6 +158,11 @@ class Unit:
     def within(self, other: "Unit") -> bool:
         return (self.path.resolve() == other.path.resolve() and other.start <= self.start
                 and self.end <= other.end)
+
+    def overlaps(self, other: "Unit") -> bool:
+        """True when the two units share a line: the same section, one inside the other, or crossing."""
+        return (self.path.resolve() == other.path.resolve() and self.start < other.end
+                and other.start < self.end)
 
 
 def section_unit(path: str, section: str, doc: Path, kit: Path, how: str) -> Unit:
@@ -254,20 +267,37 @@ def delta_report(kit: Path, base: str, cwd: Path) -> list:
 def check_caps(kit: Path) -> list:
     """Return one problem per file of the cap table that is missing or over its cap, and one per
     line of the table, from its `| File | Cap |` header (indented or without outer bars too) to
-    the next blank line, that is neither the rule line nor a row | `<file>.md` | <cap> |."""
+    the next blank line, that is neither the rule line nor a row | `<file>.md` | <cap> |.
+    Also one problem when the standard has no such header, one per header after the first, and
+    one per line outside the table that looks like part of a cap table (a `|` with a `.md` file
+    name, or with a cell naming a cap), so only rows inside the one recognised table set a cap."""
     standard = kit / STANDARD
     if not standard.is_file():
         return [f"{STANDARD}: missing, so no cap table"]
-    problems, rows, in_table = [], 0, False
+    problems, rows, in_table, header = [], 0, False, None
     for number, line in enumerate(standard.read_text(encoding="utf-8").splitlines(), 1):
         if CAP_HEAD.match(line):
+            if header is None:
+                header = number
+            else:
+                problems.append(f"{STANDARD}:{number}: a second cap table header; the standard has one "
+                                f"cap table, under the `| File | Cap |` header at line {header}")
             in_table = True
             continue
         if not line.strip():
             in_table = False
+        if not in_table:
+            if "|" in line and MD_NAME.search(line):
+                problems.append(f"{STANDARD}:{number}: a table row naming a .md file outside the cap table "
+                                f"(rows go under the `| File | Cap |` header, before the next blank line): "
+                                f"{line.strip()}")
+            elif "|" in line and any(CAP_WORD.search(cell) for cell in line.split("|")):
+                problems.append(f"{STANDARD}:{number}: a table header naming a cap that is not exactly "
+                                f"`| File | Cap |`: {line.strip()}")
+            continue
         match = CAP_ROW.match(line)
         if not match:
-            if in_table and not TABLE_RULE.match(line):
+            if not TABLE_RULE.match(line):
                 problems.append(f"{STANDARD}:{number}: malformed cap table row, not | `<file>.md` | <cap> |: "
                                 f"{line.strip()}")
             continue
@@ -278,6 +308,8 @@ def check_caps(kit: Path) -> list:
         elif words(path.read_text(encoding="utf-8")) > cap:
             count = words(path.read_text(encoding="utf-8"))
             problems.append(f"{match.group(1)}: {count} words, over its cap of {cap} ({STANDARD}:{number})")
+    if header is None:
+        problems.append(f"{STANDARD}: no cap table header: no line is `| File | Cap |`")
     if not rows:
         problems.append(f"{STANDARD}: no cap table rows (| `<file>.md` | <cap> |)")
     return problems
@@ -316,6 +348,10 @@ def register_rows(kit: Path):
             problems.append(f"{where}: unknown reader(s) {', '.join(unknown)}; use {', '.join(READERS)}")
         if not REASON.match(cells[3]):
             problems.append(f"{where}: Reason must start `across paths: ` or `reminder: `, not {cells[3]}")
+        if len(units) == 2 and units[0].overlaps(units[1]):
+            problems.append(f"{where}: Source and Repeated at are the same section, or one lies inside the "
+                            f"other ({units[0].label} and {units[1].label}); a pair needs two separate sections")
+            continue
         if len(units) == 2 and not unknown:
             rows.append({"units": units, "readers": readers, "reason": cells[3].split(":", 1)[0]})
     return rows, problems
@@ -328,13 +364,18 @@ def check_register(kit: Path) -> list:
 def registered_pair(row: dict, role: str, places: list) -> bool:
     """True when places, the (unit, line index) of every copy of one sentence in the role's load
     set, are exactly the row's pair: a `reminder` row for that role, two copies, one inside each
-    of its two sections. A third copy, or a second copy inside one section, is not the pair."""
+    of its two sections and outside the other. A third copy, or a second copy inside one section,
+    is not the pair, even when the row names one section twice or one inside the other."""
     if row["reason"] != "reminder" or role not in row["readers"] or len(places) != 2:
         return False
     (one, first), (two, second) = places
     a, b = row["units"]
-    return ((a.holds(one.path, first) and b.holds(two.path, second))
-            or (b.holds(one.path, first) and a.holds(two.path, second)))
+
+    def only(inside: Unit, outside: Unit, unit: Unit, index: int) -> bool:
+        return inside.holds(unit.path, index) and not outside.holds(unit.path, index)
+
+    return ((only(a, b, one, first) and only(b, a, two, second))
+            or (only(b, a, one, first) and only(a, b, two, second)))
 
 
 def check_repeats(kit: Path) -> list:

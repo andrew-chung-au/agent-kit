@@ -424,10 +424,70 @@ class CapTest(FixtureKit):
                 self.assertIn("procedures/writing-kit-docs.md:6: malformed cap table row", problems[0])
 
     def test_a_missing_file_or_an_empty_table_fails(self):
-        self.write("procedures/writing-kit-docs.md", "| `team/nope.md` | 100 |\n")
+        self.write("procedures/writing-kit-docs.md", "| File | Cap |\n|---|---|\n| `team/nope.md` | 100 |\n")
         self.assertIn("does not exist", dw.check_caps(self.kit)[0])
+        self.write("procedures/writing-kit-docs.md", "# Standard\n\n| File | Cap |\n|---|---|\n")
+        self.assertEqual(dw.check_caps(self.kit),
+                         ["procedures/writing-kit-docs.md: no cap table rows (| `<file>.md` | <cap> |)"])
+
+    def test_a_standard_with_no_header_is_refused(self):  # F-287-14
         self.write("procedures/writing-kit-docs.md", "# Standard\n")
-        self.assertIn("no cap table rows", dw.check_caps(self.kit)[0])
+        self.assertIn("procedures/writing-kit-docs.md: no cap table header", dw.check_caps(self.kit)[0])
+
+    def test_a_reworded_header_hides_no_row(self):  # F-287-14, QA's cap-p2 and h1 to h3
+        self.write("process.md", "word " * 2)
+        self.write("team/pm.md", "word " * 101)
+        for head in ("| file | cap |", "| File | Cap (words) |", "| File | Word cap |", "| **File** | **Cap** |",
+                     "| Doc | Cap |", "| File | Limit |"):
+            for row in (" | `team/pm.md` | 100 |", "| `team/pm.md` | 100 |"):
+                with self.subTest(head=head, row=row):
+                    self.write("procedures/writing-kit-docs.md", f"# Standard\n\n{head}\n|---|---|\n{row}\n")
+                    problems = dw.check_caps(self.kit)
+                    joined = "\n".join(problems)
+                    self.assertIn("procedures/writing-kit-docs.md:5: a table row naming a .md file outside the cap table",
+                                  joined)
+                    self.assertIn("no cap table header", joined)
+                    self.assertNotIn("over its cap", joined)
+                    if dw.CAP_WORD.search(head):
+                        self.assertIn("procedures/writing-kit-docs.md:3: a table header naming a cap", joined)
+
+    def test_the_exact_header_refuses_the_same_row_by_its_line(self):  # F-287-14, QA's h4 (the control)
+        self.write("team/pm.md", "word " * 101)
+        self.write("procedures/writing-kit-docs.md", "# Standard\n\n| File | Cap |\n|---|---|\n | `team/pm.md` | 100 |\n")
+        problems = dw.check_caps(self.kit)
+        self.assertEqual(len(problems), 2, problems)
+        self.assertIn("procedures/writing-kit-docs.md:5: malformed cap table row", problems[0])
+        self.assertIn("no cap table rows", problems[1])
+
+    def test_a_second_header_is_refused_by_its_line(self):  # F-287-14
+        for second in ("| File | Cap |", "  File | Cap"):
+            with self.subTest(second=second):
+                self.write("procedures/writing-kit-docs.md",
+                           f"# Standard\n\n| File | Cap |\n|---|---|\n| `team/pm.md` | 100 |\n\n{second}\n|---|---|\n"
+                           "| `process.md` | 1 |\n")
+                problems = dw.check_caps(self.kit)
+                self.assertIn("procedures/writing-kit-docs.md:7: a second cap table header; the standard has one "
+                              "cap table, under the `| File | Cap |` header at line 3", problems[0])
+
+    def test_a_table_like_row_outside_the_table_is_refused(self):  # F-287-14, QA's cap-q and neighbours
+        self.write("process.md", "word " * 2)
+        for before, after in (("", "\n   \n | `process.md` | 1 |"), ("", "\n\n| `process.md` | 1 |"),
+                              ("", "\n\nProse.\n`process.md` | 1"), ("| `process.md` | 1 |\n\n", ""),
+                              ("", "\n\n| File | Word cap |\n|---|---|\n| `process.md` | 1 |")):
+            with self.subTest(before=before, after=after):
+                self.write("procedures/writing-kit-docs.md",
+                           f"# Standard\n\n{before}| File | Cap |\n|---|---|\n| `team/pm.md` | 100 |{after}\n")
+                problems = dw.check_caps(self.kit)
+                self.assertTrue(problems, "a cap row outside the table passed without a message")
+                self.assertTrue(all("outside the cap table" in p or "a table header naming a cap" in p
+                                    for p in problems), problems)
+                self.assertNotIn("over its cap", "\n".join(problems))
+
+    def test_a_table_line_naming_no_file_or_cap_outside_the_table_passes(self):  # F-287-14
+        self.write("procedures/writing-kit-docs.md",
+                   "# Standard\n\n| File | Cap |\n|---|---|\n| `team/pm.md` | 100 |\n\n| Part | Check |\n|---|---|\n"
+                   "| Links | check 4 |\n")
+        self.assertEqual(dw.check_caps(self.kit), [])
 
 
 class RegisterTest(FixtureKit):
@@ -471,6 +531,24 @@ class RegisterTest(FixtureKit):
     def test_the_wrong_columns_are_refused(self):
         self.write("procedures/duplication-register.md", "| Source | Where | Readers | Reason |\n|---|---|---|---|\n")
         self.assertIn("must have the columns", dw.check_register(self.kit)[0])
+
+    def test_a_row_whose_sections_are_the_same_or_overlap_is_refused(self):  # F-287-13, QA's g5 to g7
+        self.write("process.md", "# Process\n\n## Tiers\n\nTiers text.\n\n- **Tier rule.** The rule.\n\n"
+                                 "**Tier note.** A note.\n\n## Other\n\nOther.\n")
+        for source, repeated in (("`process.md`, Tiers", "`process.md`, Tiers"),          # g5: one section twice
+                                 ("`process.md`, Tiers", "`../process.md`, Tiers"),       # the same, spelled twice
+                                 ("`process.md`, Tiers", "`process.md`, Tier rule"),      # g6: a label inside it
+                                 ("`process.md`, Tier rule", "`process.md`, Tiers"),      # the same, the other way
+                                 ("`process.md`, Tiers", "`process.md`, Tier note")):     # g7: a paragraph label
+            with self.subTest(source=source, repeated=repeated):
+                self.assert_refused(f"| {source} | {repeated} | pm | reminder: x |\n",
+                                    "duplication-register.md:5: Source and Repeated at are the same section, "
+                                    "or one lies inside the other")
+
+    def test_two_separate_sections_of_one_file_pass(self):  # F-287-13
+        self.write("procedures/duplication-register.md",
+                   self.REGISTER_HEAD + "| `process.md`, Tiers | `process.md`, Other | pm | reminder: x |\n")
+        self.assertEqual(dw.check_register(self.kit), [])
 
 
 class RepeatTest(FixtureKit):
@@ -545,6 +623,36 @@ class RepeatTest(FixtureKit):
         problems = dw.check_repeats(self.kit)
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("pm: repeated in `process.md`, Tiers, 2 times", problems[0])
+
+    def test_an_overlapping_row_never_excuses_two_copies_in_one_section(self):  # F-287-13, QA's g5 to g7
+        self.write("process.md", f"# Process\n\n## Tiers\n\nIntro.\n\n- **Tier rule.** {self.SENTENCE} {self.SENTENCE}\n\n"
+                                 "## Other\n\nOther.\n")
+        for repeated in ("Tiers", "Tier rule"):
+            with self.subTest(repeated=repeated):
+                row = f"| `process.md`, Tiers | `process.md`, {repeated} | pm | reminder: x |\n"
+                self.write("procedures/duplication-register.md", self.REGISTER_HEAD + row)
+                problems = dw.check_repeats(self.kit)
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn("Source and Repeated at are the same section", problems[0])
+
+    def test_the_pair_check_alone_needs_one_copy_in_each_section_and_outside_the_other(self):  # F-287-13
+        self.write("process.md", f"# Process\n\n## Tiers\n\nIntro.\n\n- **Tier rule.** {self.SENTENCE} {self.SENTENCE}\n\n"
+                                 f"## Other\n\n{self.SENTENCE}\n")
+        text = (self.kit / "process.md").read_text(encoding="utf-8")
+        tiers = dw.section_unit("process.md", "Tiers", self.kit / "team" / "pm.md", self.kit, "test")
+        rule = dw.section_unit("process.md", "Tier rule", self.kit / "team" / "pm.md", self.kit, "test")
+        other = dw.section_unit("process.md", "Other", self.kit / "team" / "pm.md", self.kit, "test")
+        rule_line = text.splitlines().index(f"- **Tier rule.** {self.SENTENCE} {self.SENTENCE}")
+        other_line = text.splitlines().index(self.SENTENCE)
+        two_in_rule = [(tiers, rule_line), (tiers, rule_line)]
+        for units in ((tiers, tiers), (tiers, rule), (rule, tiers), (rule, rule)):
+            with self.subTest(units=[u.label for u in units]):
+                row = {"reason": "reminder", "readers": ["pm"], "units": list(units)}
+                self.assertFalse(dw.registered_pair(row, "pm", two_in_rule))
+        row = {"reason": "reminder", "readers": ["pm"], "units": [tiers, other]}
+        self.assertTrue(dw.registered_pair(row, "pm", [(tiers, rule_line), (other, other_line)]))
+        self.assertTrue(dw.registered_pair(row, "pm", [(other, other_line), (tiers, rule_line)]))
+        self.assertFalse(dw.registered_pair(row, "pm", two_in_rule))
 
     def test_the_same_sentence_in_two_roles_paths_passes(self):
         self.write("team/qa-engineer.md", f"QA.\n\n{self.SENTENCE}\n")
