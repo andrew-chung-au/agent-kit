@@ -135,6 +135,15 @@ class QaCodeReviewTest(unittest.TestCase):
         self.assertIn('or "not requested"', layout)
         self.assertLess(layout.index("Code review"), layout.index("Outside the criteria"))
 
+    def test_recommendation_follows_the_second_launch_count(self):
+        # #287 F-287-21: the return's Recommendation matches process.md, Second QA launch.
+        done = self.text[self.text.index("**Definition of done:**"):]
+        self.assertIn("for Heavy a fresh second launch after the first PASS of every round, or close only once a "
+                      "second launch has passed after the last Engineer commit "
+                      "(`_docs/agent-kit/process.md`, Second QA launch)", done)
+        self.assertNotIn("the Heavy second launch after a Heavy issue's first PASS", self.text)
+        self.assertNotIn("close after the last PASS", self.text)
+
     def test_nothing_changed_rule_kept(self):
         self.assertIn("Nothing in the repository was changed", self.text)
 

@@ -136,6 +136,6 @@ The scope of a re-check comes from `RECHECK` in `make settings N=<n>`:
 - Risks outside the criteria are findings with `Criterion: none`, or there are none
 - `make check-format KIND=qa` printed `ok` for the comment
 - Nothing in the repository was changed
-- Your final message is the role return of `_docs/agent-kit/procedures/formats.md`. Its `Recommendation:` names the next step: a fix and re-check after a FAIL, the Heavy second launch after a Heavy issue's first PASS, or close after the last PASS. It never says close before the Heavy second launch has passed.
+- Your final message is the role return of `_docs/agent-kit/procedures/formats.md`. Its `Recommendation:` names the next step: a fix and re-check after a FAIL, for Heavy a fresh second launch after the first PASS of every round, or close only once a second launch has passed after the last Engineer commit (`_docs/agent-kit/process.md`, Second QA launch).
 
 Ignore what the implementation says it does. Only the acceptance criteria and the running code count.
