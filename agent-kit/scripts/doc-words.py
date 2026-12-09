@@ -75,6 +75,7 @@ CAP_HEAD = re.compile(r"^\s*\|?\s*File\s*\|\s*Cap\s*\|?\s*$")
 TABLE_RULE = re.compile(r"^\s*\|?\s*:?-+:?\s*\|\s*:?-+:?\s*\|?\s*$")
 MD_NAME = re.compile(r"[\w.-]\.md\b")
 CAP_WORD = re.compile(r"\bcap\b", re.IGNORECASE)
+CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)")
 REASON = re.compile(r"^(across paths|reminder): \S")
 BLOCK_START = re.compile(r"^\s*(?:[-*+] |\d+\. )")
 PREVIEW = 80
@@ -264,13 +265,26 @@ def delta_report(kit: Path, base: str, cwd: Path) -> list:
     return out
 
 
+def table_cells(line: str) -> list:
+    """Split a line into Markdown table cells at each `|` outside inline code spans and not
+    escaped as `\\|`. A line with no such `|` is one cell: it is not shaped like a table line."""
+    spans = [match.span() for match in CODE_SPAN.finditer(line)]
+    cells, start = [], 0
+    for index, char in enumerate(line):
+        if char == "|" and line[index - 1:index] != "\\" and not any(a <= index < b for a, b in spans):
+            cells.append(line[start:index])
+            start = index + 1
+    return cells + [line[start:]]
+
+
 def check_caps(kit: Path) -> list:
     """Return one problem per file of the cap table that is missing or over its cap, and one per
     line of the table, from its `| File | Cap |` header (indented or without outer bars too) to
     the next blank line, that is neither the rule line nor a row | `<file>.md` | <cap> |.
     Also one problem when the standard has no such header, one per header after the first, and
-    one per line outside the table that looks like part of a cap table (a `|` with a `.md` file
-    name, or with a cell naming a cap), so only rows inside the one recognised table set a cap."""
+    one per line outside the table that is shaped like a table line (a `|` outside inline code)
+    and names a `.md` file or has a cell naming a cap, so only rows inside the one recognised
+    table set a cap. Prose with a `|` only inside inline code is not a table line and passes."""
     standard = kit / STANDARD
     if not standard.is_file():
         return [f"{STANDARD}: missing, so no cap table"]
@@ -287,11 +301,12 @@ def check_caps(kit: Path) -> list:
         if not line.strip():
             in_table = False
         if not in_table:
-            if "|" in line and MD_NAME.search(line):
+            cells = table_cells(line)
+            if len(cells) > 1 and MD_NAME.search(line):
                 problems.append(f"{STANDARD}:{number}: a table row naming a .md file outside the cap table "
                                 f"(rows go under the `| File | Cap |` header, before the next blank line): "
                                 f"{line.strip()}")
-            elif "|" in line and any(CAP_WORD.search(cell) for cell in line.split("|")):
+            elif len(cells) > 1 and any(CAP_WORD.search(cell) for cell in cells):
                 problems.append(f"{STANDARD}:{number}: a table header naming a cap that is not exactly "
                                 f"`| File | Cap |`: {line.strip()}")
             continue

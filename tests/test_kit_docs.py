@@ -483,6 +483,39 @@ class CapTest(FixtureKit):
                                     for p in problems), problems)
                 self.assertNotIn("over its cap", "\n".join(problems))
 
+    def test_prose_with_a_bar_only_inside_inline_code_passes(self):  # F-287-15, QA's p1 to p3 and neighbours
+        self.write("process.md", "word " * 2)
+        for prose in ("`make doc-words ROLE=<pm|engineer|qa>` prints it, starting from `team/pm.md`.",
+                      "`make doc-words ROLE=<pm|engineer|qa>` prints it, with the cap table below.",
+                      "`make doc-words ROLE=<pm|engineer|qa>` prints it, later.",
+                      "Read `process.md` and the cap table.", "The `a|b` form and `team/pm.md`, under its cap.",
+                      "``a|b`` and ``c ` | d`` name `process.md`, and cap.", "An escaped a \\| b names `process.md`.",
+                      "A row ``| `process.md` | 1 |`` quoted whole in code.", "- `| File | Cap |` names a cap in code."):
+            with self.subTest(prose=prose):
+                self.write("procedures/writing-kit-docs.md",
+                           f"# Standard\n\n{prose}\n\n| File | Cap |\n|---|---|\n| `team/pm.md` | 100 |\n\n{prose}\n")
+                self.assertEqual(dw.check_caps(self.kit), [])
+
+    def test_a_bar_outside_inline_code_still_makes_a_table_line(self):  # F-287-15, F-287-14 kept
+        self.write("process.md", "word " * 2)
+        for line in ("`process.md` | 1", "`a|b` | `process.md` | 1", "`process.md | 1", "``x`` | `process.md` |",
+                     "| `process.md` | 1 |", "| File | Word cap |", "`ROLE=<pm|qa>` | cap", "A cap | b in prose."):
+            with self.subTest(line=line):
+                self.write("procedures/writing-kit-docs.md",
+                           f"# Standard\n\n| File | Cap |\n|---|---|\n| `team/pm.md` | 100 |\n\nProse.\n{line}\n")
+                problems = dw.check_caps(self.kit)
+                self.assertEqual(len(problems), 1, problems)
+                self.assertRegex(problems[0], r"^procedures/writing-kit-docs\.md:8: a table (row naming a \.md file "
+                                              r"outside the cap table|header naming a cap)")
+
+    def test_table_cells_split_only_at_bars_outside_code(self):  # F-287-15
+        self.assertEqual(dw.table_cells("no bar"), ["no bar"])
+        self.assertEqual(dw.table_cells("`a|b` text"), ["`a|b` text"])
+        self.assertEqual(dw.table_cells("a \\| b"), ["a \\| b"])
+        self.assertEqual(dw.table_cells("| `a|b` | c |"), ["", " `a|b` ", " c ", ""])
+        self.assertEqual(dw.table_cells("``x ` y|z`` | w"), ["``x ` y|z`` ", " w"])
+        self.assertEqual(dw.table_cells("`open | x"), ["`open ", " x"])
+
     def test_a_table_line_naming_no_file_or_cap_outside_the_table_passes(self):  # F-287-14
         self.write("procedures/writing-kit-docs.md",
                    "# Standard\n\n| File | Cap |\n|---|---|\n| `team/pm.md` | 100 |\n\n| Part | Check |\n|---|---|\n"
