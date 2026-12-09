@@ -135,12 +135,25 @@ class QaCodeReviewTest(unittest.TestCase):
         self.assertIn('or "not requested"', layout)
         self.assertLess(layout.index("Code review"), layout.index("Outside the criteria"))
 
-    def test_recommendation_follows_the_second_launch_count(self):
-        # #287 F-287-21: the return's Recommendation matches process.md, Second QA launch.
+    def test_recommendation_points_to_the_second_launch_rule(self):
+        # #287 F-287-21, F-287-23: the return's Recommendation defers to process.md, Second QA launch,
+        # and restates no tier condition or PASS count, so it cannot drift from the rule.
         done = self.text[self.text.index("**Definition of done:**"):]
-        self.assertIn("for Heavy a fresh second launch after the first PASS of every round, or close only once a "
-                      "second launch has passed after the last Engineer commit "
-                      "(`_docs/agent-kit/process.md`, Second QA launch)", done)
+        item = done[done.index("Its `Recommendation:`"):done.index("Ignore what the implementation says")]
+        self.assertIn("names the next step that `_docs/agent-kit/process.md`, Second QA launch, allows: "
+                      "a fix and re-check after a FAIL, a second launch where that section requires one, "
+                      "or close.", item)
+        for restated in ("for Heavy", "on Heavy", "Standard", "two", "one on", "only once", "every round"):
+            with self.subTest(restated=restated):
+                self.assertNotIn(restated, item)
+        # The rule the line points to holds the count for both tiers and the waivers.
+        process = flat(KIT / "process.md")
+        self.assertIn("A Heavy issue closes only when at least two owner `QA:` PASS comments", process)
+        self.assertIn("Standard needs one such PASS", process)
+        self.assertIn("including one the human asks for after both launches passed", process)
+        self.assertIn("A waiver changes the count only as QA gate waivers says", process)
+        self.assertNotIn("close only once a second launch has passed", self.text)
+        self.assertNotIn("for Heavy a fresh second launch after the first PASS of every round", self.text)
         self.assertNotIn("the Heavy second launch after a Heavy issue's first PASS", self.text)
         self.assertNotIn("close after the last PASS", self.text)
 
