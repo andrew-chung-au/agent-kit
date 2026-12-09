@@ -205,6 +205,8 @@ class ProcedureWordingTest(unittest.TestCase):
 
     def test_the_report_is_the_only_reader(self):
         self.assertIn("make permission-report SINCE=<that value>", self.text)
+        shortest = self.mutated("make permission-report SINCE=<that value>", "make permission-report")
+        self.assertNotEqual(problems(shortest), [])
         another = self.mutated("no other command reads the logs.", "then `grep` the logs yourself.")
         self.assertNotEqual(problems(another), [])
 
