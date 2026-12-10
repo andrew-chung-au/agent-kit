@@ -92,9 +92,13 @@ def problems(text: str) -> list:
             found.append("step 1 is missing %r" % phrase)
 
     two = numbered_steps.get("2", "")
-    if "make permission-report SINCE=<that value>" not in two:
+    report = "make permission-report SINCE=<that value>"
+    if report not in two:
         found.append("step 2 does not run the shortest report call")
-    if ".agent-kit/logs" in steps or LOG_READERS.search(two):
+    if "no other command reads the logs" not in two:
+        found.append("step 2 does not say no other command reads the logs")
+    extra_spans = [span for span in re.findall(r"`[^`\n]+`", two) if span != "`%s`" % report]
+    if ".agent-kit/logs" in steps or LOG_READERS.search(two) or extra_spans:
         found.append("another command reads the logs")
 
     three = numbered_steps.get("3", "")
@@ -207,8 +211,14 @@ class ProcedureWordingTest(unittest.TestCase):
         self.assertIn("make permission-report SINCE=<that value>", self.text)
         shortest = self.mutated("make permission-report SINCE=<that value>", "make permission-report")
         self.assertNotEqual(problems(shortest), [])
-        another = self.mutated("no other command reads the logs.", "then `grep` the logs yourself.")
-        self.assertNotEqual(problems(another), [])
+        for old, new in (
+            ("no other command reads the logs.", "then `grep` the logs yourself."),
+            ("no other command reads the logs.", "other commands may read the logs."),
+            ("no other command reads the logs.",
+             "no other command reads the logs, but `od \"$LOG\"` is fine."),
+        ):
+            with self.subTest(old=old[:40]):
+                self.assertNotEqual(problems(self.mutated(old, new)), [])
 
     def test_the_ten_columns(self):
         for column in COLUMNS:

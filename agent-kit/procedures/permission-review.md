@@ -10,7 +10,7 @@ You are the orchestrator. This procedure runs when the human asks. A project may
 
 3. **Group.** Group the rows for the human by TYPE and by whether PATTERN is read-only, writes inside the project, or risky or unclear. For each group, show the rows as printed: TOOL, TYPE, ASKED, ALLOWED, ALWAYS, DENIED, SESSIONS, FIRST, LAST, PATTERN; then propose allow, keep asking or deny, with a one-line reason. Pass on the header, including its file count, and every summary line unchanged: `Outcomes not recorded for`, `Skipped lines`, `Unknown or unrecognised records`, `Replies with no matching ask in range`, `Size cap reached`. A `-` in a reply column stays `-`: outcome not recorded, not zero.
 
-4. **Propose.** For each allow or deny proposal, give the exact diff of the tool's project permission file (one of the config files `AGENTS.md` lists under Readable config) as an approval request in the form of `procedures/asking-the-human.md`. Apply no permission change until the human approves that diff; then the change goes the usual route: the Engineer stages the change and the human approves the commit.
+4. **Propose.** For each allow or deny proposal, give the exact diff of the tool's project permission file (one of the config files listed in `AGENTS.md`, Readable config) as an approval request in the form of `procedures/asking-the-human.md`, Approval request. Apply no permission change until the human approves that diff; then the change goes the usual route: the Engineer stages the change and the human approves the commit.
 
 ## Data
 
