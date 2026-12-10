@@ -35,7 +35,8 @@ Figures for launches before the last context reset were not kept. Those availabl
 ## Decisions made by the human
 
 - D-287-1 to D-287-10, all q1=A, at grooming. D-287-7: answer #219's F-219-5 with "amend C4" (still to post).
-- D-287-11 q1=A: word counts are not hard limits during this restructure; they guide it, and the limits are reset afterwards.
+- D-287-11 q1=A: the test_branch_flow.py pin on process.md's word count (C7).
+- In session, not a ledger decision: word counts are not hard limits during this restructure; they guide it, and the limits are reset afterwards. (Corrected 2026-12-10: earlier text cited this as D-287-11. The human then asked for a graded per-issue reset rule, now #289 C4.)
 - Ruling 1: resolves F-287-7 (the AGENTS.md and template trigger line). Ruling 3 (comment 7561790887): F-287-22 ships and goes to a focused follow-up; Markdown-parse findings on input no current kit doc contains are logged, not failed.
 - Ship and follow up, instead of a parallel session, for the Markdown-parse class (the stopped round-8 attempt is saved as `.scratch/eng-287-f22-wip.patch`, unreviewed).
 - Fix 8 uses the pointer wording. Every protected commit was approved after review of the exact staged diff.
@@ -79,5 +80,5 @@ none. No background process is left running by this issue's work.
 - After the human merges the pull request: post the Close comment and run `make issue-close N=287`.
 - The PM drafts, unlabelled: (1) the Markdown-parse follow-up (F-287-16, -20, -22, -25, and optionally a `make test-one` target to speed fix loops); (2) the `make next` read-only advisor (option 2, plan in `.scratch/orch-pending-make-next.md`).
 - Post D-287-7's answer on #219 (F-219-5: "amend C4").
-- Reset the doc word limits once the restructure ends (D-287-11).
+- Reset the doc word limits by the graded `Cap reset:` rule #289 C4 adds.
 - #289, #283 and #273 await labels; #288 needs grooming; #280 is held; folding F-281-6 into #283 is unanswered.
