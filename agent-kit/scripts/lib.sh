@@ -74,6 +74,12 @@ select_default_base() {
   fi
   echo "BASE: $BASE ($BASE_REASON)"
   if [ -n "$head_sha" ] && [ "$BASE" = "$head_sha" ]; then
-    echo "NOTE: BASE is HEAD, so the checks compare HEAD with itself and the run covers no change."
+    # "covers no change" only when it is true: with uncommitted or untracked files the
+    # checks still compare those with HEAD (#293).
+    if [ -n "$(git status --porcelain -- . 2>/dev/null)" ]; then
+      echo "NOTE: BASE is HEAD, so the checks compare only uncommitted changes with HEAD, and no commit."
+    else
+      echo "NOTE: BASE is HEAD, so the checks compare HEAD with itself and the run covers no change."
+    fi
   fi
 }

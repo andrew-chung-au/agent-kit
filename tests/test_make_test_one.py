@@ -2,8 +2,9 @@
 
 The target runs one test file with `make test`'s interpreter flags and discovery (so a file that
 imports a neighbour, as test_claims_anchors.py does, runs as in `make test`), and refuses a bad T
-before running anything. The passing case runs this very file through the target; the inner run sees
-TEST_ONE_INNER and skips the make tests, so it does not recurse.
+before running anything. The passing cases run other files, never this one, so the target does not
+recurse and this file needs no skip guard (the weakened-test gate refuses skip markers in an added
+test file). Each passing case checks that the run held exactly that file's tests.
 """
 from __future__ import annotations
 
@@ -14,36 +15,33 @@ import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-THIS = "tests/" + Path(__file__).name
-INNER = "TEST_ONE_INNER"
 
 
-class InnerRunTest(unittest.TestCase):
-    """What the target runs in the passing case."""
+def tests_in(rel):
+    """How many tests `make test`'s discovery finds in the one file `rel` (tests/test_<name>.py)."""
+    found = unittest.defaultTestLoader.discover(str(REPO / "tests"), pattern=Path(rel).name)
+    return found.countTestCases()
 
-    def test_this_file_is_importable_by_path(self):
-        self.assertTrue((REPO / THIS).is_file())
 
-
-@unittest.skipIf(os.environ.get(INNER), "inner run of this file through make test-one")
 class TestOneTargetTest(unittest.TestCase):
     def make(self, *args):
         # A stray T or make variable from an outer `make` must not reach this make.
         env = {k: v for k, v in os.environ.items() if k not in ("T", "MAKEFLAGS", "MFLAGS", "MAKELEVEL")}
-        env[INNER] = "1"
         return subprocess.run(["make", "-s", "-C", str(REPO), "test-one", *args], capture_output=True,
                               text=True, timeout=120, env=env)
 
-    def test_it_runs_one_file(self):
-        done = self.make(f"T={THIS}")
+    def assert_ran_only(self, rel):
+        done = self.make(f"T={rel}")
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        # This file's one inner test runs; the four make tests skip in the inner run.
-        self.assertRegex(done.stderr, r"Ran 5 tests in [\d.]+s\n\nOK \(skipped=4\)")
+        n = tests_in(rel)
+        self.assertGreater(n, 0)
+        self.assertRegex(done.stderr, r"Ran %d tests? in [\d.]+s\n\nOK" % n)
+
+    def test_it_runs_one_file(self):
+        self.assert_ran_only("tests/test_pull_request_template.py")
 
     def test_a_file_that_imports_a_neighbour_runs_as_in_make_test(self):
-        done = self.make("T=tests/test_claims_anchors.py")
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertRegex(done.stderr, r"Ran [1-9]\d* tests? in [\d.]+s\n\nOK")
+        self.assert_ran_only("tests/test_claims_anchors.py")
 
     def test_it_uses_the_flags_of_make_test(self):
         text = (REPO / "Makefile").read_text(encoding="utf-8")
