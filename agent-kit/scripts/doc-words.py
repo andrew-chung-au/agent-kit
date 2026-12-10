@@ -24,8 +24,11 @@ A word is what `wc -w` counts: a run of characters between whitespace.
   from its heading or bold label to the next of the same or a higher level (the span
   rules of check-claims.py), not its whole file. A section already inside another
   counted one (the role file, or a larger section) is not counted again. A Reads entry
-  that does not resolve exits 2. `AGENTS.md` in the current folder, which every session
-  loads, is shown on its own line and left out of the total. An unknown ROLE exits 2.
+  that does not resolve exits 2, and so does a Reads list that check 4 refuses (a line
+  that is not a one-line `- ` entry, a label with no entry, a second `**Reads**` label):
+  it prints check 4's `file:line` message and no partial load. `AGENTS.md` in the
+  current folder, which every session loads, is shown on its own line and left out of
+  the total. An unknown ROLE exits 2.
 
 The same module holds the checks `tests/test_kit_docs.py` runs in `make test`
 (procedures/writing-kit-docs.md, Checks and grading):
@@ -50,7 +53,11 @@ The same module holds the checks `tests/test_kit_docs.py` runs in `make test`
   none, or a second one, is refused. Outside the table, a line with a `|` that names a
   `.md` file, or that has a cell naming a cap (a reworded header such as
   `| File | Word cap |`), is refused with its line number, so only a row inside the
-  one recognised table sets a cap.
+  one recognised table sets a cap. Bars are read as CommonMark and GFM render them
+  (#293): a `|` inside inline code is not a bar, but an escaped backtick (\\`) opens no
+  code span, a `|` after an escaped backslash (\\\\|) is a real bar, and in a GFM table
+  (a header line, its delimiter row and the lines after them up to a blank line or
+  another block) a `|` splits cells even inside inline code.
 
 It reads files and runs only `git rev-parse`, `git diff --name-only`, `git ls-files`,
 `git cat-file` and `git show`; it writes nothing and uses no network. Exit 0 when it
@@ -75,7 +82,6 @@ CAP_HEAD = re.compile(r"^\s*\|?\s*File\s*\|\s*Cap\s*\|?\s*$")
 TABLE_RULE = re.compile(r"^\s*\|?\s*:?-+:?\s*\|\s*:?-+:?\s*\|?\s*$")
 MD_NAME = re.compile(r"[\w.-]\.md\b")
 CAP_WORD = re.compile(r"\bcap\b", re.IGNORECASE)
-CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)")
 REASON = re.compile(r"^(across paths|reminder): \S")
 BLOCK_START = re.compile(r"^\s*(?:[-*+] |\d+\. )")
 PREVIEW = 80
@@ -184,7 +190,11 @@ def load_units(kit: Path, role: str) -> list:
     lines = role_file.read_text(encoding="utf-8").splitlines()
     units = [Unit(role_file, 0, len(lines), ROLES[role], "role file")]
     listed = []
-    for _, line in claims.reads_list(lines):
+    try:
+        entries = claims.reads_list(lines)
+    except claims.ReadsError as error:
+        raise UsageError(error.at(claims.doc_label(role_file, kit)))
+    for _, line in entries:
         for path, section in claims.references(line, role_file, kit):
             listed.append(section_unit(path, section, role_file, kit, "Reads"))
     linked = []
@@ -265,16 +275,99 @@ def delta_report(kit: Path, base: str, cwd: Path) -> list:
     return out
 
 
-def table_cells(line: str) -> list:
-    """Split a line into Markdown table cells at each `|` outside inline code spans and not
-    escaped as `\\|`. A line with no such `|` is one cell: it is not shaped like a table line."""
-    spans = [match.span() for match in CODE_SPAN.finditer(line)]
-    cells, start = [], 0
-    for index, char in enumerate(line):
-        if char == "|" and line[index - 1:index] != "\\" and not any(a <= index < b for a, b in spans):
+def code_spans(line: str) -> dict:
+    """Map the start of each inline code span on a line to its end (exclusive), as CommonMark reads
+    them: outside a span a backslash escapes the next character, so `\\`` is a literal backtick
+    that opens nothing and `\\\\` a literal backslash; a backtick run opens a span that closes at
+    the next run of the same length, inside which a backslash is literal; a run with no closing
+    run is literal backticks."""
+    spans, index = {}, 0
+    while index < len(line):
+        if line[index] == "\\":
+            index += 2
+            continue
+        if line[index] != "`":
+            index += 1
+            continue
+        run_end = index
+        while run_end < len(line) and line[run_end] == "`":
+            run_end += 1
+        run, scan, close = run_end - index, run_end, None
+        while scan < len(line) and close is None:
+            if line[scan] != "`":
+                scan += 1
+                continue
+            other = scan
+            while other < len(line) and line[other] == "`":
+                other += 1
+            if other - scan == run:
+                close = other
+            scan = other
+        if close is None:
+            index = run_end
+            continue
+        spans[index] = close
+        index = close
+    return spans
+
+
+def table_cells(line: str, table: bool = False) -> list:
+    """Split a line into Markdown table cells at each `|` that is not backslash-escaped (an odd
+    number of backslashes before it; `\\\\|` is a literal backslash and a real bar) and, unless
+    table is True, not inside an inline code span (code_spans). Inside a GFM table (table=True) a
+    `|` splits cells even within a code span, as GFM splits rows before it reads inline code. A
+    line with no such `|` is one cell: it is not shaped like a table line."""
+    spans = {} if table else code_spans(line)
+    cells, start, index = [], 0, 0
+    while index < len(line):
+        if index in spans:
+            index = spans[index]
+            continue
+        if line[index] == "\\":
+            index += 2
+            continue
+        if line[index] == "|":
             cells.append(line[start:index])
             start = index + 1
+        index += 1
     return cells + [line[start:]]
+
+
+def row_cells(line: str) -> list:
+    """The cells of a GFM table row, without the empty cells outside a leading or trailing `|`."""
+    text = line.strip()
+    cells = table_cells(text, table=True)
+    if text.startswith("|"):
+        cells = cells[1:]
+    if len(cells) > 1 and cells[-1] == "":
+        cells = cells[:-1]
+    return cells
+
+
+def gfm_table_lines(lines: list) -> set:
+    """The 0-based indexes of the lines GFM reads as a table: a header line with a `|` (outside
+    escapes, code spans or not), the delimiter row under it (a `|` and cells of only hyphens with
+    optional colons) with the same number of cells, and each line after them up to a blank line or
+    the start of another block (a heading, a code fence, a `>` quote or a list item)."""
+    found, index = set(), 0
+    while index + 1 < len(lines):
+        head, rule = lines[index], lines[index + 1]
+        rule_cells = row_cells(rule) if "|" in rule else []
+        if (rule_cells and all(re.fullmatch(r"\s*:?-+:?\s*", cell) for cell in rule_cells)
+                and len(table_cells(head, table=True)) > 1 and len(row_cells(head)) == len(rule_cells)):
+            found.update((index, index + 1))
+            index += 2
+            while index < len(lines) and not table_ends(lines[index]):
+                found.add(index)
+                index += 1
+            continue
+        index += 1
+    return found
+
+
+def table_ends(line: str) -> bool:
+    return (not line.strip() or bool(claims.HEADING.match(line)) or bool(claims.FENCE.match(line))
+            or line.lstrip().startswith(">") or bool(BLOCK_START.match(line)))
 
 
 def check_caps(kit: Path) -> list:
@@ -282,14 +375,17 @@ def check_caps(kit: Path) -> list:
     line of the table, from its `| File | Cap |` header (indented or without outer bars too) to
     the next blank line, that is neither the rule line nor a row | `<file>.md` | <cap> |.
     Also one problem when the standard has no such header, one per header after the first, and
-    one per line outside the table that is shaped like a table line (a `|` outside inline code)
-    and names a `.md` file or has a cell naming a cap, so only rows inside the one recognised
-    table set a cap. Prose with a `|` only inside inline code is not a table line and passes."""
+    one per line outside the table that is shaped like a table line (a real `|`, as table_cells
+    reads it; in a GFM table, gfm_table_lines, a `|` inside inline code counts too) and names a
+    `.md` file or has a cell naming a cap, so only rows inside the one recognised table set a cap.
+    Prose with a `|` only inside inline code, not in a GFM table, is not a table line and passes."""
     standard = kit / STANDARD
     if not standard.is_file():
         return [f"{STANDARD}: missing, so no cap table"]
     problems, rows, in_table, header = [], 0, False, None
-    for number, line in enumerate(standard.read_text(encoding="utf-8").splitlines(), 1):
+    lines = standard.read_text(encoding="utf-8").splitlines()
+    gfm = gfm_table_lines(lines)
+    for number, line in enumerate(lines, 1):
         if CAP_HEAD.match(line):
             if header is None:
                 header = number
@@ -301,7 +397,7 @@ def check_caps(kit: Path) -> list:
         if not line.strip():
             in_table = False
         if not in_table:
-            cells = table_cells(line)
+            cells = table_cells(line, table=number - 1 in gfm)
             if len(cells) > 1 and MD_NAME.search(line):
                 problems.append(f"{STANDARD}:{number}: a table row naming a .md file outside the cap table "
                                 f"(rows go under the `| File | Cap |` header, before the next blank line): "

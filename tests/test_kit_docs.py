@@ -516,6 +516,53 @@ class CapTest(FixtureKit):
         self.assertEqual(dw.table_cells("``x ` y|z`` | w"), ["``x ` y|z`` ", " w"])
         self.assertEqual(dw.table_cells("`open | x"), ["`open ", " x"])
 
+    CAP_TABLE = "# Standard\n\n| File | Cap |\n|---|---|\n| `team/pm.md` | 100 |\n\n"
+    ROW_OUTSIDE = "a table row naming a .md file outside the cap table"
+
+    def test_an_escaped_backtick_opens_no_code_span(self):  # F-287-16, C6
+        self.write("procedures/writing-kit-docs.md", self.CAP_TABLE + "Prose.\n\\`x | `process.md` 7200\n")
+        problems = dw.check_caps(self.kit)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn(f"procedures/writing-kit-docs.md:8: {self.ROW_OUTSIDE}", problems[0])
+
+    def test_a_bar_after_an_escaped_backslash_is_real(self):  # F-287-16, C6
+        self.write("procedures/writing-kit-docs.md", self.CAP_TABLE + "Prose.\n`process.md` \\\\| 7200\n")
+        problems = dw.check_caps(self.kit)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn(f"procedures/writing-kit-docs.md:8: {self.ROW_OUTSIDE}", problems[0])
+
+    def test_a_bar_in_code_splits_a_row_of_a_gfm_table(self):  # F-287-16, C6
+        for head, rule in (("| Doc | Limit |", "|---|---|"), ("Doc | Limit", ":--|--:")):
+            with self.subTest(head=head):
+                self.write("procedures/writing-kit-docs.md",
+                           self.CAP_TABLE + f"{head}\n{rule}\n`process.md` `|` 7200\n")
+                problems = dw.check_caps(self.kit)
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn(f"procedures/writing-kit-docs.md:9: {self.ROW_OUTSIDE}", problems[0])
+
+    def test_a_bar_only_in_code_and_not_under_a_table_still_passes(self):  # F-287-16, C6
+        for text in ("Prose.\n`process.md` `|` 7200\n", "`process.md` `|` 7200\n",
+                     "| Doc | Limit |\n|---|---|\n| a | b |\n\n`process.md` `|` 7200\n",
+                     "| Doc | Limit |\nNot a rule line.\n`process.md` `|` 7200\n",
+                     "| Doc | Limit |\n|---|---|---|\n`process.md` `|` 7200\n",
+                     "| Doc | Limit |\n|---|---|\n| a | b |\n- `process.md` `|` 7200, a list item after it\n",
+                     "An escaped \\`x\\` and `a|b` name `process.md`.\n", "A literal `\\` then `a|b` in `process.md`.\n"):
+            with self.subTest(text=text):
+                self.write("procedures/writing-kit-docs.md", self.CAP_TABLE + text)
+                self.assertEqual(dw.check_caps(self.kit), [])
+
+    def test_table_cells_follow_commonmark_escapes_and_gfm_rows(self):  # F-287-16
+        self.assertEqual(dw.table_cells("\\`x | `p.md` 1"), ["\\`x ", " `p.md` 1"])
+        self.assertEqual(dw.table_cells("`p.md` \\\\| 1"), ["`p.md` \\\\", " 1"])
+        self.assertEqual(dw.table_cells("`p.md` \\\\\\| 1"), ["`p.md` \\\\\\| 1"])
+        self.assertEqual(dw.table_cells("`a\\` | b"), ["`a\\` ", " b"])  # a backslash inside code is literal
+        self.assertEqual(dw.table_cells("\\``a|b`"), ["\\``a|b`"])  # an escaped backtick, then a span
+        self.assertEqual(dw.table_cells("`p.md` `|` 1"), ["`p.md` `|` 1"])
+        self.assertEqual(dw.table_cells("`p.md` `|` 1", table=True), ["`p.md` `", "` 1"])
+        self.assertEqual(dw.table_cells("a \\| b", table=True), ["a \\| b"])
+        self.assertEqual(dw.gfm_table_lines(["x", "| a | b |", "|---|---|", "`c` `|` d", "", "e | f"]), {1, 2, 3})
+        self.assertEqual(dw.gfm_table_lines(["| a | b |", "|---|", "c"]), set())
+
     def test_a_table_line_naming_no_file_or_cap_outside_the_table_passes(self):  # F-287-14
         self.write("procedures/writing-kit-docs.md",
                    "# Standard\n\n| File | Cap |\n|---|---|\n| `team/pm.md` | 100 |\n\n| Part | Check |\n|---|---|\n"
@@ -716,6 +763,23 @@ class RepeatTest(FixtureKit):
                 self.assertEqual(len(problems), 1, problems)
                 self.assertIn("pm: repeated in team/pm.md and `process.md`, Tiers", problems[0])
 
+    def test_a_reads_list_check_4_refuses_is_reported_not_measured_shorter(self):  # F-287-22, C2
+        self.write("process.md", f"# Process\n\n## Tiers\n\nTiers.\n\n## Other\n\n{self.SENTENCE}\n")
+        for reads, line in (("- `process.md`, Tiers and\n  wrapped\n- `process.md`, Other\n", 5),
+                            ("* `process.md`, Tiers\n* `process.md`, Other\n", 4),
+                            ("- `process.md`, Tiers\n\n**Reads** (more):\n- `process.md`, Other\n", 6)):
+            with self.subTest(reads=reads):
+                self.write("team/pm.md", f"PM.\n\n**Reads** (sections):\n{reads}\n{self.SENTENCE}\n")
+                problems = dw.check_repeats(self.kit)
+                self.assertEqual(len(problems), 1, problems)
+                self.assertRegex(problems[0], rf"^pm: \S*team/pm\.md:{line}: ")
+                self.assertNotIn("repeated in", problems[0])
+        self.write("team/pm.md", "PM.\n\n**Reads** (sections):\n- `process.md`, Tiers\n"
+                                 f"- `process.md`, Other\n\n{self.SENTENCE}\n")
+        problems = dw.check_repeats(self.kit)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("pm: repeated in team/pm.md and `process.md`, Other", problems[0])
+
     def test_a_heading_does_not_run_into_the_sentence_under_it(self):
         self.write("team/pm.md", f"PM.\n\n**Reads** (sections):\n- `process.md`, Tiers\n\n## Heading words\n{self.SENTENCE}\n")
         self.assertEqual(len(dw.check_repeats(self.kit)), 1)
@@ -796,6 +860,27 @@ class DocWordsScriptTest(FixtureKit):
         self.write("team/pm.md", "PM.\n\n**Reads** (sections):\n- `process.md`, Tiers\n- `process.md`, Tiers\n")
         done = self.run_script("--role=pm")
         self.assertEqual(done.stdout.count("`process.md`, Tiers"), 1, done.stdout)
+
+    def test_a_reads_list_check_4_refuses_exits_2_with_its_message(self):  # F-287-22, C2
+        for reads in ("- `process.md`, Tiers and\n  wrapped\n- `process.md`, Other\n",
+                      "* `process.md`, Tiers\n* `process.md`, Other\n", "+ `process.md`, Tiers\n",
+                      "- `process.md`, Tiers\nPM body straight after.\n", "\n",
+                      "- `process.md`, Tiers\n\n**Reads** (more):\n- `process.md`, Other\n"):
+            with self.subTest(reads=reads):
+                text = f"PM.\n\n**Reads** (sections):\n{reads}\nPM body.\n"
+                self.write("team/pm.md", text)
+                with self.assertRaises(dw.claims.ReadsError) as caught:
+                    dw.claims.reads_list(text.splitlines())
+                done = self.run_script("--role=pm")
+                self.assertEqual(done.returncode, 2, done.stdout)
+                self.assertEqual(done.stderr, f"doc-words: {caught.exception.at('agent-kit/team/pm.md')}\n")
+                self.assertEqual(done.stdout, "")
+        self.write("team/pm.md", "PM.\n\n**Reads** (sections):\n- `process.md`, Tiers\n- `process.md`, Other\n\n"
+                                 "PM body.\n")
+        done = self.run_script("--role=pm")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("`process.md`, Tiers (Reads)", done.stdout)
+        self.assertIn("`process.md`, Other (Reads)", done.stdout)
 
     def test_an_unresolved_reads_entry_exits_2(self):
         self.write("team/pm.md", "PM.\n\n**Reads** (sections):\n- `process.md`, Nope\n")
