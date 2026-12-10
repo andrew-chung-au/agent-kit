@@ -119,6 +119,12 @@ kit-feedback: ## Write a read-only feedback bundle under .scratch/ from a projec
 dup-report: ## Report repeated sentences and decision keys with differing status in the docs (read-only; never a gate)
 	@python3 -B agent-kit/scripts/dup-report.py --exclude .scratch/ --exclude _session-summaries/ --exclude _docs/records/ --exclude vuln-triage/ --exclude proposals/ .
 
+doc-words: ## Word counts of the kit docs: the delta since BASE, or what a ROLE's launch loads: make doc-words BASE=<commit> | ROLE=<pm|engineer|qa>
+	$(if $(or $(value BASE),$(value ROLE)),,$(error Usage: make doc-words BASE=<commit> | ROLE=<pm|engineer|qa>))
+	$(if $(findstring $$,$(value BASE)),$(error Usage: make doc-words BASE=<commit> | ROLE=<pm|engineer|qa> - BASE must not contain $$))
+	$(if $(value ROLE),$(if $(and $(filter 1,$(words $(value ROLE))),$(filter pm engineer qa,$(value ROLE))),,$(error Usage: make doc-words BASE=<commit> | ROLE=<pm|engineer|qa> - ROLE is pm, engineer or qa)))
+	@python3 -B agent-kit/scripts/doc-words.py --base="$$BASE" --role="$$ROLE"
+
 permission-days-ok = $(and $(filter 1,$(words $(1))),$(if $(subst 0,,$(subst 1,,$(subst 2,,$(subst 3,,$(subst 4,,$(subst 5,,$(subst 6,,$(subst 7,,$(subst 8,,$(subst 9,,$(1))))))))))),,ok),$(if $(subst x$(strip $(1))x,,x$(1)x),,ok),$(if $(filter 0%,$(1)),,ok),$(if $(word 5,$(subst 0,x ,$(subst 1,x ,$(subst 2,x ,$(subst 3,x ,$(subst 4,x ,$(subst 5,x ,$(subst 6,x ,$(subst 7,x ,$(subst 8,x ,$(subst 9,x ,$(1)))))))))))),,ok))
 
 permission-report: ## Summarise the permission logs of all tools: make permission-report [SINCE=<YYYY-MM-DD or YYYY-MM-DDTHH:MMZ>]

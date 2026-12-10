@@ -23,6 +23,10 @@ ACCEPTED = ("issue-223", "issue-12-maintain-docs")
 REFUSED = ("issue-0", "issue-12/x", "issue-12-Main", "feature")
 # C4: whitespace-separated words of the landing-flow text at grooming (f3aa6bc).
 WORDS_AT_GROOMING = 1149
+# The count #257 itself reached, as its CHANGELOG entry records it. Later issues may change the
+# text (#287, D-287-11 A), so the entry is checked against #257's own figures and the live count
+# only against the ceiling above: a guard against unintended growth, not an exact pin.
+WORDS_AFTER_257 = 1107
 
 
 def load_guard():
@@ -113,7 +117,8 @@ class OneLandingFlowTest(unittest.TestCase):  # C3, C4
         text = (KIT / "CHANGELOG.md").read_text(encoding="utf-8")
         release = text.split("## Changes in 1.11", 1)[1].split("\n## ", 1)[0]
         entry = release.split("#257):", 1)[1].split("\n- **", 1)[0]
-        self.assertIn(f"went from {WORDS_AT_GROOMING} to {landing_flow_words()} words", entry)
+        self.assertIn(f"went from {WORDS_AT_GROOMING} to {WORDS_AFTER_257} words", entry)
+        self.assertLess(WORDS_AFTER_257, WORDS_AT_GROOMING)
         for step in ("rename `AGENT_KIT_CLOUD_PUSH` to `AGENT_KIT_PUSH`", "copy `scripts/issue-close.sh`",
                      "`claude-code/settings.json`, `codebuddy/settings.json`, `opencode/opencode.json`",
                      "Antigravity's global rules from its START file", "Agent push setup"):

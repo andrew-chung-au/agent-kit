@@ -4,6 +4,10 @@
 #     make issue-close N=<issue number> [REASON=completed|not-planned]
 # or directly: bash _docs/agent-kit/scripts/issue-close.sh <number> [completed|not-planned]
 #
+# Doc: `process.md`, Second QA launch
+# Doc: `team/pm.md`, Tier line
+# Doc: `procedures/orchestrator-comments.md`, Close
+#
 # Only the orchestrator closes issues (process.md, Lifecycle step 9). This is the one
 # sanctioned way; it does nothing else to an issue: no edit, label, reopen, delete or
 # comment. It prints one line on success.

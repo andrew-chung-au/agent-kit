@@ -70,6 +70,7 @@ Hooks and tool settings block broad staging, `--no-verify`, pushes, the tool's o
 - Before changing or reading the spec (`_docs/specs.md`) -> `_docs/agent-kit/process.md#planning`.
 - Before testing an injection or bypass attempt -> `_docs/agent-kit/process.md#lifecycle`.
 - Before calling work done or handing it over -> `_docs/agent-kit/process.md#definition-of-done`.
+- Before changing a kit doc (any .md under `_docs/agent-kit/`) -> `_docs/agent-kit/procedures/writing-kit-docs.md`, The checklist.
 - Before looking for any other project doc -> `_docs/index.md`.
 
 <!-- SHARED END -->

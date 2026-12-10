@@ -17,8 +17,10 @@ HEADINGS = ("## Claim", "## Release", "## Confirm", "## Ruling", "## Close")
 # Raised from 300 by issue #197 for the Ruling layout and the rule for lines scripts read,
 # from 420 by issue #203 for the two `Approved by:` lines (Claim and Confirm), and from 450
 # by issue #218 for the `Waived:` line in the Close layout and what `make issue-close` does
-# with a waiver (the human approved the raised cap with #218's commit).
-WORD_CAP = 480
+# with a waiver (the human approved the raised cap with #218's commit), and from 480 by issue
+# #287 (C6) by the 158 words of the list of every rule `make issue-close` applies to the Close
+# comment, with the records-only pull request rule of C7.
+WORD_CAP = 638
 LINE_RULE = ("Lines scripts read: each is `<Label>: <value>` alone on its line from column 1, the label worded "
              "exactly, in an owner comment with the named first line.")
 PREFIX_RULE = "start with `Orchestrator:`"

@@ -28,6 +28,7 @@ Each doc opens with what it is for; the Reader column says who reads it. H is th
 | Change a kit value for my project (a setting or a profile), or look up the grades | `customizing.md` | H, A |
 | Review a newer kit against my kit | `procedures/kit-import.md` | A |
 | Use one step of the process (verify, ask the human, plan, sweep) | `procedures/` | A |
+| Change a kit doc: where a rule goes, how to link it, and its checks | `procedures/writing-kit-docs.md` | A |
 | Use Claude Code, OpenCode, CodeBuddy or Antigravity with the kit | `claude-code/START.md`, `opencode/START.md`, `codebuddy/START.md`, `antigravity/START.md` | H, A |
 
 ## How the controls work

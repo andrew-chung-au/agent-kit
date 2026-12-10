@@ -1200,6 +1200,58 @@ class DocsTest(unittest.TestCase):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, text)
 
+    def close_section(self):
+        text = (KIT / "procedures" / "orchestrator-comments.md").read_text(encoding="utf-8")
+        return " ".join(text[text.index("## Close"):].split())
+
+    def test_close_states_the_at_or_after_rule(self):
+        # #287 C6: close_comment() takes the latest qualifying comment at or after the latest PASS.
+        close = self.close_section()
+        for phrase in ("`make issue-close` (`scripts/issue-close.sh`) refuses unless",
+                       "an owner comment starting `Orchestrator:`, posted at or after the latest owner `QA:` PASS "
+                       "(by `createdAt`)",
+                       "One posted before a later PASS doesn't count, so post a new one",
+                       "When several qualify, the latest counts",
+                       "`Human approved diff: yes`, in a comment at or after the `tier-check: PASS` Engineer comment"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, close)
+
+    def test_close_states_the_one_hash_rule(self):
+        # line_value(..., HEX) is anchored: nothing may follow the hash on its line.
+        close = self.close_section()
+        self.assertIn("`QA PASS commit: <7 to 40 hex>` (its text appears in the latest owner `QA:` PASS; not for "
+                      "Light) and `Merge commit: <7 to 40 hex>` (the work's pull request's merge commit on the default "
+                      "branch) each hold exactly one lowercase hash with nothing after it on the line", close)
+        script = SCRIPT.read_text(encoding="utf-8")
+        self.assertIn('HEX = r"[0-9a-f]{7,40}"', script)
+        self.assertIn('r")[ \\t]*$", body, re.M)', script)
+
+    def test_close_states_the_ancestor_rule_and_the_records_pull_request(self):
+        close = self.close_section()
+        self.assertIn("when a record was committed after the work's merge, `Merge commit:` names the records-only "
+                      "pull request's merge commit instead: the latest merge commit HEAD is an ancestor of "
+                      "(`process.md`, Records-only pull requests)", close)
+        self.assertIn("HEAD on the issue branch or a `claude/...` branch, the merge commit present locally (after "
+                      "`git fetch origin`) and on the default branch, and HEAD an ancestor of it", close)
+        self.assertIn('git merge-base --is-ancestor HEAD "$merge"', SCRIPT.read_text(encoding="utf-8"))
+
+    def test_close_states_the_waived_rules(self):
+        close = self.close_section()
+        self.assertIn("`Waived: <gate>`: one line per gate the close relied on, only a gate it needed, each backed "
+                      "by a counted `Waiver:` (Ruling); never a gate `WAIVABLE_GATES` leaves out, and never on a "
+                      "Light or not-planned close", close)
+
+    def test_process_says_still_counts_is_for_readying_not_the_close(self):
+        # #287 C7 (D-287-4 A): the doc follows the script's ancestor check.
+        text = self.flat(KIT / "process.md")
+        self.assertIn("the planning roadmap file still counts for readying, not for the close;", text)
+        self.assertIn("A records-only pull request is opened only for a record written after the merge. The human "
+                      "merges it before the close (Records-only pull requests).", text)
+        self.assertIn("It still waits for the human to merge. The human merges it before the close, and the Close "
+                      "comment's `Merge commit:` names its merge commit (`procedures/orchestrator-comments.md`, Close).",
+                      text)
+        self.assertIn("or a commit on the branch after the merge (Records-only pull requests).", text)
+
     def test_script_reads_the_labels_the_layout_names(self):
         script = SCRIPT.read_text(encoding="utf-8")
         for label in ("QA PASS commit", "Merge commit", "Verify", "Summary", "Human approved diff",
