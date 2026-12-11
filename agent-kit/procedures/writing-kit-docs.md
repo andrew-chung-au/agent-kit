@@ -38,7 +38,7 @@ Plain words. Each kit doc file has a word cap in the cap table below, and a doc-
 
 | File | Cap |
 |---|---|
-| `CHANGELOG.md` | 9300 |
+| `CHANGELOG.md` | 9500 |
 | `README.md` | 2600 |
 | `blueprints.md` | 3900 |
 | `process.md` | 7200 |
