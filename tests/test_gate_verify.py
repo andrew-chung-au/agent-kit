@@ -184,5 +184,137 @@ class BaseTest(VerifyCase):
                 self.assertNotIn("VERIFY: PASS", r.stdout)
 
 
+class UntrackedTest(VerifyCase):
+    """C9 of #293: an untracked, non-ignored file is checked as a new file."""
+
+    def setUp(self):
+        super().setUp()
+        self.conf(TEST_CMD="true")
+        self.change("src.txt", "two\n")  # so BASE is a real earlier commit, not HEAD
+
+    def test_a_marker_in_an_untracked_test_file_fails(self):
+        for label, line in SKIPS.items():
+            with self.subTest(marker=label):
+                self.write("tests/test_new.py", BASE_TEST + line)
+                r = self.verify(self.base)
+                self.assertEqual(r.returncode, 1, r.stdout)
+                self.assertIn("Untracked test files, read as added:\n  tests/test_new.py\n", r.stdout)
+                self.assertIn("FAIL: skip, xfail or focus markers added", r.stdout)
+                self.assertIn("VERIFY: FAIL", r.stdout)
+
+    def test_an_untracked_test_file_with_an_unusual_name_is_read(self):
+        # -z: a space, a quote or a non-ASCII name is not quoted out of the scan.
+        self.write('tests/test new "é".py', BASE_TEST + SKIPS["go"])
+        r = self.verify(self.base)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn('  tests/test new "é".py\n', r.stdout)
+        self.assertIn("FAIL: skip, xfail or focus markers added", r.stdout)
+
+    def test_a_whitespace_error_in_an_untracked_file_fails(self):
+        for rel in ("tests/test_new.py", "notes.txt"):
+            with self.subTest(path=rel):
+                self.write(rel, "trailing space \n")
+                r = self.verify(self.base)
+                self.assertEqual(r.returncode, 1, r.stdout)
+                self.assertIn("%s:1: trailing whitespace." % rel, r.stdout)
+                self.assertIn("FAIL: whitespace errors", r.stdout)
+                (self.repo / rel).unlink()
+
+    def test_a_clean_untracked_test_file_passes_and_its_assertions_count_as_added(self):
+        self.write("tests/test_new.py", BASE_TEST)
+        r = self.verify(self.base)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("Untracked test files, read as added:\n  tests/test_new.py\n", r.stdout)
+        self.assertIn("Assertion lines: 2 added, 0 removed", r.stdout)
+        self.assertIn("PASS: no whitespace errors", r.stdout)
+        self.assertIn("VERIFY: PASS\n", r.stdout)
+
+    def test_ignored_files_are_not_checked(self):
+        # .scratch/ in this repo is git-ignored: an ignored file is neither a new test
+        # nor a whitespace error, even when its path matches TEST_FILES.
+        self.change(".gitignore", "tests/.scratch/\n.scratch/\n")
+        self.write("tests/.scratch/test_tmp.py", BASE_TEST + SKIPS["unittest"] + "x \n")
+        self.write(".scratch/notes.txt", "trailing space \n")
+        r = self.verify(self.base)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertNotIn("Untracked", r.stdout)
+        self.assertNotIn(".scratch", r.stdout)
+        self.assertIn("VERIFY: PASS\n", r.stdout)
+
+    def test_a_modified_tracked_test_file_behaves_as_before(self):
+        self.write("tests/test_a.py", BASE_TEST + SKIPS["pytest"])
+        r = self.verify(self.base)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertNotIn("Untracked test files", r.stdout)
+        self.assertIn("FAIL: skip, xfail or focus markers added", r.stdout)
+        self.write("tests/test_a.py", BASE_TEST + "        assert 3 == 3\n")
+        r = self.verify(self.base)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("Assertion lines: 1 added, 0 removed", r.stdout)
+        self.assertIn("VERIFY: PASS\n", r.stdout)
+
+
+class HeadBaseTest(VerifyCase):
+    """C10 of #293: a run whose base is HEAD is never a plain VERIFY: PASS."""
+
+    def setUp(self):
+        super().setUp()
+        self.conf(TEST_CMD="true")
+        self.head = self.git("rev-parse", "HEAD").stdout.strip()
+
+    def default_head_run(self):
+        self.git("checkout", "-q", "--detach")  # no upstream, merge base with main is HEAD
+        return self.verify()
+
+    def assert_head_warning(self, r):
+        self.assertIn("BASE: %s (HEAD)" % self.head, r.stdout)
+        self.assertIn("WARN: BASE is HEAD (%s)" % self.head, r.stdout)
+        self.assertNotIn("VERIFY: PASS\n", r.stdout)
+
+    def test_untracked_and_uncommitted_files_warn_and_name_what_was_compared(self):
+        self.write("src.txt", "changed\n")
+        self.write("tests/test_new.py", BASE_TEST)
+        r = self.default_head_run()
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assert_head_warning(r)
+        self.assertIn("compared only uncommitted changes and 1 untracked file(s) with HEAD", r.stdout)
+        self.assertNotIn("covers no change", r.stdout)
+        self.assertIn("VERIFY: PASS WITH WARNINGS", r.stdout)
+
+    def test_an_untracked_file_alone_is_named_too(self):
+        self.write("notes.txt", "a note\n")
+        r = self.default_head_run()
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assert_head_warning(r)
+        self.assertIn("1 untracked file(s)", r.stdout)
+        self.assertNotIn("covers no change", r.stdout)
+
+    def test_a_marker_in_an_untracked_test_file_still_fails(self):
+        self.write("tests/test_new.py", BASE_TEST + SKIPS["focus"])
+        r = self.default_head_run()
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assert_head_warning(r)
+        self.assertIn("FAIL: skip, xfail or focus markers added", r.stdout)
+        self.assertIn("VERIFY: FAIL", r.stdout)
+
+    def test_a_clean_tree_warns_that_nothing_was_compared(self):
+        r = self.default_head_run()
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assert_head_warning(r)
+        self.assertIn("covers no change", r.stdout)
+        self.assertIn("no uncommitted changes or untracked files to compare", r.stdout)
+        self.assertIn("VERIFY: PASS WITH WARNINGS", r.stdout)
+
+    def test_an_explicit_base_of_head_warns_too(self):
+        for base in ("HEAD", self.head):
+            with self.subTest(base=base):
+                self.write("notes.txt", "a note\n")  # each sub-case starts from a clean slate
+                r = self.verify(base)
+                self.assertEqual(r.returncode, 0, r.stdout)
+                self.assertIn("WARN: BASE is HEAD (%s)" % self.head, r.stdout)
+                self.assertIn("1 untracked file(s)", r.stdout)
+                self.assertIn("VERIFY: PASS WITH WARNINGS", r.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

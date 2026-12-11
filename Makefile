@@ -141,3 +141,13 @@ test: ## Syntax checks, the kit's claims check, and the unit tests in tests/
 	@for f in agent-kit/claude-code/settings.json agent-kit/opencode/opencode.json agent-kit/antigravity/hooks.json agent-kit/environments/local-sandbox/devcontainer.json agent-kit/environments/local-sandbox/compose/devcontainer.json; do python3 -m json.tool "$$f" > /dev/null || exit 1; done; echo "json: OK"
 	@python3 -B agent-kit/scripts/check-claims.py
 	@python3 -B -m unittest discover tests
+
+# T: one word of letters digits . _ / - only (so no $, space, ; or glob), no .., directly under
+# tests/, named test_*.py, and an existing file. Checked through $(value ...) and passed to the
+# shell as "$$T", so neither make nor the shell expands its text. The recipe runs make test's
+# discovery limited to that file name, so the file imports its neighbours as it does in make test.
+test-one-ok = $(and $(filter 1,$(words $(1))),$(if $(call issue-strip-chars,$(1),$(issue-file-chars)),,ok),$(if $(subst x$(strip $(1))x,,x$(1)x),,ok),$(if $(findstring ..,$(1)),,ok),$(filter tests/test_%.py,$(1)),$(if $(findstring /,$(patsubst tests/%,%,$(1))),,ok),$(filter $(1),$(wildcard $(1))))
+
+test-one: ## Run one test file, as make test runs the suite (speeds a fix loop; replaces no Verify): make test-one T=tests/test_<name>.py
+	$(if $(call test-one-ok,$(value T)),,$(error Usage: make test-one T=tests/test_<name>.py - one existing file directly under tests/, named test_*.py, letters digits . _ / - only, no ..))
+	@python3 -B -m unittest discover tests -p "$${T#tests/}"

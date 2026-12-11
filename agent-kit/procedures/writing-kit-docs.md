@@ -38,7 +38,7 @@ Plain words. Each kit doc file has a word cap in the cap table below, and a doc-
 
 | File | Cap |
 |---|---|
-| `CHANGELOG.md` | 9300 |
+| `CHANGELOG.md` | 9500 |
 | `README.md` | 2600 |
 | `blueprints.md` | 3900 |
 | `process.md` | 7200 |
@@ -64,8 +64,8 @@ The Engineer answers five questions in the comment of every doc-changing issue, 
 ## Checks and grading
 
 `make test` checks these parts:
-- Direct links: `scripts/check-claims.py`, check 4, resolves every `` `file.md`, Section `` reference, and refuses one that names its own file and a Reads entry with no section.
-- Doc and script: `scripts/check-claims.py`, check 5, resolves each script's `Doc:` line and refuses a section that names neither the script nor its `make` target.
+- Direct links: `scripts/check-claims.py`, check 4, resolves every `` `file.md`, Section `` reference, and refuses one that names its own file, a Reads entry with no section, and a Reads list line that is not a one-line `- ` entry, naming the file and line.
+- Doc and script: `scripts/check-claims.py`, check 5, resolves each script's `Doc:` line, refuses one that is not exactly `` Doc: `file.md`, Section ``, and refuses a section that names neither the script nor its `make` target.
 - Writing limits: `tests/test_kit_docs.py` fails a file over its cap in the table above, and refuses a missing or second `| File | Cap |` header, an empty table, a line in the table that is not a cap row, and, outside the table, a line with a `|` outside inline code that names a `.md` file or has a cell with the word cap.
 - No repeats: `tests/test_kit_docs.py` checks the register's rows, and refuses a sentence of 12 or more words, normalised as `scripts/dup-report.py` normalises it, that appears twice in one role's load set (as `make doc-words ROLE=` counts it), unless the register lists that pair as a `reminder` for that role. `make dup-report` stays a report.
 

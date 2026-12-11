@@ -1,0 +1,45 @@
+{
+  "issue": 293,
+  "logged": "2026-12-11T00:00Z",
+  "findings": [
+    {
+      "id": "F-293-3",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "C6",
+      "category": "defect",
+      "group": "kit-docs-cap-table",
+      "related": "none",
+      "recommendation": "Have `gfm_table_lines` and `check_caps` skip lines inside a fenced code block, since GFM renders no table there. The pre-existing fenced real-bar case goes with it. Take it to #289 or a follow-up, not this issue.",
+      "what": "`gfm_table_lines` (`agent-kit/scripts/doc-words.py`, line 347) does not know about code fences. A table-shaped block inside a fence in the standard is read as a GFM table, so the line `` `process.md` `|` 7200 `` inside the fence is now refused, while the base passed it. GFM renders a fence as code, not a table. The base already refuses the more usual fenced row (`` | `process.md` | 7200 | `` inside a fence), because the cap check has never skipped fences. So this change applies an existing false refusal to one more form, and only in `procedures/writing-kit-docs.md`, which has no fence today. Impact L: it fails closed with the file and line, no current doc meets it, and the base already gives the same refusal for the usual fenced form, so there is no new inconvenience. Effort S: a fence flag in one function, plus a test.",
+      "how_found": "`.scratch/qa-293-docs-probe.py`, case E1; `.scratch/qa-293-fence.py` (base 0 refusals and fix 1 for the new form; 1 and 1 for the old form)."
+    },
+    {
+      "id": "F-293-4",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "C7",
+      "category": "criterion",
+      "group": "checks-grading-wording",
+      "related": "none",
+      "recommendation": "Amend C7 so that `writing-kit-docs.md`, Checks and grading, Writing limits may also name the new reading: inside a GFM table, a `|` in inline code is a real bar, and escaped backticks and backslashes follow CommonMark. Or leave it to #289.",
+      "what": "C7 allows changes to Checks and grading only in the Direct links and Doc and script items. The Writing limits item (`agent-kit/procedures/writing-kit-docs.md`, line 69) still says the check refuses \"a line with a `|` outside inline code\". The check now also refuses a GFM table row whose only bar is inside inline code (C6). The sentence stays true but no longer covers everything. The Engineer flagged this under \"Choices the issue doesn't cover\", and the doc-words.py docstring states the full rule. Impact L: an incomplete but correct sentence. Effort S: one clause in one doc.",
+      "how_found": "Read Checks and grading against `check_caps` and the Engineer's checklist answer 3."
+    },
+    {
+      "id": "F-293-5",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "none",
+      "category": "standard",
+      "group": "cap-table-missing-row",
+      "related": "F-293-1",
+      "recommendation": "Add the row `` | `procedures/verify.md` | 500 | `` to the cap table in `agent-kit/procedures/writing-kit-docs.md`, Writing limits (441 words, rounded up to the next 100). The human chose to log it at #293's decision point. `procedures/permission-review.md` (525 words, new in #18) has no row either and can take one in the same change.",
+      "what": "The kit-docs standard on #293's `Standards:` line asks every change to a kit doc to follow `procedures/writing-kit-docs.md`. Its Writing limits section says \"A file joins the table, at its size rounded up to the next 100 words, when an issue first changes it under this standard.\" afd46e2 is the first change to `procedures/verify.md` under the standard, but the cap table has no row for it, so no cap guards its growth. Impact L: no doc or check gives a wrong result today, and verify.md (441 words) is well under any cap it would get. Effort S: one table row in one doc.",
+      "how_found": "Read the Engineer's checklist answers against `writing-kit-docs.md`, Writing limits; `make doc-words BASE=9b69a90` (verify.md 361 -> 441)."
+    }
+  ]
+}

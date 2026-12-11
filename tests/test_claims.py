@@ -423,6 +423,52 @@ class SectionReferenceTest(KitCase):
                 self.write("team/qa.md", f"QA.\n\n**Reads** (sections):\n- `process.md`, Tiers\n{entry}\n\nBody.\n")
                 self.assert_fails(f"agent-kit/team/qa.md:5: Reads entry is not `<file>.md`, <Section>: {entry}")
 
+    NOT_ENTRY = "Reads list line is not a one-line `- ` entry"
+    NO_ENTRY = "`**Reads**` label with no `- ` entry under it"
+    SECOND = "a second `**Reads**` label; a role file has one Reads list, under the label at line 3"
+    # (name, what follows the `**Reads** (sections):` label on line 3, refused line, refusal, shown text)
+    REFUSED_READS = (
+        ("wrapped entry, then a bare file", "- `process.md`, Tiers and\n  more words\n- `process.md`\n\nBody.\n",
+         5, NOT_ENTRY, "more words"),
+        ("star bullets", "* `process.md`, Tiers\n* `process.md`\n\nBody.\n", 4, NOT_ENTRY, "* `process.md`, Tiers"),
+        ("plus bullets", "+ `process.md`, Tiers\n+ `process.md`\n\nBody.\n", 4, NOT_ENTRY, "+ `process.md`, Tiers"),
+        ("switch to star", "- `process.md`, Tiers\n* `process.md`\n\nBody.\n", 5, NOT_ENTRY, "* `process.md`"),
+        ("nested dash", "- `process.md`, Tiers\n  - `process.md`\n\nBody.\n", 5, NOT_ENTRY, "- `process.md`"),
+        ("lazy continuation", "- `process.md`, Tiers\nBody straight after.\n", 5, NOT_ENTRY, "Body straight after."),
+        ("label, then prose", "\nBody.\n", 5, NOT_ENTRY, "Body."),
+        ("label at the end of the file", "\n\n", 3, NO_ENTRY, ""),
+        ("second label", "- `process.md`, Tiers\n\nBody.\n\n**Reads** (more):\n- `process.md`\n", 8, SECOND, ""),
+    )
+
+    def test_a_reads_list_line_that_is_not_a_one_line_dash_entry_is_refused(self):  # F-287-22, D-293-1
+        for name, after, line, refusal, shown in self.REFUSED_READS:
+            with self.subTest(case=name):
+                self.write("team/qa.md", f"QA.\n\n**Reads** (sections):\n{after}")
+                out = self.assert_fails(f"agent-kit/team/qa.md:{line}: {refusal}", shown)
+                self.assertNotIn("without a section", out)  # refused whole, not read up to the bad line
+
+    def test_the_reads_reader_raises_on_the_same_cases(self):  # F-287-22, D-293-1
+        for name, after, line, refusal, shown in self.REFUSED_READS:
+            with self.subTest(case=name):
+                lines = f"QA.\n\n**Reads** (sections):\n{after}".splitlines()
+                with self.assertRaises(claims.ReadsError) as caught:
+                    claims.reads_list(lines)
+                self.assertEqual(caught.exception.index, line - 1)
+                self.assertTrue(str(caught.exception).startswith(refusal), str(caught.exception))
+                self.assertIn(shown, str(caught.exception))
+                self.assertTrue(caught.exception.at("team/qa.md").startswith(f"team/qa.md:{line}: {refusal}"))
+
+    def test_a_reads_list_ends_at_its_blank_line_or_the_end_of_the_file(self):  # F-287-22
+        for text in ("QA.\n\n**Reads** (sections):\n\n- `process.md`, Tiers\n- `process.md`, Heavy gates\n\n"
+                     "* a later list\n+ and more\nBody.\n",
+                     "QA.\n\n**Reads** (sections):\n- `process.md`, Tiers\n- `process.md`, Heavy gates\n"):
+            with self.subTest(text=text):
+                self.write("team/qa.md", text)
+                self.assert_passes()
+        lines = ["QA.", "", "**Reads**:", "- `a.md`, A", "- `b.md`, B", "", "* later", "Body."]
+        self.assertEqual(claims.reads_list(lines), [(3, "- `a.md`, A"), (4, "- `b.md`, B")])
+        self.assertEqual(claims.reads_list(["No label.", "- `a.md`, A"]), [])
+
     def test_agents_md_project_files_and_prose_are_skipped(self):
         self.write("team/qa.md", "See `AGENTS.md`, Issues. See `_docs/specs.md`, Goals. See `.claude/x.md`, Y.\n"
                                  "See `process.md`, then the rest. A list `process.md`, `customizing.md`.\n"
@@ -463,6 +509,33 @@ class DocLineTest(KitCase):
                 self.write(f"scripts/{name}", "#!/bin/sh\n# No doc line here.\necho '# Doc: `process.md`, Tiers'\n")
                 self.assert_fails(f"scripts/{name}: no `Doc:` line in its header comment")
                 (self.kit / "scripts" / name).unlink()
+
+    NOT_EXACT = "`Doc:` line is not exactly Doc: `<file>.md`, <Section>, with nothing after the section"
+
+    def test_a_doc_line_with_text_after_the_section_is_refused(self):  # F-287-20, C4
+        for line in ("# Doc: `process.md`, Second QA launch; and anything else here",
+                     "# Doc: `process.md`, Second QA launch.", "# Doc: `process.md`, Second QA launch (see below)",
+                     "# Doc:  `process.md`, Second QA launch", "# Doc: `process.md`, Second QA launch, and more"):
+            with self.subTest(line=line):
+                self.write("scripts/issue-close.sh", f"#!/bin/sh\n{line}\n")
+                self.assert_fails(f"scripts/issue-close.sh:2: {self.NOT_EXACT}: {line[2:]}")
+        self.write("scripts/check-claims.py", '"""Claims.\n\nDoc: `process.md`, Tiers.\n"""\n')
+        self.assert_fails(f"scripts/check-claims.py:3: {self.NOT_EXACT}: Doc: `process.md`, Tiers.")
+
+    def test_a_doc_line_with_no_backticked_file_is_refused(self):  # F-287-4, C5, D-293-2
+        for line in ("# Doc: process.md, Nonexistent", "# Doc:", "#Doc: process.md", "## Doc: `process`, Tiers"):
+            with self.subTest(line=line):
+                self.write("scripts/issue-close.sh", f"#!/bin/sh\n{line}\n")
+                self.assert_fails(f"scripts/issue-close.sh:2: {self.NOT_EXACT}")
+        self.write("scripts/check-claims.py", '"""Claims.\n\n    Doc: process.md, Tiers\n"""\n')
+        self.assert_fails(f"scripts/check-claims.py:3: {self.NOT_EXACT}: Doc: process.md, Tiers")
+
+    def test_a_well_formed_doc_line_and_a_sentence_mentioning_doc_pass(self):  # C4, C5
+        self.write("scripts/issue-close.sh", "#!/bin/sh\n# Doc: `process.md`, Second QA launch\n"
+                                             "# The Doc: line above names the section, as Doc: lines do.\n")
+        self.write("scripts/other.py", '"""Other.\n\nIts header has no Doc: line, only this mention of Doc: lines.\n"""\n')
+        out = self.assert_passes()
+        self.assertIn("1 Doc: lines", out)
 
     def test_another_script_needs_no_doc_line(self):
         self.write("scripts/other.sh", "#!/bin/sh\necho hi\n")

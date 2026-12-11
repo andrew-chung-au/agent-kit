@@ -66,16 +66,26 @@ code blocks are read; prose is never a claim. Five checks:
    file it is written in (within a file, write the section alone), and an
    entry of a role file's Reads list (a team/ doc's `**Reads**` line and the
    list under it) that names a `.md` file without a section, or that holds
-   no reference at all (a file name written without backticks). Skipped: spans
+   no reference at all (a file name written without backticks). The Reads
+   list is read whole or refused, naming the file and line: it runs from the
+   label (blank lines may follow it) to the first blank line after an entry,
+   or the end of the file, and any line in it that is not a one-line `- `
+   entry is refused (a wrapped entry, a `*`, `+` or indented bullet, a line
+   straight after the last entry with no blank line between), as are a label
+   with no entry under it and a second `**Reads**` label. Skipped: spans
    with the placeholder marks of check 2, and project files that aren't in
    the kit: `AGENTS.md`, and paths under `_docs/` (other than
    `_docs/agent-kit/`) or starting with `.` (but not `./` or `../`). A name starting
    with a quote is prose, not a reference.
 
-5. Doc lines (#287). Each `Doc: `<file>.md`, <Section>` line in the header
-   comment of a scripts/ file (the leading `#` lines of a shell script; the
-   leading `#` lines and module docstring of a Python script) must resolve as
-   in check 4, and that section must mention the script's file name or
+5. Doc lines (#287). A Doc: line is a line of the header comment of a
+   scripts/ file (the leading `#` lines of a shell script; the leading `#`
+   lines and module docstring of a Python script) that starts `Doc:` after
+   any `#` and spaces. It must be exactly `Doc: `<file>.md`, <Section>`, a
+   full match: one with no backticked file, or with text after the section
+   (even a full stop), is refused with the script and line (#293). A line
+   that mentions Doc: later in a sentence is not a Doc: line. Each must
+   resolve as in check 4, and that section must mention the script's file name or
    `make <target>` for a target whose recipe in a templates/*.mk file runs it.
    issue-close.sh, check-claims.py and doc-words.py, when present, must have
    at least one Doc: line.
@@ -258,7 +268,10 @@ LABEL = re.compile(r"^( *)([-*+] +|\d+\. +)?\*\*([^*]+?)\*\*")
 STEP = re.compile(r"^(\d+)\. ")
 LIFECYCLE_REF = re.compile(r"^Lifecycle step (\d+)$")
 PROJECT_FILES = ("AGENTS.md",)
-DOC_LINE = re.compile(r"^\s*#?\s*Doc: (`[^`]+`, .*?)\s*$")
+# A header line that starts `Doc:` (after `#` and spaces, or in the docstring) is a Doc: line, and
+# what follows must be exactly one space and `<file>.md`, <Section> (DOC_FORM, a full match).
+DOC_LINE = re.compile(r"^\s*#*\s*Doc:(.*?)\s*$")
+DOC_FORM = re.compile(" " + REF.pattern)
 DOC_REQUIRED = ("issue-close.sh", "check-claims.py", "doc-words.py")
 
 
@@ -408,21 +421,46 @@ def references(line: str, doc: Path = None, kit: Path = None):
         yield path, section
 
 
+class ReadsError(ValueError):
+    """A role file's Reads list that is not read whole: index is the 0-based line refused."""
+
+    def __init__(self, index: int, message: str):
+        self.index = index
+        super().__init__(message)
+
+    def at(self, label: str) -> str:
+        """The refusal as `file:line: message`, the form check 4 and doc-words.py both print."""
+        return f"{label}:{self.index + 1}: {self}"
+
+
 def reads_list(lines):
-    """Return [(index, line)] of the Reads list's entries in a role file, or []."""
-    for index, line in enumerate(lines):
-        if line.startswith("**Reads**"):
-            entries = []
-            for number in range(index + 1, len(lines)):
-                if not lines[number].strip():
-                    if entries:
-                        break
-                    continue
-                if not lines[number].startswith("- "):
-                    break
-                entries.append((number, lines[number]))
-            return entries
-    return []
+    """Return [(index, line)] of the Reads list's entries in a role file, or [] with no `**Reads**`
+    label. The list runs from the label (blank lines may follow it) to the first blank line after
+    an entry, or the end of the file, and every line in it must be a one-line `- ` entry. Raise
+    ReadsError on the first line that is not (a wrapped line, a `*`, `+` or indented bullet, a
+    line with no blank line after the last entry), on a label with no entry under it, and on a
+    second `**Reads**` label, so no caller reads a shorter list than the file holds (D-293-1:
+    refused, not read)."""
+    labels = [index for index, line in enumerate(lines) if line.startswith("**Reads**")]
+    if not labels:
+        return []
+    start, entries = labels[0], []
+    for number in range(start + 1, len(lines)):
+        line = lines[number]
+        if not line.strip():
+            if entries:
+                break
+            continue
+        if not line.startswith("- "):
+            raise ReadsError(number, "Reads list line is not a one-line `- ` entry (no wrapped lines, no `*`, "
+                                     "`+` or indented bullets; a blank line ends the list): " + line.strip())
+        entries.append((number, line))
+    if not entries:
+        raise ReadsError(start, "`**Reads**` label with no `- ` entry under it")
+    if len(labels) > 1:
+        raise ReadsError(labels[1], f"a second `**Reads**` label; a role file has one Reads list, "
+                                    f"under the label at line {start + 1}")
+    return entries
 
 
 def check_references(kit: Path, failures: list, counts: dict):
@@ -439,7 +477,12 @@ def check_references(kit: Path, failures: list, counts: dict):
                     failures.append(f"{label}:{index + 1}: {problem}")
         if doc.parent.name != "team":
             continue
-        for index, line in reads_list(text.splitlines()):
+        try:
+            entries = reads_list(text.splitlines())
+        except ReadsError as error:
+            failures.append(error.at(label))
+            continue
+        for index, line in entries:
             named = {path for path, _ in references(line, doc, kit)}
             spans = [span.group(2).strip() for span in INLINE.finditer(line)]
             for code in spans:
@@ -498,9 +541,10 @@ def check_doc_lines(kit: Path, failures: list, counts: dict):
         targets = script_targets(kit, script.name)
         for number, value in docs:
             counts["doc_lines"] += 1
-            match = REF.fullmatch(value) or REF.match(value)
+            match = DOC_FORM.fullmatch(value)
             if not match:
-                failures.append(f"{label}:{number}: `Doc:` line is not `<file>.md`, <Section>: {value}")
+                failures.append(f"{label}:{number}: `Doc:` line is not exactly Doc: `<file>.md`, <Section>, "
+                                f"with nothing after the section: Doc:{value}")
                 continue
             path, section = match.group(1), match.group(2).strip()
             problem, target = resolve_reference(path, section, script, kit)
