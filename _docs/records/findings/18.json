@@ -1,0 +1,32 @@
+{
+  "issue": 18,
+  "logged": "2026-12-11T02:06Z",
+  "findings": [
+    {
+      "id": "F-18-6",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "none",
+      "category": "standard",
+      "group": "kit-docs-cap-coverage",
+      "related": "none",
+      "recommendation": "Add `procedures/permission-review.md` to the cap table at 600; #289's audit can carry it, since the row sits in `procedures/writing-kit-docs.md`, outside #18's four paths.",
+      "what": "The standard's cap table (`procedures/writing-kit-docs.md` lines 39-53) still has no row for `procedures/permission-review.md`, which measures 525 words and would join at 600; `make test` passes because an absent row sets no cap. Impact L: the doc is correct and inside its amended budget, and only a future growth guard is missing, so the outcome stays correct. Effort S: one row in one table.",
+      "how_found": "Read the cap table against `git diff 663f56b..HEAD`; `wc -w` and `make doc-words BASE=663f56b` (QA at c0d3aa8)."
+    },
+    {
+      "id": "F-18-3",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "none",
+      "category": "debt",
+      "group": "readme-hook-list",
+      "related": "none",
+      "recommendation": "Add `permission-review.md` to the procedures list in `agent-kit/README.md`; #289's audit can carry it, or the next issue that changes that line.",
+      "what": "`agent-kit/README.md` line 62 lists 10 of the 11 `procedures/` files and omits the new `permission-review.md`, so the kit's file map is still out of date; a reader can still find the file through `permission-log.md`. Impact L: the list is cosmetic and the outcome stays correct. Effort S: one name in one line.",
+      "how_found": "Read `agent-kit/README.md` line 62 (QA at c0d3aa8; logged since 56cb6fc)."
+    }
+  ]
+}
