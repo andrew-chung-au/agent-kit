@@ -53,7 +53,11 @@ code blocks are read; prose is never a claim. Five checks:
    name (`customizing.md`, `SETTING`) is a reference too, matched without
    its backticks, unless it holds a `.` or `/` or a placeholder mark, or a
    comma, `and` or `or` and another backticked name follow it (a list of
-   names). A table row is not a section. The path resolves as in check 2,
+   names). A backticked name may also name one table row (#289, row
+   references): a row outside fenced code whose first cell is exactly the
+   name in backticks. It must match exactly one target in the file, row or
+   section: none, or two (two rows, or a row and a heading), is refused with
+   the file and line. A plain name never names a row. The path resolves as in check 2,
    except that a path starting `./` or `../` resolves against the doc's folder
    only, and any `.` or `..` segment (nested ones too) is folded; it must be a
    file inside the kit, and a relative path that lands outside the kit is
@@ -72,7 +76,12 @@ code blocks are read; prose is never a claim. Five checks:
    or the end of the file, and any line in it that is not a one-line `- `
    entry is refused (a wrapped entry, a `*`, `+` or indented bullet, a line
    straight after the last entry with no blank line between), as are a label
-   with no entry under it and a second `**Reads**` label. Skipped: spans
+   with no entry under it and a second `**Reads**` label. The label is a
+   line that starts at column 1 with `**Reads**` (#289 C9): any other line
+   of a team/ doc that holds `**Reads` (an indented label, a list-item label,
+   `**Reads:**`, or prose quoting it that way) is refused with the file and
+   line, and team/pm.md, team/software-engineer.md or team/qa-engineer.md
+   with no label is refused with the file name. Skipped: spans
    with the placeholder marks of check 2, and project files that aren't in
    the kit: `AGENTS.md`, and paths under `_docs/` (other than
    `_docs/agent-kit/`) or starting with `.` (but not `./` or `../`). A name starting
@@ -87,8 +96,8 @@ code blocks are read; prose is never a claim. Five checks:
    that mentions Doc: later in a sentence is not a Doc: line. Each must
    resolve as in check 4, and that section must mention the script's file name or
    `make <target>` for a target whose recipe in a templates/*.mk file runs it.
-   issue-close.sh, check-claims.py and doc-words.py, when present, must have
-   at least one Doc: line.
+   Each script in DOC_REQUIRED, every kit script that enforces a doc rule
+   (#289), must have at least one Doc: line when present.
 
 A section is its heading or bold label line through the line before the next
 heading of the same or a higher level; a list-item label ends at the next
@@ -272,7 +281,10 @@ PROJECT_FILES = ("AGENTS.md",)
 # what follows must be exactly one space and `<file>.md`, <Section> (DOC_FORM, a full match).
 DOC_LINE = re.compile(r"^\s*#*\s*Doc:(.*?)\s*$")
 DOC_FORM = re.compile(" " + REF.pattern)
-DOC_REQUIRED = ("issue-close.sh", "check-claims.py", "doc-words.py")
+# Every kit script that enforces a doc rule (#289 C3's report): each must carry a Doc: line.
+DOC_REQUIRED = ("assert-clean.sh", "check-claims.py", "check-format.py", "check-tier.sh", "decisions.py",
+                "doc-words.py", "findings.py", "issue-close.sh", "issue-comment.sh", "issue-create.sh",
+                "kit-check.py", "pr-open.sh", "route-findings.py", "settings.py", "sweep-due.py", "verify.sh")
 
 
 def fold(name: str) -> str:
@@ -374,6 +386,51 @@ def section_text(text: str, name: str):
     return "\n".join(text.splitlines()[span[0]:span[1]])
 
 
+def table_rows(text: str, name: str):
+    """Return [(header index, row index)] for every table row outside fenced code whose first cell
+    is exactly `name` in backticks; the header is the first line of the run of `|` lines above it."""
+    prose = dict(prose_lines(text))
+    want = f"`{name}`"
+    found = []
+    for index in sorted(prose):
+        line = prose[index].strip()
+        if not line.startswith("|") or line.strip("|").split("|")[0].strip() != want:
+            continue
+        head = index
+        while head - 1 in prose and prose[head - 1].strip().startswith("|"):
+            head -= 1
+        found.append((head, index))
+    return found
+
+
+def target_ranges(text: str, name: str, code: bool = False):
+    """Return (ranges, problem) for what a reference names in a file's text: ranges is a list of
+    (start, end) line ranges, end exclusive, or None with the problem. A plain name is its first
+    heading, bold label or Lifecycle step, the whole section. A backticked name (code=True) may
+    also name one table row, `file.md`, `NAME` (#289, row references): the row and its table's
+    header line. A backticked name must match exactly one target, row or section, in the file."""
+    if not code:
+        span = find_section(text, name)
+        if span is None:
+            return None, f"no heading, bold label or Lifecycle step called {name}"
+        return [span], None
+    want = fold(name)
+    sections = [(start, end) for found, start, end in outline(text)
+                if want in (fold(found), fold(found.split(": ", 1)[0]))]
+    rows = table_rows(text, name)
+    targets = len(sections) + len(rows)
+    if targets == 0:
+        return None, f"no heading, bold label, Lifecycle step or table row called {name}"
+    if targets > 1:
+        lines = sorted([start + 1 for start, _ in sections] + [row + 1 for _, row in rows])
+        return None, (f"`{name}` matches {targets} targets (lines {', '.join(map(str, lines))}); a backticked "
+                      f"name must match exactly one table row, heading or bold label")
+    if rows:
+        head, row = rows[0]
+        return ([(head, head + 1), (row, row + 1)] if head != row else [(row, row + 1)]), None
+    return sections, None
+
+
 def project_file(path: str) -> bool:
     """A project file outside the kit: never resolved by check 4."""
     if path.rsplit("/", 1)[-1] in PROJECT_FILES and not path.startswith(ROOT_PREFIXES):
@@ -383,8 +440,9 @@ def project_file(path: str) -> bool:
     return path.startswith(".") or (path.startswith("_docs/") and not path.startswith("_docs/agent-kit/"))
 
 
-def resolve_reference(path: str, section: str, doc: Path, kit: Path):
-    """Return (problem or None, target file or None) for one reference written in doc."""
+def resolve_reference(path: str, section: str, doc: Path, kit: Path, code: bool = False):
+    """Return (problem or None, target file or None) for one reference written in doc; code is
+    True for a backticked name, which may name a table row (target_ranges)."""
     found = [c for c in kit_candidates(path, doc, kit) if c.is_file()]
     if not found:
         return f"reference `{path}`, {section}: no such kit file", None
@@ -392,9 +450,9 @@ def resolve_reference(path: str, section: str, doc: Path, kit: Path):
     if target.resolve() == doc.resolve():
         return (f"reference `{path}`, {section} names the file it is written in; "
                 f"within a file, write the section alone"), target
-    if find_section(target.read_text(encoding="utf-8"), section) is None:
-        return (f"reference `{path}`, {section}: no heading, bold label or Lifecycle step "
-                f"called {section} in {path}"), target
+    _, problem = target_ranges(target.read_text(encoding="utf-8"), section, code)
+    if problem:
+        return f"reference `{path}`, {section}: {problem} in {path}", target
     return None, target
 
 
@@ -402,6 +460,13 @@ def references(line: str, doc: Path = None, kit: Path = None):
     """Yield (path, section) for every reference on one prose line. Given the doc the line is
     written in and the kit, a relative path that resolves outside the kit is skipped as a
     project file."""
+    for path, section, _ in coded_references(line, doc, kit):
+        yield path, section
+
+
+def coded_references(line: str, doc: Path = None, kit: Path = None):
+    """Yield (path, section, code) as references() does, where code is True for a backticked
+    name (`file.md`, `NAME`), which may name a table row."""
     text = DOUBLE_SPAN.sub("", line)
     for match in REF_ANY.finditer(text):
         path, raw = match.group(1), match.group(2)
@@ -409,7 +474,8 @@ def references(line: str, doc: Path = None, kit: Path = None):
             continue
         if doc is not None and kit is not None and relative_path(path) and not kit_candidates(path, doc, kit):
             continue  # relative, and outside the kit: a project file
-        if raw.startswith("`"):
+        code = raw.startswith("`")
+        if code:
             section = raw.strip("`").strip()
             if (LIST_GOES_ON.match(text, match.end()) or any(ch in section for ch in "./")
                     or any(mark in section for mark in PATH_SKIP)):
@@ -418,31 +484,50 @@ def references(line: str, doc: Path = None, kit: Path = None):
             section = raw.strip()
             if section[0].islower() and section.split()[0] in PROSE_WORDS:
                 continue  # prose after a file name, not a section
-        yield path, section
+        yield path, section, code
 
 
 class ReadsError(ValueError):
-    """A role file's Reads list that is not read whole: index is the 0-based line refused."""
+    """A role file's Reads list that is not read whole: index is the 0-based line refused, or
+    None when the refusal is of the whole file (a role file with no label)."""
 
-    def __init__(self, index: int, message: str):
+    def __init__(self, index, message: str):
         self.index = index
         super().__init__(message)
 
     def at(self, label: str) -> str:
-        """The refusal as `file:line: message`, the form check 4 and doc-words.py both print."""
+        """The refusal as `file:line: message` (or `file: message` for the whole file), the form
+        check 4 and doc-words.py both print."""
+        if self.index is None:
+            return f"{label}: {self}"
         return f"{label}:{self.index + 1}: {self}"
 
 
-def reads_list(lines):
+ROLE_FILES = ("pm.md", "software-engineer.md", "qa-engineer.md")
+
+
+def reads_list(lines, required: bool = False):
     """Return [(index, line)] of the Reads list's entries in a role file, or [] with no `**Reads**`
-    label. The list runs from the label (blank lines may follow it) to the first blank line after
-    an entry, or the end of the file, and every line in it must be a one-line `- ` entry. Raise
-    ReadsError on the first line that is not (a wrapped line, a `*`, `+` or indented bullet, a
-    line with no blank line after the last entry), on a label with no entry under it, and on a
-    second `**Reads**` label, so no caller reads a shorter list than the file holds (D-293-1:
-    refused, not read)."""
-    labels = [index for index, line in enumerate(lines) if line.startswith("**Reads**")]
+    label. The label is a line that starts at column 1 with `**Reads**`; any other line that holds
+    `**Reads` (indented, a list item, `**Reads:**`) raises ReadsError with its line (#289 C9), and
+    so does a file with no label when required (the three role files). The list runs from the
+    label (blank lines may follow it) to the first blank line after an entry, or the end of the
+    file, and every line in it must be a one-line `- ` entry. Raise ReadsError on the first line
+    that is not (a wrapped line, a `*`, `+` or indented bullet, a line with no blank line after
+    the last entry), on a label with no entry under it, and on a second `**Reads**` label, so no
+    caller reads a shorter list than the file holds (D-293-1: refused, not read)."""
+    labels = []
+    for index, line in enumerate(lines):
+        if line.startswith("**Reads**"):
+            labels.append(index)
+        elif "**Reads" in line:
+            raise ReadsError(index, "a line holding `**Reads` that is not the Reads label; the label is a line "
+                                    "that starts at column 1 with `**Reads**` (no indent, list marker or "
+                                    "colon inside the bold): " + line.strip())
     if not labels:
+        if required:
+            raise ReadsError(None, "no Reads label: a role file opens with a line that starts at column 1 "
+                                   "with `**Reads**`, then its Reads list")
         return []
     start, entries = labels[0], []
     for number in range(start + 1, len(lines)):
@@ -470,15 +555,15 @@ def check_references(kit: Path, failures: list, counts: dict):
         label = doc_label(doc, kit)
         text = doc.read_text(encoding="utf-8")
         for index, line in prose_lines(text):
-            for path, section in references(line, doc, kit):
+            for path, section, code in coded_references(line, doc, kit):
                 counts["references"] += 1
-                problem, _ = resolve_reference(path, section, doc, kit)
+                problem, _ = resolve_reference(path, section, doc, kit, code)
                 if problem:
                     failures.append(f"{label}:{index + 1}: {problem}")
         if doc.parent.name != "team":
             continue
         try:
-            entries = reads_list(text.splitlines())
+            entries = reads_list(text.splitlines(), required=doc.name in ROLE_FILES)
         except ReadsError as error:
             failures.append(error.at(label))
             continue

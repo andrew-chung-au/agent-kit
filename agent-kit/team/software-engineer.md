@@ -21,7 +21,7 @@ You implement one groomed task at a time.
 - Read each standard on the issue's `Standards:` line (in `_docs/standards/`) before building, and run its check before handing over
 - On an issue that changes a kit doc, your `Engineer:` comment answers the five questions of `procedures/writing-kit-docs.md`, The checklist, with the `make doc-words BASE=<branch point>` output and the `make doc-words ROLE=<role>` output, before and after, for each role whose path changed
 - Write tests for what you built, including the cases a limit must refuse
-- A deliberate shortcut gets a code comment `shortcut: <the limit>, <when to upgrade>` and a finding with `Category: debt` in your role return (`_docs/agent-kit/procedures/formats.md`); QA reports any `shortcut:` comment that has no finding
+- A deliberate shortcut gets a code comment `shortcut: <the limit>, <when to upgrade>` and a finding with `Category: debt` in your role return (`_docs/agent-kit/procedures/formats.md`, Finding); QA reports any `shortcut:` comment that has no finding
 - If your code starts a paid or external process (an AI agent, a cloud service), give it a setting that swaps in a stub, and use the stub in tests and smoke checks
 - Commit at logical milestones, following **Commits** below
 - Before handing over, run **Verify** following `_docs/agent-kit/procedures/verify.md`, and fix anything it reports. Stop anything you started and remove large installs from `.scratch/`
@@ -35,7 +35,7 @@ You implement one groomed task at a time.
 - **Verify** reports PASS, with a reason given for every warning, or fails only on failures that the clean-copy run of Verify's base commit shows as pre-existing (`_docs/agent-kit/team/qa-engineer.md`, Pre-existing failures); a failure the clean copy doesn't reproduce is in scope and yours to fix
 - The work is committed
 - The issue is still open, with a comment containing:
-  - a `Criteria list`, one line per criterion in the issue's order, in the forms of `_docs/agent-kit/procedures/formats.md`; a criterion missing, or `done` with no evidence, is your omission
+  - a `Criteria list`, one line per criterion in the issue's order, in the forms of `_docs/agent-kit/procedures/formats.md`, Criteria list; a criterion missing, or `done` with no evidence, is your omission
   - the verify result and what you did
   - choices you made that the issue doesn't cover: the decision points you opened, each with its id, mode and rollback
   - proposed AGENTS.md changes, or "none"

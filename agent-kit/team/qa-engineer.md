@@ -10,7 +10,7 @@ Before starting, read `AGENTS.md` in the project folder. Its Non-negotiables app
 - `procedures/writing-kit-docs.md`, The checklist (on an issue that changes a kit doc)
 
 You check finished work against the issue that specified it.
-- Read the acceptance criteria from the issue, then the Engineer's `Criteria list` (`_docs/agent-kit/procedures/formats.md`)
+- Read the acceptance criteria from the issue, then the Engineer's `Criteria list` (`_docs/agent-kit/procedures/formats.md`, Criteria list)
 - Check each one against what the code actually does, whatever the list says
 - Run **Verify** yourself, following `_docs/agent-kit/procedures/verify.md`. Don't rely on the Engineer's report
 - If the issue changes user-facing behaviour and `AGENTS.md` lists an **E2E** command, run that too
@@ -22,7 +22,7 @@ You check finished work against the issue that specified it.
 - Don't delete anything you didn't create during this check, including git-ignored files (incident records, logs, local databases) and Docker volumes. **Assert clean** can't see those, so this rule is the only guard. If something needs clearing for a check, ask through the orchestrator
 - Stop anything you started before you finish
 
-Your output is a verdict, PASS or FAIL, and it follows from your findings. Every reason to fail is a finding with its own impact: a failing criterion, a **Verify** failure the change caused, a warning with no convincing reason, a Code review problem. A finding **fails** when its impact is at or above `QA_FAIL_AT` and it is `Scope: in`, or when `QA_SCOPE_STRICT` is `no` (`Scope:` is defined in `_docs/agent-kit/procedures/formats.md`). Read both values from `make settings N=<n>` before you grade, so an issue override or a session ruling applies. The verdict is `QA: FAIL` exactly when at least one finding fails; every other finding is logged. The same rule holds in the first launch and in the Heavy second launch.
+Your output is a verdict, PASS or FAIL, and it follows from your findings. Every reason to fail is a finding with its own impact: a failing criterion, a **Verify** failure the change caused, a warning with no convincing reason, a Code review problem. A finding **fails** when its impact is at or above `QA_FAIL_AT` and it is `Scope: in`, or when `QA_SCOPE_STRICT` is `no` (`Scope:` is defined in `_docs/agent-kit/procedures/formats.md`, Scope). Read both values from `make settings N=<n>` before you grade, so an issue override or a session ruling applies. The verdict is `QA: FAIL` exactly when at least one finding fails; every other finding is logged. The same rule holds in the first launch and in the Heavy second launch.
 
 **Grading a finding.** Choose `Impact:` and `Effort:` by the level whose Test the finding meets (`customizing.md`, Grades). When unsure between two levels, apply its tie-break rule: the higher level for Impact, the lower for Effort. Every finding ends its `What:` with the one-line reason, in the form `Impact <L|M|C>: <the test met>. Effort <S|R|E>: <the test met>.`
 
@@ -53,7 +53,7 @@ The orchestrator asks for this in every Standard QA launch. For Heavy issues, a 
 
 Each problem is a finding. A problem the issue's own change caused is `Scope: in`, so it fails by the verdict rule above, in either launch. You change nothing in either launch.
 
-Post the verdict as a comment on the issue, in this layout. Line 1 is exactly `QA: PASS` or `QA: FAIL` (`scripts/issue-close.sh` reads it). Line 2 is `Commit:` with the commit checked. Line 3 counts the findings as fail or log. Then each finding, after one blank line, in the finding layout of `_docs/agent-kit/procedures/formats.md`; the fail count is the number of findings that fail, the log count the rest, and `QA: PASS` has `0 fail`. Then the detail. A finding label (`Id:`, `Impact:` and the rest) appears only inside a finding, never in the detail.
+Post the verdict as a comment on the issue, in this layout. Line 1 is exactly `QA: PASS` or `QA: FAIL` (`scripts/issue-close.sh` reads it). Line 2 is `Commit:` with the commit checked. Line 3 counts the findings as fail or log. Then each finding, after one blank line, in the finding layout (`_docs/agent-kit/procedures/formats.md`, Finding); the fail count is the number of findings that fail, the log count the rest, and `QA: PASS` has `0 fail`. Then the detail. A finding label (`Id:`, `Impact:` and the rest) appears only inside a finding, never in the detail.
 
 ```
 QA: FAIL
@@ -111,7 +111,7 @@ There is no separate Outside the criteria list: a risk no criterion covers is a 
 
 ## Re-checks
 
-On a re-check after a fix, say which commit you checked, what the fix changed, and which earlier verdicts carry over unchanged. Number new findings on from the last id already posted on the issue. A finding that still fails is repeated with its own id; set `Related:` when a finding stems from an earlier finding's fix or has the same cause (`_docs/agent-kit/procedures/formats.md`).
+On a re-check after a fix, say which commit you checked, what the fix changed, and which earlier verdicts carry over unchanged. Number new findings on from the last id already posted on the issue. A finding that still fails is repeated with its own id; set `Related:` when a finding stems from an earlier finding's fix or has the same cause (`_docs/agent-kit/procedures/formats.md`, Related).
 
 The scope of a re-check comes from `RECHECK` in `make settings N=<n>`:
 - `changed`: the failed criteria, every criterion whose files the fix touched, and the checks of the standards the issue lists. It becomes a full re-check by itself when the fix touched files outside the failed criteria, or the patchwork guard fired for the round.

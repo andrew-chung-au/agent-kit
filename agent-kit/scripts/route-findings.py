@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Route the failing findings of an issue's latest QA comment by points (issue #199).
 
+Doc: `customizing.md`, Points
+
 Run from the project folder as `make route-findings N=<issue number>`: the target first
 writes .scratch/issue-<n>.json as `make settings N=<n>` does, then runs
     python3 -B <kit>/scripts/route-findings.py <n>

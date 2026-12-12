@@ -22,23 +22,31 @@ A word is what `wc -w` counts: a run of characters between whitespace.
   `file.md`, Section references (check 4 of check-claims.py; a link to a section
   by name alone, within a file, is not followed). A linked section counts its own words,
   from its heading or bold label to the next of the same or a higher level (the span
-  rules of check-claims.py), not its whole file. A section already inside another
-  counted one (the role file, or a larger section) is not counted again. A Reads entry
-  that does not resolve exits 2, and so does a Reads list that check 4 refuses (a line
-  that is not a one-line `- ` entry, a label with no entry, a second `**Reads**` label):
-  it prints check 4's `file:line` message and no partial load. `AGENTS.md` in the
+  rules of check-claims.py), not its whole file. A row reference, `file.md`, `NAME`
+  (#289 C6, the method of procedures/writing-kit-docs.md, Measured), counts only the
+  table row whose first cell is `NAME` and its table's header line; a link to a heading
+  or bold label still counts that whole section. A unit already inside another counted
+  one (the role file, a larger section, or a section holding a linked row) is not counted
+  again. A Reads entry that does not resolve exits 2 (a row name matching no target, or
+  two, included), and so does a Reads list that check 4 refuses (a line that is not a
+  one-line `- ` entry, a label with no entry, a second `**Reads**` label, a line holding
+  `**Reads` that is not the column-1 label, a role file with no label): it prints check
+  4's `file:line` (or `file`) message and no partial load. `AGENTS.md` in the
   current folder, which every session loads, is shown on its own line and left out of
   the total. An unknown ROLE exits 2.
 
 The same module holds the checks `tests/test_kit_docs.py` runs in `make test`
 (procedures/writing-kit-docs.md, Checks and grading):
 - check_caps: every file in the standard's cap table is within its cap;
+- check_cap_rows: every `.md` file under the kit (outside __pycache__ and dot folders)
+  has a row in the cap table (#289 C4);
 - check_register: the duplication register's rows are well formed and resolve, and each
   row's two sections are separate: a row naming one section twice, or one section and a
   section inside it (in any spelling of the path), is refused with its line;
 - check_repeats: no sentence of 12 or more words, normalised as dup-report.py
   normalises it (its MARKS, SPACE and SPLIT, then sentences()), appears twice in one
-  role's load set, whether in two units or twice in one. Text is read per prose block
+  role's load set (the units the ROLE measure counts, so a row reference narrows it to the
+  row and header), whether in two units or twice in one. Text is read per prose block
   outside fenced code: a paragraph or a list item with its hard-wrapped lines joined, so
   a wrapped copy still matches and a heading never runs into the sentence under it. A
   repeat passes only when it is exactly a registered pair: a register row with the
@@ -108,13 +116,20 @@ def words(text: str) -> int:
 
 
 class Unit:
-    """One loaded piece: a whole file, or a section of one (lines start..end, end exclusive)."""
+    """One loaded piece: a whole file, a section of one (lines start..end, end exclusive), or a
+    table row with its table's header line (ranges holds each (start, end) line range)."""
 
-    def __init__(self, path: Path, start: int, end: int, label: str, how: str):
-        self.path, self.start, self.end, self.label, self.how = path, start, end, label, how
+    def __init__(self, path: Path, start: int, end: int, label: str, how: str, ranges: list = None):
+        self.path, self.label, self.how = path, label, how
+        self.ranges = sorted(ranges) if ranges else [(start, end)]
+        self.start, self.end = self.ranges[0][0], self.ranges[-1][1]
+
+    def has(self, index: int) -> bool:
+        return any(start <= index < end for start, end in self.ranges)
 
     def text(self) -> str:
-        return "\n".join(self.path.read_text(encoding="utf-8").splitlines()[self.start:self.end])
+        lines = self.path.read_text(encoding="utf-8").splitlines()
+        return "\n".join(line for start, end in self.ranges for line in lines[start:end])
 
     def words(self) -> int:
         return words(self.text())
@@ -126,7 +141,7 @@ class Unit:
         text = self.path.read_text(encoding="utf-8")
         blocks, current, first = [], [], None
         for index, line in claims.prose_lines(text):
-            if not self.start <= index < self.end:
+            if not self.has(index):
                 continue
             starts = (not line.strip() or claims.HEADING.match(line) or line.lstrip().startswith("|")
                       or BLOCK_START.match(line))
@@ -160,24 +175,29 @@ class Unit:
 
     def holds(self, path: Path, index: int) -> bool:
         """True when line index of path lies inside this unit."""
-        return self.path.resolve() == path.resolve() and self.start <= index < self.end
+        return self.path.resolve() == path.resolve() and self.has(index)
 
     def within(self, other: "Unit") -> bool:
-        return (self.path.resolve() == other.path.resolve() and other.start <= self.start
-                and self.end <= other.end)
+        """True when every line range of this unit lies inside one of other's."""
+        return self.path.resolve() == other.path.resolve() and all(
+            any(o_start <= start and end <= o_end for o_start, o_end in other.ranges)
+            for start, end in self.ranges)
 
     def overlaps(self, other: "Unit") -> bool:
         """True when the two units share a line: the same section, one inside the other, or crossing."""
-        return (self.path.resolve() == other.path.resolve() and self.start < other.end
-                and other.start < self.end)
+        return self.path.resolve() == other.path.resolve() and any(
+            start < o_end and o_start < end for start, end in self.ranges for o_start, o_end in other.ranges)
 
 
-def section_unit(path: str, section: str, doc: Path, kit: Path, how: str) -> Unit:
-    problem, target = claims.resolve_reference(path, section, doc, kit)
+def section_unit(path: str, section: str, doc: Path, kit: Path, how: str, code: bool = False) -> Unit:
+    """The unit a reference names: a section, or for a backticked name (code) that names a table
+    row, the row and its table's header line (check-claims.py's target_ranges)."""
+    problem, target = claims.resolve_reference(path, section, doc, kit, code)
     if problem:
         raise UsageError(problem)
-    start, end = claims.find_section(target.read_text(encoding="utf-8"), section)
-    return Unit(target, start, end, f"`{path}`, {section}", how)
+    ranges, _ = claims.target_ranges(target.read_text(encoding="utf-8"), section, code)
+    shown = f"`{section}`" if code else section
+    return Unit(target, 0, 0, f"`{path}`, {shown}", how, ranges)
 
 
 def load_units(kit: Path, role: str) -> list:
@@ -191,21 +211,21 @@ def load_units(kit: Path, role: str) -> list:
     units = [Unit(role_file, 0, len(lines), ROLES[role], "role file")]
     listed = []
     try:
-        entries = claims.reads_list(lines)
+        entries = claims.reads_list(lines, required=True)
     except claims.ReadsError as error:
         raise UsageError(error.at(claims.doc_label(role_file, kit)))
     for _, line in entries:
-        for path, section in claims.references(line, role_file, kit):
-            listed.append(section_unit(path, section, role_file, kit, "Reads"))
+        for path, section, code in claims.coded_references(line, role_file, kit):
+            listed.append(section_unit(path, section, role_file, kit, "Reads", code))
     linked = []
     for unit in listed:
         text = unit.path.read_text(encoding="utf-8")
         for index, line in claims.prose_lines(text):
-            if not unit.start <= index < unit.end:
+            if not unit.has(index):
                 continue
-            for path, section in claims.references(line, unit.path, kit):
+            for path, section, code in claims.coded_references(line, unit.path, kit):
                 try:
-                    linked.append(section_unit(path, section, unit.path, kit, f"linked from {unit.label}"))
+                    linked.append(section_unit(path, section, unit.path, kit, f"linked from {unit.label}", code))
                 except UsageError:
                     continue  # check-claims.py reports a broken link; the measure skips it
     kept = []
@@ -423,6 +443,24 @@ def check_caps(kit: Path) -> list:
         problems.append(f"{STANDARD}: no cap table header: no line is `| File | Cap |`")
     if not rows:
         problems.append(f"{STANDARD}: no cap table rows (| `<file>.md` | <cap> |)")
+    return problems
+
+
+def check_cap_rows(kit: Path) -> list:
+    """Return one problem per `.md` file under the kit (outside __pycache__ and dot folders) that has
+    no row in the standard's cap table (#289 C4: every kit doc has a cap)."""
+    standard = kit / STANDARD
+    if not standard.is_file():
+        return [f"{STANDARD}: missing, so no cap table"]
+    named = {m.group(1) for m in map(CAP_ROW.match, standard.read_text(encoding="utf-8").splitlines()) if m}
+    problems = []
+    for doc in sorted(kit.rglob("*.md")):
+        rel = doc.relative_to(kit)
+        if any(part == "__pycache__" or part.startswith(".") for part in rel.parts):
+            continue
+        if rel.as_posix() not in named:
+            problems.append(f"{rel.as_posix()}: no row in the cap table ({STANDARD}, Writing limits); add one "
+                            f"at its size rounded up to the next 100 words")
     return problems
 
 

@@ -2,6 +2,8 @@
 """The kit's settings: one table, and the reader that resolves them from agent-kit.conf
 and, for one issue, from the issue's dump.
 
+Doc: `customizing.md`, What is refused
+
 Run from the project folder (the one holding agent-kit.conf), normally as `make settings`
 (no arguments) or `make settings N=<issue number>` (one argument, the issue number; the
 target first writes .scratch/issue-<n>.json with `make issue-dump`'s recipe).

@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """List the open findings of the findings log by group (issue #200).
 
+Doc: `procedures/formats.md`, Findings log
+
 Run from the project folder as `make findings`, or directly:
     python3 -B <kit>/scripts/findings.py
 It is read-only: it reads agent-kit.conf, `_docs/records/findings/<issue>.json`,

@@ -50,7 +50,7 @@ FIVE_QUESTIONS = [
     "What moved, and were the references updated?",
     "The word and load delta.",
 ]
-PART_HEADINGS = ["Placement", "Direct links", "No repeats within a path", "Measured", "Naming",
+PART_HEADINGS = ["Priorities", "Placement", "Direct links", "No repeats within a path", "Measured", "Naming",
                  "Layered loading", "Doc and script name each other", "Writing limits", "The checklist"]
 
 
@@ -231,10 +231,28 @@ class TierLineTest(unittest.TestCase):
                      "Proposed tier: light, standard or heavy, with a reason"):
             self.assertFalse(tier_line_ok(line), line)
 
+    def test_pm_names_the_column_1_rule_in_the_first_sub_item(self):  # #289 C8, F-287-25
+        lines = read(KIT / "team" / "pm.md").splitlines()
+        first = lines[lines.index(next(l for l in lines if l.startswith("- **Tier line.**"))) + 1]
+        self.assertTrue(first.startswith("  - the line starts at column 1, with no list marker, bold or indent "
+                                         "(`- Proposed tier: heavy` or `**Proposed tier:** heavy` is not read at all), "
+                                         "and the line is exactly `Proposed tier: light`"), first)
+
+    def test_pm_has_the_cap_reset_grooming_line(self):  # #289 C4
+        self.assertIn("When the issue changes a kit doc, write its `Cap reset:` line in Constraints, graded by "
+                      "`procedures/writing-kit-docs.md`, Writing limits; the human confirms it with the groomed body",
+                      read(KIT / "team" / "pm.md"))
+        limits = section(STANDARD, "Writing limits")
+        for needle in ("`Cap reset:` line in its Constraints", "`none`:", "`files: <file>, ...`:", "`all`:",
+                       "changes by 20% or more", "rounded up to the next 100 words",
+                       "a row lowered, or raised without a reason, in a file the line doesn't name is a finding"):
+            self.assertIn(needle, limits)
+
     def test_the_close_script_refuses_what_the_docs_refuse(self):
         self.assertTrue(close_accepts("Proposed tier: heavy"))
         self.assertTrue(close_accepts("Proposed tier: standard"))
-        for line in ("Proposed tier: heavy, unchanged", "Proposed tier: heavy. It adds refusals."):
+        for line in ("Proposed tier: heavy, unchanged", "Proposed tier: heavy. It adds refusals.",
+                     "- Proposed tier: heavy", "**Proposed tier:** heavy", "  Proposed tier: heavy"):  # C8
             with self.subTest(line=line):
                 self.assertFalse(close_accepts(line))
 
@@ -257,8 +275,25 @@ class StandardTest(unittest.TestCase):
         self.assertIn("The Engineer answers five questions in the comment of every doc-changing issue, "
                       "and QA checks them", self.flat)
 
-    def test_word_cap(self):
-        self.assertLessEqual(len(self.text.split()), 1000)
+    def test_word_cap(self):  # #289: the cap is the table's row, raised with its reason, not a second number here
+        caps = {m.group(1): int(m.group(2)) for m in map(dw.CAP_ROW.match, self.text.splitlines()) if m}
+        self.assertLessEqual(len(self.text.split()), caps["procedures/writing-kit-docs.md"])
+
+    def test_priorities_in_the_human_order(self):  # #289 C5
+        priorities = section(STANDARD, "Priorities")
+        order = ["1. **Reachable first:**", "2. **No repeats** within a role's path",
+                 "3. **What a role loads beats file size:**", "4. **Make links cheap, don't remove them:**",
+                 "5. **Word caps last:**"]
+        places = [priorities.find(item) for item in order]
+        self.assertNotIn(-1, places, priorities)
+        self.assertEqual(places, sorted(places))
+        for needle in ("A missed rule costs more than any word count", "a file's word cap is only a proxy for it",
+                       "Don't drop the link or restate the rule", "not a hard limit",
+                       "never `AGENTS.md`, the process or the human"):
+            self.assertIn(needle, priorities)
+        limits = section(STANDARD, "Writing limits")
+        self.assertIn("Caps come last (Priorities)", limits)
+        self.assertNotRegex(limits, r"(?<!not )a hard limit")
 
     def test_it_names_the_checks_and_the_grading(self):
         checks = section(STANDARD, "Checks and grading")
@@ -335,6 +370,8 @@ class FixtureKit(unittest.TestCase):
     """A small kit under .scratch/ with the three role files, a standard and a register."""
 
     REGISTER_HEAD = "# Register\n\n| Source | Repeated at | Readers | Reason |\n|---|---|---|---|\n"
+    # Every role file needs a Reads label (#289 C9); this short list loads only the fixture's Grades.
+    READS = "**Reads** (sections):\n- `customizing.md`, Grades\n\n"
 
     def setUp(self):
         SCRATCH.mkdir(exist_ok=True)
@@ -344,8 +381,8 @@ class FixtureKit(unittest.TestCase):
         self.write("process.md", "# Process\n\n## Tiers\n\nTiers text with five words.\n\n## Other\n\nOther.\n")
         self.write("customizing.md", "# Customizing\n\n## Grades\n\nThe grade words here.\n")
         self.write("team/pm.md", "PM.\n\n**Reads** (sections):\n- `process.md`, Tiers\n\nPM body.\n")
-        self.write("team/software-engineer.md", "Engineer.\n")
-        self.write("team/qa-engineer.md", "QA.\n")
+        self.write("team/software-engineer.md", f"Engineer.\n\n{self.READS}")
+        self.write("team/qa-engineer.md", f"QA.\n\n{self.READS}")
         self.write("procedures/writing-kit-docs.md", "# Standard\n\n| File | Cap |\n|---|---|\n| `team/pm.md` | 100 |\n")
         self.write("procedures/duplication-register.md", self.REGISTER_HEAD)
 
@@ -370,6 +407,22 @@ class CapTest(FixtureKit):
                      "README.md", "CHANGELOG.md", "procedures/writing-kit-docs.md",
                      "procedures/duplication-register.md"):
             self.assertIn(name, caps)
+
+    def test_every_kit_doc_has_a_cap_row(self):  # #289 C4
+        self.assertEqual(dw.check_cap_rows(KIT), [])
+
+    def test_a_kit_doc_with_no_row_is_refused(self):  # #289 C4, refused case
+        problems = dw.check_cap_rows(self.kit)
+        self.assertIn("procedures/duplication-register.md: no row in the cap table", "\n".join(problems))
+        self.assertNotIn("team/pm.md:", "\n".join(problems))
+        self.write("procedures/new.md", "A new doc.\n")
+        self.write("scripts/__pycache__/x.md", "Not a doc.\n")
+        names = [p.split(":")[0] for p in dw.check_cap_rows(self.kit)]
+        self.assertIn("procedures/new.md", names)
+        self.assertNotIn("scripts/__pycache__/x.md", names)
+        self.write("procedures/writing-kit-docs.md", "# Standard\n\n| File | Cap |\n|---|---|\n"
+                   + "".join(f"| `{name}` | 100 |\n" for name in names + ["team/pm.md"]))
+        self.assertEqual(dw.check_cap_rows(self.kit), [])
 
     def test_a_file_one_word_over_its_cap_fails(self):
         self.write("team/pm.md", "word " * 100)
@@ -735,17 +788,17 @@ class RepeatTest(FixtureKit):
         self.assertFalse(dw.registered_pair(row, "pm", two_in_rule))
 
     def test_the_same_sentence_in_two_roles_paths_passes(self):
-        self.write("team/qa-engineer.md", f"QA.\n\n{self.SENTENCE}\n")
+        self.write("team/qa-engineer.md", f"QA.\n\n{self.READS}{self.SENTENCE}\n")
         self.assertEqual(dw.check_repeats(self.kit), [])
 
     def test_a_sentence_twice_in_one_role_file_is_refused(self):  # F-287-2
-        self.write("team/qa-engineer.md", f"QA.\n\n{self.SENTENCE}\n\nLater.\n\n- {self.SENTENCE}\n")
+        self.write("team/qa-engineer.md", f"QA.\n\n{self.READS}{self.SENTENCE}\n\nLater.\n\n- {self.SENTENCE}\n")
         problems = dw.check_repeats(self.kit)
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("qa: repeated in team/qa-engineer.md, 2 times", problems[0])
 
     def test_a_sentence_twice_in_one_paragraph_is_refused(self):  # F-287-2
-        self.write("team/qa-engineer.md", f"QA. {self.SENTENCE} {self.SENTENCE}\n")
+        self.write("team/qa-engineer.md", f"{self.READS}QA. {self.SENTENCE} {self.SENTENCE}\n")
         self.assertEqual(len(dw.check_repeats(self.kit)), 1)
 
     def test_a_sentence_twice_in_one_listed_section_is_refused(self):  # F-287-2
@@ -826,8 +879,8 @@ class DocWordsScriptTest(FixtureKit):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn("agent-kit/customizing.md: 8 -> 10 (+2)", done.stdout)
         self.assertIn("agent-kit/procedures/new.md: 0 -> 3 (+3)", done.stdout)
-        self.assertIn("agent-kit/team/qa-engineer.md: 1 -> 0 (-1)", done.stdout)
-        self.assertIn("total: 9 -> 13 (+4) in 3 file(s)", done.stdout)
+        self.assertIn("agent-kit/team/qa-engineer.md: 6 -> 0 (-6)", done.stdout)  # QA. plus FixtureKit.READS
+        self.assertIn("total: 14 -> 13 (-1) in 3 file(s)", done.stdout)
         self.assertNotIn("process.md", done.stdout)
 
     def test_a_bad_base_or_role_exits_non_zero_with_a_message(self):
@@ -881,6 +934,66 @@ class DocWordsScriptTest(FixtureKit):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn("`process.md`, Tiers (Reads)", done.stdout)
         self.assertIn("`process.md`, Other (Reads)", done.stdout)
+
+    SETTINGS = ("# Customizing\n\n## Grades\n\nThe grade words here.\n\n## Settings\n\n" + "Long intro. " * 100 +
+                "\n\n| Setting | Default |\n|---|---|\n| `GATES` | a b c |\n| `OTHER` | d |\n")
+    HEAD_AND_ROW = len("| Setting | Default |\n| `GATES` | a b c |".split())
+
+    def loaded(self, tiers: str) -> dict:
+        self.write("customizing.md", self.SETTINGS)
+        self.write("process.md", f"# Process\n\n## Tiers\n\n{tiers}\n\n## Other\n\nOther.\n")
+        return {unit.label: unit.words() for unit in dw.load_units(self.kit, "pm")}
+
+    def test_a_row_link_counts_the_row_and_its_header_only(self):  # #289 C6
+        units = self.loaded("Tiers link (`customizing.md`, `GATES`) and (`customizing.md`, Grades).")
+        self.assertEqual(units["`customizing.md`, `GATES`"], self.HEAD_AND_ROW)
+        self.assertEqual(units["`customizing.md`, Grades"], len("## Grades\n\nThe grade words here.".split()))
+        self.assertNotIn("`customizing.md`, Settings", units)
+
+    def test_a_whole_section_link_still_counts_in_full(self):  # #289 C6, must not under-count
+        units = self.loaded("Tiers link (`customizing.md`, `GATES`) and (`customizing.md`, Settings).")
+        settings = dw.claims.section_text(self.SETTINGS, "Settings")
+        self.assertEqual(units["`customizing.md`, Settings"], len(settings.split()))
+        self.assertNotIn("`customizing.md`, `GATES`", units)  # the row lies inside Settings: counted once
+
+    def test_a_row_link_narrows_the_repeat_check_too(self):  # #289 C6: check_repeats reads the same units
+        sentence = "This sentence of more than twelve words sits in the Settings intro and in the role file."
+        self.write("customizing.md", self.SETTINGS.replace("## Settings\n\n", f"## Settings\n\n{sentence} "))
+        self.write("process.md", "# Process\n\n## Tiers\n\nSee (`customizing.md`, `GATES`).\n")
+        self.write("team/pm.md", f"PM.\n\n**Reads** (sections):\n- `process.md`, Tiers\n\n{sentence}\n")
+        self.assertEqual(dw.check_repeats(self.kit), [])
+        self.write("process.md", "# Process\n\n## Tiers\n\nSee (`customizing.md`, Settings).\n")
+        self.assertEqual(len(dw.check_repeats(self.kit)), 1)
+
+    def test_a_row_reads_entry_matching_nothing_or_two_targets_exits_2(self):  # #289 C6, refused cases
+        self.write("customizing.md", self.SETTINGS + "\n| Setting | Note |\n|---|---|\n| `OTHER` | again |\n")
+        for name, needle in (("NOPE", "no heading, bold label, Lifecycle step or table row called NOPE"),
+                             ("OTHER", "`OTHER` matches 2 targets")):
+            with self.subTest(name=name):
+                self.write("team/pm.md", f"PM.\n\n**Reads** (sections):\n- `customizing.md`, `{name}`\n")
+                done = self.run_script("--role=pm")
+                self.assertEqual(done.returncode, 2, done.stdout)
+                self.assertIn(needle, done.stderr)
+                self.assertEqual(done.stdout, "")
+
+    def test_a_label_written_another_way_or_missing_exits_2(self):  # #289 C9
+        for text, needle in (("PM.\n\n  **Reads** (sections):\n- `process.md`, Tiers\n",
+                              "agent-kit/team/pm.md:3: a line holding `**Reads` that is not the Reads label"),
+                             ("PM.\n\n- **Reads** (sections):\n- `process.md`, Tiers\n",
+                              "agent-kit/team/pm.md:3: a line holding `**Reads`"),
+                             ("PM.\n\n**Reads:** sections\n- `process.md`, Tiers\n",
+                              "agent-kit/team/pm.md:3: a line holding `**Reads`"),
+                             ("PM.\n\nNo list.\n", "agent-kit/team/pm.md: no Reads label")):
+            with self.subTest(text=text):
+                self.write("team/pm.md", text)
+                done = self.run_script("--role=pm")
+                self.assertEqual(done.returncode, 2, done.stdout)
+                self.assertIn(needle, done.stderr)
+                self.assertEqual(done.stdout, "")
+                problems = dw.check_repeats(self.kit)
+                self.assertEqual(len(problems), 1, problems)
+                self.assertTrue(problems[0].startswith("pm: "), problems[0])
+                self.assertNotIn("repeated in", problems[0])
 
     def test_an_unresolved_reads_entry_exits_2(self):
         self.write("team/pm.md", "PM.\n\n**Reads** (sections):\n- `process.md`, Nope\n")

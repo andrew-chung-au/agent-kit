@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Post one comment on a GitHub issue from a text file, after checking every input.
+# Doc: `process.md`, Issue comments
 # Run through the make target, from the project folder:
 #     make issue-comment N=<issue number> FILE=.scratch/<name>.md
 # or directly: bash _docs/agent-kit/scripts/issue-comment.sh <number> .scratch/<name>.md

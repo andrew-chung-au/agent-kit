@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Compare the kit folder with its MANIFEST.sha256: is this kit pristine or a derivative?
 
+Doc: `procedures/kit-import.md`, Manifest
+
 Run from the project folder (the one holding agent-kit.conf), normally as `make kit-check`:
     python3 -B _docs/agent-kit/scripts/kit-check.py
 

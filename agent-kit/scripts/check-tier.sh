@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Escalation check for the tiers (process.md, Tiers). Run from the project folder,
 # normally as `make tier-check TIER=<light|standard|heavy> [BASE=<commit>]`.
+# Doc: `process.md`, When Light stops being Light
 # TIER=light passes only when every changed path matches LIGHT_ALLOWED (agent-kit.conf;
 # unset or empty means nothing qualifies), no changed path is on the fixed escalation
 # list, and the changed lines total at most LIGHT_MAX_LINES (default 20).

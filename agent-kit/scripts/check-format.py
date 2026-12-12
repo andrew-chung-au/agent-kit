@@ -2,6 +2,8 @@
 """Check the fixed fields of a role return, a finding, a QA comment or a message to the
 human (issue #198). It checks shape, not truth.
 
+Doc: `procedures/formats.md`, The line rule
+
 Run from the project folder as
     make check-format KIND=<return|finding|qa|message> FILE=.scratch/<name> [N=<issue number>]
 or directly: python3 -B <kit>/scripts/check-format.py KIND FILE [N]. N is required for

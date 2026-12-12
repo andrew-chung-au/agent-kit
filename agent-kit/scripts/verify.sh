@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Verification gate: tests, optional lint and type checks, whitespace, and weakened-test detection.
 # Run from the project folder, normally as `make verify [BASE=<commit>]`.
+# Doc: `procedures/verify.md`, Verify a change
 # BASE defaults to the merge base with the main branch, then the branch's upstream,
 # then HEAD; the base and the reason are printed. An explicit BASE still wins.
 # Untracked, non-ignored files are checked as new files: a whitespace error in one fails,
