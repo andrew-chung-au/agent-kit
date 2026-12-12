@@ -38,6 +38,7 @@ Issues filed after the 21 above, each placed by the human (`process.md`, Backlog
 | issue #256 (`make verify` with an unborn HEAD) | Immediately after #223, before #228 and #213 | #223 landed | PM recommendation, 2026-12-03 |
 | issue #255 (stop hook skips verify after a push) | After #256, before #228 and #213 | #223 landed | PM recommendation, 2026-12-03 |
 | issue #254 (`tier-check` base after a push) | After #255, before #228 and #213 | #223 landed | PM recommendation, 2026-12-03 |
+| issue #192 (install-guide wording slips and the pin on the `make kit-check` report words) | Before #211 (core-list order 16, 09a) | #211 edits `agent-kit/install-and-upgrade.md` and `README.md`, the same two files, so #192 is the small one that must land first | The human, 2026-12-12 ("do it before the 1.11 agent reaches #211") |
 
 Not in the order: issue #238 (V2: evaluate adapting T3 Code with the agent kit), a long-term idea parked until 1.11 has landed. The human, 2026-11-23.
 
