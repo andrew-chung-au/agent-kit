@@ -266,6 +266,76 @@ class OptionalRuleTest(unittest.TestCase):
         self.assertIn("not checked here", done.stdout)
 
 
+class ReadmeReportSentenceTest(unittest.TestCase):
+    """The README's `make kit-check` sentence names every report status the map can print (#192).
+
+    The status words are not written down here: each is derived by running the real scanner
+    over four fixture files (identical, allowed to differ, differing, absent) and reading the
+    line `kit_map.report_lines` prints for it.
+    """
+
+    def setUp(self):
+        self.root = scratch_dir("report-words-")
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        self.kit, self.repo = self.root / "kit", self.root / "repo"
+        self.kit.mkdir()
+        (self.repo / "out").mkdir(parents=True)
+        (self.kit / "installed-files.txt").write_text(
+            "identical.txt | out/identical.txt | repo | none\n"
+            "allowed.txt | out/allowed.txt | repo | prefix:editable\n"
+            "differing.txt | out/differing.txt | repo | none\n"
+            "absent.txt | out/absent.txt | repo | none\n", encoding="utf-8")
+        self.write_kit("identical.txt", "same\n")
+        self.write_kit("allowed.txt", "same\neditable: kit\n")
+        self.write_kit("differing.txt", "same\n")
+        self.write_kit("absent.txt", "same\n")
+        self.write_repo("identical.txt", "same\n")
+        self.write_repo("allowed.txt", "same\neditable: project\n")
+        self.write_repo("differing.txt", "changed\n")
+        # out/absent.txt is absent.
+
+    def write_kit(self, name, text):
+        (self.kit / name).write_text(text, encoding="utf-8")
+
+    def write_repo(self, name, text):
+        (self.repo / "out" / name).write_text(text, encoding="utf-8")
+
+    def statuses(self):
+        """The status word of each fixture's report line, with no list of the words."""
+        reports = kit_map.scan_installed(self.kit, self.repo)
+        found = []
+        for report, line in zip(reports, kit_map.report_lines(reports)):
+            suffix = " " + report.install
+            self.assertTrue(line.endswith(suffix), line)
+            found.append(line[: -len(suffix)])
+        return found
+
+    def sentence(self):
+        for line in (KIT / "README.md").read_text(encoding="utf-8").splitlines():
+            if "`make kit-check` reads the map" in line:
+                return line
+        self.fail('the `make kit-check` report sentence is missing from agent-kit/README.md')
+
+    def missing(self, text, statuses):
+        return [word for word in statuses if word not in text]
+
+    def test_the_fixtures_cover_a_distinct_status_each(self):
+        statuses = self.statuses()
+        self.assertEqual(len(statuses), 4, statuses)
+        self.assertEqual(len(set(statuses)), 4, statuses)
+
+    def test_the_readme_report_sentence_names_every_status(self):
+        self.assertEqual(self.missing(self.sentence(), self.statuses()), [])
+
+    def test_removing_any_one_status_makes_the_check_fail(self):
+        statuses, sentence = self.statuses(), self.sentence()
+        self.assertEqual(self.missing(sentence, statuses), [])
+        for word in statuses:
+            with self.subTest(status=word):
+                edited = sentence.replace(word, "", 1)
+                self.assertEqual(self.missing(edited, statuses), [word])
+
+
 class DocsTest(unittest.TestCase):
     def flat(self, *parts):
         return " ".join(KIT.joinpath(*parts).read_text(encoding="utf-8").split())

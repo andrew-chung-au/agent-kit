@@ -215,13 +215,13 @@ Create an empty repository on GitHub first, with one commit (for example a READM
 
    Expect the same output as situation 1, step 2.
 
-4. **Continue with situation 1, steps 3 to 9.** The repository already has code, so the sandbox clone already holds it. If the repo already has git hooks, `make hooks` stops at the first one that is not a Git LFS hook so you can merge it by hand; you see that in step 5.
+4. **Continue with situation 1, steps 3 to the end.** The repository already has code, so the sandbox clone already holds it. If the repo already has git hooks, `make hooks` stops at the first one that is not a Git LFS hook so you can merge it by hand; you see that in step 5.
 
 ## Situation 3: existing repo with a kit but no dev container, local sandbox
 
 You need the sandbox (situation 2) and a current kit (situation 4 or 5).
 
-1. **Do situation 2, steps 1 to 3.** In step 3's output expect `kept .../_docs/agent-kit (differs from the kit; yours is left alone ...)`. That is correct: the script never overwrites your kit. It still writes `.devcontainer/` and `.github/workflows/verify.yml` where they are missing.
+1. **Do situation 2, steps 1 to 3.** In step 3's output, either line is correct: `kept .../_docs/agent-kit (differs from the kit; ...)` when the existing kit differs from the kit clone, and `ok    .../_docs/agent-kit matches the kit` when it is byte-identical. The script never overwrites your kit. It still writes `.devcontainer/` and `.github/workflows/verify.yml` where they are missing.
 2. **Do situation 1, steps 3 to 6** (edit identity, commit and push from the CLEAN CLONE, open the SANDBOX WINDOW in the container, `git pull`).
 3. **Upgrade the kit** with situation 4 (project already at 1.10 or later) or situation 5 (older than 1.10).
 
@@ -284,7 +284,15 @@ You need the sandbox (situation 2) and a current kit (situation 4 or 5).
    chmod +x ~/.agent-hooks/pre-push .git/hooks/pre-push
    ```
 
-   Expect no output. Repeat the last two lines' second copy in each other clean clone.
+   Expect no output. The shared `~/.agent-hooks/pre-push` is already in place, so each other clean clone needs only its own copy and the executable bit:
+
+   ```
+   # CLEAN CLONE
+   cp _docs/agent-kit/environments/local-sandbox/pre-push .git/hooks/pre-push
+   chmod +x .git/hooks/pre-push
+   ```
+
+   Expect no output.
 
 8. **Check whether `.devcontainer/` changed.** In the CLEAN CLONE open `_docs/agent-kit/CHANGELOG.md` and read "Installed files to recopy from a clean clone" under the new version. If it lists `.devcontainer/` or the CI workflow, do situation 6.
 
