@@ -27,8 +27,9 @@ A word is what `wc -w` counts: a run of characters between whitespace.
   table row whose first cell is `NAME` and its table's header line; a link to a heading
   or bold label still counts that whole section. A unit already inside another counted
   one (the role file, a larger section, or a section holding a linked row) is not counted
-  again. A Reads entry that does not resolve exits 2 (a row name matching no target, or
-  two, included), and so does a Reads list that check 4 refuses (a line that is not a
+  again, and two row links into one table count its header line once, with the first
+  (F-289-4). A Reads entry that does not resolve exits 2 (a row name matching no target,
+  or two, included), and so does a Reads list that check 4 refuses (a line that is not a
   one-line `- ` entry, a label with no entry, a second `**Reads**` label, a line holding
   `**Reads` that is not the column-1 label, a role file with no label): it prints check
   4's `file:line` (or `file`) message and no partial load. `AGENTS.md` in the
@@ -183,6 +184,16 @@ class Unit:
             any(o_start <= start and end <= o_end for o_start, o_end in other.ranges)
             for start, end in self.ranges)
 
+    def drop_held(self, earlier: list) -> bool:
+        """Remove each line range that lies inside a range of a unit in earlier (F-289-4: two row
+        links into one table hold the same header line, counted with the first only). Return True
+        when a range is left."""
+        self.ranges = [(start, end) for start, end in self.ranges
+                       if not any(Unit(self.path, start, end, "", "").within(other) for other in earlier)]
+        if self.ranges:
+            self.start, self.end = self.ranges[0][0], self.ranges[-1][1]
+        return bool(self.ranges)
+
     def overlaps(self, other: "Unit") -> bool:
         """True when the two units share a line: the same section, one inside the other, or crossing."""
         return self.path.resolve() == other.path.resolve() and any(
@@ -234,7 +245,11 @@ def load_units(kit: Path, role: str) -> list:
             continue
         kept = [other for other in kept if not other.within(unit)] + [unit]
     order = units + listed + linked
-    return sorted(kept, key=order.index)
+    counted = []
+    for unit in sorted(kept, key=order.index):
+        if unit.drop_held(counted):
+            counted.append(unit)
+    return counted
 
 
 def role_report(kit: Path, role: str, project: Path) -> list:

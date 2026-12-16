@@ -956,6 +956,24 @@ class DocWordsScriptTest(FixtureKit):
         self.assertEqual(units["`customizing.md`, Settings"], len(settings.split()))
         self.assertNotIn("`customizing.md`, `GATES`", units)  # the row lies inside Settings: counted once
 
+    def test_two_row_links_into_one_table_count_its_header_once(self):  # F-289-4
+        units = self.loaded("Tiers link (`customizing.md`, `GATES`) and (`customizing.md`, `OTHER`).")
+        self.assertEqual(units["`customizing.md`, `GATES`"], self.HEAD_AND_ROW)
+        self.assertEqual(units["`customizing.md`, `OTHER`"], len("| `OTHER` | d |".split()))
+
+    def test_a_long_header_shared_by_two_row_links_is_no_repeat(self):  # F-289-4, QA's qa289b_probe2
+        head = "| Setting name in the kit | Default value and what it changes for every role |"
+        self.write("customizing.md", self.SETTINGS.replace("| Setting | Default |", head))
+        self.write("process.md", "# Process\n\n## Tiers\n\nSee (`customizing.md`, `GATES`), (`customizing.md`, `OTHER`).\n")
+        self.write("team/pm.md", "PM.\n\n**Reads** (sections):\n- `process.md`, Tiers\n")
+        self.assertGreaterEqual(len(head.replace("|", " ").split()), 12)
+        self.assertEqual(dw.check_repeats(self.kit), [])
+        units = {unit.label: unit.words() for unit in dw.load_units(self.kit, "pm")}
+        self.assertEqual(units["`customizing.md`, `OTHER`"], len("| `OTHER` | d |".split()))
+        self.write("process.md", "# Process\n\n## Tiers\n\nSee (`customizing.md`, `GATES`).\n\n"
+                                 f"{head.replace('|', ' ').strip()}\n")
+        self.assertEqual(len(dw.check_repeats(self.kit)), 1)  # a real second copy is still refused
+
     def test_a_row_link_narrows_the_repeat_check_too(self):  # #289 C6: check_repeats reads the same units
         sentence = "This sentence of more than twelve words sits in the Settings intro and in the role file."
         self.write("customizing.md", self.SETTINGS.replace("## Settings\n\n", f"## Settings\n\n{sentence} "))
