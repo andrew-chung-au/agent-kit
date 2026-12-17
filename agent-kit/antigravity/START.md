@@ -57,7 +57,15 @@ The documented configuration in `~/.gemini/antigravity-cli/settings.json`:
       "command(sha256sum)",
       "command(gh issue view)",
       "command(gh issue list)",
-      "command(gh run list)"
+      "command(gh run list)",
+      "write_file(.scratch)",
+      "write_file(_docs/records)",
+      "write_file(_session-summaries)",
+      "write_file(tests)",
+      "write_file(e2e)",
+      "write_file(_docs/agent-kit/README.md)",
+      "write_file(_docs/agent-kit/CHANGELOG.md)",
+      "write_file(_docs/agent-kit/releasing.md)"
     ],
     "ask": [
       "command(gh issue create)",
@@ -69,7 +77,20 @@ The documented configuration in `~/.gemini/antigravity-cli/settings.json`:
       "command(make -)",
       "command(make SHELL=)",
       "command(make .SHELLFLAGS=)",
-      "command(make MAKEFILES=)"
+      "command(make MAKEFILES=)",
+      "write_file(AGENTS.md)",
+      "write_file(CLAUDE.md)",
+      "write_file(agent-kit.conf)",
+      "write_file(_docs/specs.md)",
+      "write_file(Makefile)",
+      "write_file(.claude)",
+      "write_file(opencode.json)",
+      "write_file(.opencode)",
+      "write_file(.codebuddy)",
+      "write_file(.kiro)",
+      "write_file(.agents)",
+      "write_file(.githooks)",
+      "write_file(.github)"
     ],
     "deny": [
       "read_file(.env)",
@@ -90,6 +111,7 @@ The documented configuration in `~/.gemini/antigravity-cli/settings.json`:
 - **`make`:** `command(make)` allows the project's targets; `command(make -)`, `command(make SHELL=)`, `command(make .SHELLFLAGS=)` and `command(make MAKEFILES=)` ask for a leading option and a leading `SHELL=`, `.SHELLFLAGS=` or `MAKEFILES=` assignment. The leading forms are an attempt until the C10 check measures them, not a proved match. A post-target option runs without a prompt because a token prefix cannot match there; the shared guard follow-up covers it. The `$` case needs no rule, because the token-prefix fallback already asks.
 - **Deny beats ask, and ask beats allow.** A deny rule is a hard stop with no approval path.
 - **A `read_file` deny also denies writing that path**, so one rule per dotenv name covers both reading and writing it. `read_file` and `write_file` targets are absolute paths, folders, or paths relative to a workspace root, and a folder grants its whole tree.
+- **Edit classes (#226).** `write_file` allows the prompt-free classes: the disposable work area (`.scratch`), the work's own records (`_docs/records`, `_session-summaries`), the test folders (`tests`, `e2e`), and the kit's release prose (`_docs/agent-kit/README.md`, `_docs/agent-kit/CHANGELOG.md`, `_docs/agent-kit/releasing.md`). The top-level config files and every tool settings path ask explicitly; every other write, including the rest of the kit folder, asks by default. Antigravity has no glob or wildcard in a `write_file` target, so the `TEST_FILES` globs (`*test_*.py`, `*_test.py`, `*conftest.py`, `*.test.*`, `*.spec.*`) are a recorded gap: an edit to a root-level test file asks. A `read_file` deny still refuses writing a dotenv file. The full class list is in `_docs/agent-kit/permissions.md`.
 - **Push (#257).** `command(git push)` asks, and the token-prefix denies refuse `--force`, `-f`, `--delete`, `--tags` and a push of the default branch (change `main` if yours differs). The exact check is the shared guard, through the adapter: it lets a push through only with `AGENT_KIT_PUSH=1`, an environment marker (`CLAUDE_CODE_REMOTE=true`, `CODESPACES=true` or `AGENT_KIT_SANDBOX=1`) and the plain `git push -u origin <current issue branch>`, and refuses `gh pr merge` and a `gh api` `/merge` path at any setting. Set `AGENT_KIT_PUSH=1` in the environment `agy` starts from (the sandbox's `containerEnv`); a token prefix can't see an option after the branch, which the guard refuses. When the guard passes, the adapter emits `allow`; whether that skips this ask is recorded by the human task of #257. If you upgrade from a kit whose block denied `command(git push)`, replace that deny with these rules by hand: the file is yours, on your machine.
 - **Known gap:** a token that can push can also merge its own pull request through the API. No repository rule can stop that; the guard's merge refusal, the ask on `gh api` and your review do (`environments.md`).
 - **These rules catch routine prompts.** They are not a security boundary; the git guard hook, git hooks, the token's permissions, the repository's rulesets and your review are.

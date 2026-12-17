@@ -90,14 +90,46 @@ def rule_body(rule: str, tool: str):
     return None
 
 
+def path_matches(pattern: str, path: str) -> bool:
+    """Claude Code / CodeBuddy / Kiro path match: `*` stays in one segment, `**` crosses
+    folders, `/` anchors to the project root, and a pattern without `/` matches a
+    basename at any depth."""
+    path = path.lstrip("/")
+    anchored = pattern.startswith("/")
+    if anchored:
+        pattern = pattern[1:]
+    basename_anywhere = not anchored and "/" not in pattern
+
+    def segment(part: str) -> str:
+        out, i = "", 0
+        while i < len(part):
+            if part.startswith("**", i):
+                out += ".*"
+                i += 2
+            elif part[i] == "*":
+                out += "[^/]*"
+                i += 1
+            elif part[i] == "?":
+                out += "[^/]"
+                i += 1
+            else:
+                out += re.escape(part[i])
+                i += 1
+        return out
+
+    regex = "/".join(segment(part) for part in pattern.split("/"))
+    if basename_anywhere:
+        regex = "(?:.*/)?" + regex
+    return re.fullmatch(regex, path) is not None
+
+
 def claude_matches(rule: str, tool: str, value: str) -> bool:
     body = rule_body(rule, tool)
     if body is None:
         return False
     if tool == "Bash":
         return wildcard(body, value)
-    name = value.rsplit("/", 1)[-1]
-    return "/" not in body and fnmatch.fnmatchcase(name, body) and "/" not in name
+    return path_matches(body, value)
 
 
 def claude_decision(tool: str, value: str) -> str:
@@ -121,9 +153,11 @@ def codebuddy_matches(rule: str, tool: str, value: str) -> bool:
     body = rule_body(rule, tool)
     if body is None:
         return False
-    if not body.endswith(":*"):
-        return body == value
-    return value.startswith(body[:-2])
+    if tool == "Bash":
+        if not body.endswith(":*"):
+            return body == value
+        return value.startswith(body[:-2])
+    return path_matches(body, value)
 
 
 def codebuddy_decision(tool: str, value: str) -> str:
@@ -176,6 +210,17 @@ def kiro_decision(rules: list, command: str) -> str:
     matched = {rule["effect"] for rule in rules
                if rule.get("capability") == "shell"
                and any(wildcard(pattern, command) for pattern in rule.get("match", []))}
+    for decision in ("deny", "ask", "allow"):
+        if decision in matched:
+            return decision
+    return "ask"
+
+
+def kiro_fs_decision(rules: list, path: str) -> str:
+    """Kiro fs_write: `*` is one segment, `**` crosses folders, deny > ask > allow; default ask."""
+    matched = {rule["effect"] for rule in rules
+               if rule.get("capability") == "fs_write"
+               and any(path_matches(pattern, path) for pattern in rule.get("match", []))}
     for decision in ("deny", "ask", "allow"):
         if decision in matched:
             return decision
@@ -535,7 +580,8 @@ class BashTemplateOrderTest(unittest.TestCase):
         keys = list(edit)
         for key in EDIT_ASKS:
             self.assertEqual(edit[key], "ask", key)
-            self.assertGreater(keys.index(key), keys.index("*.env.example"), key)
+            self.assertLess(keys.index(key), keys.index("*.env"), key)
+        self.assertLess(keys.index("*.env.*"), keys.index("*.env.example"))
 
 
 class BashTemplateDecisionTest(unittest.TestCase):
@@ -1097,9 +1143,10 @@ class KiroMakeRulesTest(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertEqual(kiro_decision(KIRO_RULES, command), "ask", command)
 
-    def test_kiro_fragment_and_profile_agree(self):
-        self.assertEqual(KIRO_RULES, KIRO_PROFILE_RULES)
-        self.assertEqual([rule["match"] for rule in KIRO_RULES],
+    def test_kiro_fragment_and_profile_agree_on_shell_rules(self):
+        shell_rules = [rule for rule in KIRO_RULES if rule["capability"] == "shell"]
+        self.assertEqual(shell_rules, KIRO_PROFILE_RULES)
+        self.assertEqual([rule["match"] for rule in shell_rules],
                          [["make *"], ["make -*"], ["make * -*"], ["make *$*"],
                           ["make *SHELL=*"], ["make *.SHELLFLAGS=*"], ["make *MAKEFILES=*"],
                           NARROW_PUSH_DENIES])
@@ -1342,6 +1389,399 @@ class PushPermissionsTest(unittest.TestCase):
         for rule in ("command(git push --force)", "command(git push -f)", "command(git push --delete)",
                      "command(git push --tags)", "command(git push origin main)"):
             self.assertIn(rule, block["deny"])
+
+
+# ---- Issue #226: one edit class list for every layer ------------------------------
+
+def antigravity_target_matches(target: str, path: str) -> bool:
+    target = target.lstrip("/")
+    path = path.lstrip("/")
+    if path == target or path.startswith(target.rstrip("/") + "/"):
+        return True
+    if "*" in target or "?" in target:
+        return path_matches(target, path)
+    return False
+
+
+def antigravity_edit_decision(block: dict, path: str) -> str:
+    """Antigravity: write_file rules, plus read_file denies (a read deny also denies writes);
+    a folder target grants its tree; deny > ask > allow; no match asks."""
+    for decision in ("deny", "ask", "allow"):
+        for rule in block.get(decision, []):
+            if rule.startswith("write_file(") or (decision == "deny" and rule.startswith("read_file(")):
+                target = rule[rule.index("(") + 1:-1]
+                if antigravity_target_matches(target, path):
+                    return decision
+    return "ask"
+
+
+def repo_opencode_edit_decision(permission: dict, value: str) -> str:
+    decision = "ask"
+    for pattern, action in permission["edit"].items():
+        if wildcard(pattern, value):
+            decision = action
+    return decision
+
+
+def claude_edit_rules(permissions: dict) -> list:
+    return [(rule, decision) for decision in ("allow", "ask", "deny")
+            for rule in permissions.get(decision, [])
+            if rule.startswith(("Edit(", "Write("))]
+
+
+def antigravity_edit_rules(block: dict) -> list:
+    return [(rule, decision) for decision in ("allow", "ask", "deny")
+            for rule in block.get(decision, [])
+            if rule.startswith(("write_file(", "read_file("))]
+
+
+def kiro_edit_rules(rules: list) -> list:
+    return [(f"fs_write: {', '.join(rule['match'])}", rule["effect"])
+            for rule in rules if rule["capability"] == "fs_write"]
+
+
+def parse_permissions_page(text: str) -> dict:
+    sections, current = {}, None
+    for line in text.splitlines():
+        if line.startswith("### "):
+            current = line[4:].strip()
+            sections[current] = []
+        elif current is not None and line.startswith("| `"):
+            cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+            if len(cells) != 3:
+                raise AssertionError(f"malformed permissions row: {line!r}")
+            rule = cells[0]
+            if not (rule.startswith("`") and rule.endswith("`")):
+                raise AssertionError(f"rule cell is not one code span: {line!r}")
+            sections[current].append((rule[1:-1], cells[1], cells[2]))
+    return sections
+
+
+PERMISSIONS_PAGE = (KIT / "permissions.md").read_text(encoding="utf-8")
+
+
+class PermissionsInventoryTest(unittest.TestCase):
+    """C1: permissions.md lists every edit-class rule in each named file, no more, no fewer."""
+
+    def expected_sections(self) -> dict:
+        return {
+            "Claude Code template": claude_edit_rules(CLAUDE),
+            "This repo's Claude Code copy": claude_edit_rules(REPO_CLAUDE),
+            "OpenCode template": list(OPENCODE["edit"].items()),
+            "This repo's OpenCode copy": list(REPO_OPENCODE["edit"].items()),
+            "CodeBuddy template": claude_edit_rules(CODEBUDDY),
+            "Kiro fragment": kiro_edit_rules(KIRO_RULES),
+            "Antigravity documented global block": antigravity_edit_rules(antigravity_block()),
+        }
+
+    def test_the_inventory_lists_every_edit_rule_per_layer(self):
+        sections = parse_permissions_page(PERMISSIONS_PAGE)
+        expected = self.expected_sections()
+        self.assertEqual(set(sections), set(expected))
+        for name, rules in expected.items():
+            with self.subTest(layer=name):
+                rows = sections[name]
+                self.assertEqual(len(rows), len(rules), name)
+                self.assertEqual(len({rule for rule, _, _ in rows}), len(rows), "duplicate row")
+                self.assertEqual(sorted((rule, cls.split(":", 1)[0]) for rule, cls, _ in rows),
+                                 sorted(rules), name)
+                for rule, decision in rules:
+                    row = next(row for row in rows if row[0] == rule)
+                    self.assertTrue(row[1].startswith(decision + ":"), (rule, row[1]))
+                    self.assertTrue(row[2].strip(), f"missing why for {rule}")
+
+    def test_the_inventory_sections_name_the_seven_named_files(self):
+        sections = parse_permissions_page(PERMISSIONS_PAGE)
+        self.assertEqual(len(sections), 7)
+        for name, source in (
+                ("Claude Code template", "agent-kit/claude-code/settings.json"),
+                ("This repo's Claude Code copy", ".claude/settings.json"),
+                ("OpenCode template", "agent-kit/opencode/opencode.json"),
+                ("This repo's OpenCode copy", "opencode.json"),
+                ("CodeBuddy template", "agent-kit/codebuddy/settings.json"),
+                ("Kiro fragment", "agent-kit/kiro/permissions.yaml"),
+                ("Antigravity documented global block", "agent-kit/antigravity/START.md")):
+            start = PERMISSIONS_PAGE.index(f"### {name}")
+            block = PERMISSIONS_PAGE[start:start + 400]
+            self.assertIn(f"`{source}`", block, name)
+
+    def test_removing_a_row_from_the_page_is_noticed(self):
+        trimmed = "\n".join(line for line in PERMISSIONS_PAGE.splitlines()
+                            if not line.startswith("| `Edit(/AGENTS.md)`"))
+        sections = parse_permissions_page(trimmed)
+        rows = sections["Claude Code template"]
+        self.assertNotIn("Edit(/AGENTS.md)", [rule for rule, _, _ in rows])
+        self.assertNotEqual(sorted((rule, cls.split(":", 1)[0]) for rule, cls, _ in rows),
+                            sorted(claude_edit_rules(CLAUDE)))
+
+
+class RefusedEditClassTest(unittest.TestCase):
+    """C6: named cases. Editing each protected path asks; each deny keeps refusing."""
+
+    def all_decisions(self, template_path: str, repo_path: str) -> dict:
+        return {
+            "claude-template": claude_decision("Edit", template_path),
+            "claude-repo": claude_decision_from(REPO_CLAUDE, "Edit", repo_path),
+            "codebuddy": codebuddy_decision("Edit", template_path),
+            "opencode-template": opencode_decision("edit", template_path),
+            "opencode-repo": repo_opencode_edit_decision(REPO_OPENCODE, repo_path),
+            "kiro": kiro_fs_decision(KIRO_RULES, template_path),
+            "antigravity": antigravity_edit_decision(antigravity_block(), template_path),
+        }
+
+    def test_editing_agents_md_asks(self):
+        self.assertEqual(set(self.all_decisions("AGENTS.md", "AGENTS.md").values()), {"ask"})
+        self.assertIn("Edit(/AGENTS.md)", CLAUDE["ask"])
+        self.assertIn("Edit(/AGENTS.md)", REPO_CLAUDE["ask"])
+        self.assertIn("Edit(AGENTS.md)", CODEBUDDY["ask"])
+        self.assertEqual(OPENCODE["edit"]["AGENTS.md"], "ask")
+        self.assertEqual(REPO_OPENCODE["edit"]["AGENTS.md"], "ask")
+        self.assertIn("AGENTS.md", [g for rule in KIRO_RULES
+                                    if rule["capability"] == "fs_write" and rule["effect"] == "ask"
+                                    for g in rule["match"]])
+        self.assertIn("write_file(AGENTS.md)", antigravity_block()["ask"])
+
+    def test_editing_agent_kit_conf_asks(self):
+        self.assertEqual(set(self.all_decisions("agent-kit.conf", "agent-kit.conf").values()), {"ask"})
+        self.assertIn("Edit(/agent-kit.conf)", CLAUDE["ask"])
+        self.assertIn("Edit(/agent-kit.conf)", REPO_CLAUDE["ask"])
+        self.assertIn("Edit(agent-kit.conf)", CODEBUDDY["ask"])
+        self.assertEqual(OPENCODE["edit"]["agent-kit.conf"], "ask")
+        self.assertEqual(REPO_OPENCODE["edit"]["agent-kit.conf"], "ask")
+        self.assertIn("agent-kit.conf", [g for rule in KIRO_RULES
+                                         if rule["capability"] == "fs_write" and rule["effect"] == "ask"
+                                         for g in rule["match"]])
+        self.assertIn("write_file(agent-kit.conf)", antigravity_block()["ask"])
+
+    def test_editing_specs_asks(self):
+        self.assertEqual(set(self.all_decisions("_docs/specs.md", "_docs/specs.md").values()), {"ask"})
+        self.assertIn("Edit(/_docs/specs.md)", CLAUDE["ask"])
+        self.assertIn("Edit(/_docs/specs.md)", REPO_CLAUDE["ask"])
+        self.assertIn("Edit(_docs/specs.md)", CODEBUDDY["ask"])
+        self.assertEqual(OPENCODE["edit"]["_docs/specs.md"], "ask")
+        self.assertEqual(REPO_OPENCODE["edit"]["_docs/specs.md"], "ask")
+        self.assertIn("_docs/specs.md", [g for rule in KIRO_RULES
+                                         if rule["capability"] == "fs_write" and rule["effect"] == "ask"
+                                         for g in rule["match"]])
+        self.assertIn("write_file(_docs/specs.md)", antigravity_block()["ask"])
+
+    def test_editing_a_role_file_asks(self):
+        decisions = self.all_decisions("_docs/agent-kit/team/pm.md", "agent-kit/team/pm.md")
+        self.assertEqual(set(decisions.values()), {"ask"}, decisions)
+        self.assertIn("Edit(/_docs/agent-kit/team/**)", CLAUDE["ask"])
+        self.assertIn("Edit(/agent-kit/team/**)", REPO_CLAUDE["ask"])
+        self.assertIn("Edit(_docs/agent-kit/team/**)", CODEBUDDY["ask"])
+        self.assertEqual(OPENCODE["edit"]["_docs/agent-kit/*"], "ask")
+        self.assertEqual(REPO_OPENCODE["edit"]["agent-kit/*"], "ask")
+        self.assertIn("_docs/agent-kit/team/**", [g for rule in KIRO_RULES
+                                                  if rule["capability"] == "fs_write"
+                                                  and rule["effect"] == "ask"
+                                                  for g in rule["match"]])
+
+    def test_editing_verify_sh_asks(self):
+        decisions = self.all_decisions("_docs/agent-kit/scripts/verify.sh",
+                                       "agent-kit/scripts/verify.sh")
+        self.assertEqual(set(decisions.values()), {"ask"}, decisions)
+        self.assertIn("Edit(/_docs/agent-kit/scripts/**)", CLAUDE["ask"])
+        self.assertIn("Edit(/agent-kit/scripts/**)", REPO_CLAUDE["ask"])
+        self.assertIn("Edit(_docs/agent-kit/scripts/**)", CODEBUDDY["ask"])
+        self.assertEqual(OPENCODE["edit"]["_docs/agent-kit/*"], "ask")
+        self.assertEqual(REPO_OPENCODE["edit"]["agent-kit/*"], "ask")
+        self.assertIn("_docs/agent-kit/scripts/**",
+                      [g for rule in KIRO_RULES
+                       if rule["capability"] == "fs_write" and rule["effect"] == "ask"
+                       for g in rule["match"]])
+
+    def test_editing_a_tool_settings_file_asks(self):
+        for path in ("opencode.json", ".claude/settings.json", ".codebuddy/settings.json",
+                     ".kiro/agents/kit.json", ".githooks/pre-commit"):
+            with self.subTest(path=path):
+                decisions = self.all_decisions(path, path)
+                self.assertEqual(set(decisions.values()), {"ask"}, decisions)
+        block = antigravity_block()
+        for rule in ("Edit(/opencode.json)", "Edit(/.claude/**)", "Edit(/.codebuddy/**)",
+                     "Edit(/.kiro/**)", "Edit(/.githooks/**)"):
+            self.assertIn(rule, CLAUDE["ask"])
+        for rule in ("Edit(opencode.json)", "Edit(.claude/**)", "Edit(.codebuddy/**)",
+                     "Edit(.kiro/**)", "Edit(.githooks/**)"):
+            self.assertIn(rule, CODEBUDDY["ask"])
+        for key in ("opencode.json", ".claude/*", ".codebuddy/*", ".kiro/*", ".githooks/*"):
+            self.assertEqual(OPENCODE["edit"][key], "ask", key)
+            self.assertEqual(REPO_OPENCODE["edit"][key], "ask", key)
+        for glob in ("opencode.json", ".claude/**", ".codebuddy/**", ".kiro/**", ".githooks/**"):
+            self.assertIn(glob, [g for rule in KIRO_RULES
+                                 if rule["capability"] == "fs_write" and rule["effect"] == "ask"
+                                 for g in rule["match"]])
+        for rule in ("write_file(opencode.json)", "write_file(.claude)", "write_file(.codebuddy)",
+                     "write_file(.kiro)", "write_file(.githooks)"):
+            self.assertIn(rule, block["ask"])
+
+    def test_editing_a_dotenv_file_is_refused(self):
+        block = antigravity_block()
+        for name in ENV_DENIED:
+            with self.subTest(name=name):
+                self.assertEqual(claude_decision("Edit", name), "deny")
+                self.assertEqual(codebuddy_decision("Edit", name), "deny")
+                self.assertEqual(opencode_decision("edit", name), "deny")
+                self.assertEqual(repo_opencode_edit_decision(REPO_OPENCODE, name), "deny")
+                self.assertEqual(antigravity_edit_decision(block, name), "deny")
+        self.assertIn("read_file(.env)", block["deny"])
+        self.assertIn("*.env", OPENCODE["edit"])
+        self.assertIn("*.env", REPO_OPENCODE["edit"])
+        for rule in EDIT_DENY_RULES:
+            self.assertIn(rule, CLAUDE["deny"])
+            self.assertIn(rule, CODEBUDDY["deny"])
+        # Recorded gaps: this repo's Claude Code copy has no Edit deny, Kiro ships no fs_write deny.
+        self.assertEqual(claude_decision_from(REPO_CLAUDE, "Edit", ".env"), "ask")
+        self.assertEqual(kiro_fs_decision(KIRO_RULES, ".env"), "ask")
+        gaps = PERMISSIONS_PAGE.split("## Gaps", 1)[1]
+        self.assertIn("no `Edit(.env)` deny", gaps)
+        self.assertIn("Kiro ships no `fs_write` deny", gaps)
+
+    def test_editing_in_the_dev_container_is_refused(self):
+        path = ".devcontainer/devcontainer.json"
+        self.assertEqual(claude_decision_from(REPO_CLAUDE, "Edit", path), "deny")
+        self.assertEqual(repo_opencode_edit_decision(REPO_OPENCODE, path), "deny")
+        self.assertIn("Edit(/.devcontainer/**)", REPO_CLAUDE["deny"])
+        self.assertEqual(REPO_OPENCODE["edit"][".devcontainer/*"], "deny")
+
+    def test_editing_the_push_check_is_refused(self):
+        path = "agent-kit/environments/local-sandbox/pre-push"
+        self.assertEqual(claude_decision_from(REPO_CLAUDE, "Edit", path), "deny")
+        self.assertEqual(repo_opencode_edit_decision(REPO_OPENCODE, path), "deny")
+        self.assertIn(f"Edit(/{path})", REPO_CLAUDE["deny"])
+        self.assertEqual(REPO_OPENCODE["edit"][path], "deny")
+
+
+FOLDER_SAMPLE_PATHS = {
+    "scratch": [".scratch/x.txt", ".scratch/sub/y.py"],
+    "records": ["_docs/records/x.md", "_session-summaries/x.md"],
+    "tests": ["tests/test_x.py", "e2e/flow.py"],
+    "release prose": ["_docs/agent-kit/README.md", "_docs/agent-kit/CHANGELOG.md",
+                      "_docs/agent-kit/releasing.md"],
+    "config": ["AGENTS.md", "CLAUDE.md", "agent-kit.conf", "_docs/specs.md", "Makefile"],
+    "settings": [".claude/settings.json", "opencode.json", ".opencode/x", ".codebuddy/x",
+                 ".kiro/x", ".agents/x", ".githooks/pre-commit", ".github/workflows/ci.yml"],
+    "kit": ["_docs/agent-kit/team/pm.md", "_docs/agent-kit/process.md",
+            "_docs/agent-kit/procedures/verify.md", "_docs/agent-kit/templates/task-template.md",
+            "_docs/agent-kit/environments.md", "_docs/agent-kit/scripts/verify.sh",
+            "_docs/agent-kit/claude-code/settings.json"],
+}
+TEST_GLOB_SAMPLES = ["test_root.py", "src/test_x.py", "pkg/widget_test.py", "conftest.py",
+                     "widget.test.ts", "app.spec.js"]
+EXPECTED_EFFECT = {"scratch": "allow", "records": "allow", "tests": "allow",
+                   "release prose": "allow", "config": "ask", "settings": "ask", "kit": "ask"}
+REPO_PATH_CLASSES = ("release prose", "kit")
+
+
+def repo_path(cls: str, path: str) -> str:
+    if cls in REPO_PATH_CLASSES and path.startswith("_docs/agent-kit/"):
+        return "agent-kit/" + path[len("_docs/agent-kit/"):]
+    return path
+
+
+def normalize_kit_path(path: str) -> str:
+    if path.startswith("_docs/agent-kit/"):
+        return "agent-kit/" + path[len("_docs/agent-kit/"):]
+    return path
+
+
+def to_template_kit_path(path: str) -> str:
+    if path.startswith("agent-kit/"):
+        return "_docs/" + path
+    return path
+
+
+class EditClassParityTest(unittest.TestCase):
+    """C7: every layer carries the same classes in its own syntax; no layer widens or drops one."""
+
+    def check_classes(self, decide):
+        for cls, paths in FOLDER_SAMPLE_PATHS.items():
+            for path in paths:
+                with self.subTest(cls=cls, path=path):
+                    self.assertEqual(decide(path), EXPECTED_EFFECT[cls], (cls, path))
+
+    def test_claude_code_template_carries_every_class(self):
+        self.check_classes(lambda path: claude_decision("Edit", path))
+        for path in TEST_GLOB_SAMPLES:
+            with self.subTest(path=path):
+                self.assertEqual(claude_decision("Edit", path), "allow")
+        for name in ENV_DENIED:
+            self.assertEqual(claude_decision("Edit", name), "deny")
+
+    def test_claude_code_repo_copy_carries_every_class(self):
+        self.check_classes(lambda path: claude_decision_from(REPO_CLAUDE, "Edit",
+                                                             repo_path(self._cls(path), path)))
+        for path in TEST_GLOB_SAMPLES:
+            self.assertEqual(claude_decision_from(REPO_CLAUDE, "Edit", path), "allow")
+        for name in ENV_DENIED:
+            self.assertEqual(claude_decision_from(REPO_CLAUDE, "Edit", name), "ask")
+
+    def _cls(self, path):
+        for cls, paths in FOLDER_SAMPLE_PATHS.items():
+            if path in paths:
+                return cls
+        raise KeyError(path)
+
+    def test_opencode_template_carries_every_class(self):
+        self.check_classes(lambda path: opencode_decision("edit", path))
+        for path in TEST_GLOB_SAMPLES:
+            self.assertEqual(opencode_decision("edit", path), "allow", path)
+        for name in ENV_DENIED:
+            self.assertEqual(opencode_decision("edit", name), "deny")
+
+    def test_opencode_repo_copy_carries_every_class(self):
+        self.check_classes(lambda path: repo_opencode_edit_decision(
+            REPO_OPENCODE, repo_path(self._cls(path), path)))
+        for path in TEST_GLOB_SAMPLES:
+            self.assertEqual(repo_opencode_edit_decision(REPO_OPENCODE, path), "allow")
+        for name in ENV_DENIED:
+            self.assertEqual(repo_opencode_edit_decision(REPO_OPENCODE, name), "deny")
+
+    def test_codebuddy_carries_every_class(self):
+        self.check_classes(lambda path: codebuddy_decision("Edit", path))
+        for path in TEST_GLOB_SAMPLES:
+            self.assertEqual(codebuddy_decision("Edit", path), "allow", path)
+        for name in ENV_DENIED:
+            self.assertEqual(codebuddy_decision("Edit", name), "deny")
+
+    def test_kiro_fragment_carries_every_class_with_the_dotenv_gap(self):
+        self.check_classes(lambda path: kiro_fs_decision(KIRO_RULES, path))
+        for path in TEST_GLOB_SAMPLES:
+            self.assertEqual(kiro_fs_decision(KIRO_RULES, path), "allow", path)
+        for name in ENV_DENIED:
+            self.assertEqual(kiro_fs_decision(KIRO_RULES, name), "ask", name)
+
+    def test_antigravity_carries_every_class_it_can_express(self):
+        block = antigravity_block()
+        self.check_classes(lambda path: antigravity_edit_decision(block, path))
+        for path in TEST_GLOB_SAMPLES:
+            self.assertEqual(antigravity_edit_decision(block, path), "ask", path)
+        for name in ENV_DENIED:
+            self.assertEqual(antigravity_edit_decision(block, name), "deny", name)
+        for rule in block["allow"] + block["ask"]:
+            if rule.startswith("write_file("):
+                self.assertNotIn("*", rule, rule)
+
+    def test_claude_template_and_repo_copy_differ_only_in_kit_path_and_recorded_gaps(self):
+        template = set(claude_edit_rules(CLAUDE))
+        repo = set()
+        for rule, decision in claude_edit_rules(REPO_CLAUDE):
+            if rule.startswith("Edit(/"):
+                inner = rule[len("Edit(/"):-1]
+                rule = f"Edit(/{to_template_kit_path(inner)})"
+            repo.add((rule, decision))
+        self.assertEqual(repo - template,
+                         {("Edit(/.devcontainer/**)", "deny"),
+                          ("Edit(/_docs/agent-kit/environments/local-sandbox/pre-push)", "deny")})
+        self.assertEqual(template - repo, {(rule, "deny") for rule in EDIT_DENY_RULES})
+
+    def test_opencode_template_and_repo_copy_differ_only_in_kit_path_and_repo_denies(self):
+        normalized = {normalize_kit_path(key): action for key, action in OPENCODE["edit"].items()}
+        repo_edit = dict(REPO_OPENCODE["edit"])
+        self.assertEqual(repo_edit.pop(".devcontainer/*"), "deny")
+        self.assertEqual(repo_edit.pop("agent-kit/environments/local-sandbox/pre-push"), "deny")
+        self.assertEqual(repo_edit, normalized)
 
 
 if __name__ == "__main__":

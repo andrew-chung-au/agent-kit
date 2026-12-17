@@ -30,6 +30,7 @@ Each doc opens with what it is for; the Reader column says who reads it. H is th
 | Use one step of the process (verify, ask the human, plan, sweep) | `procedures/` | A |
 | Change a kit doc: where a rule goes, how to link it, and its checks | `procedures/writing-kit-docs.md` | A |
 | Use Claude Code, OpenCode, CodeBuddy or Antigravity with the kit | `claude-code/START.md`, `opencode/START.md`, `codebuddy/START.md`, `antigravity/START.md` | H, A |
+| Know which edits run without a prompt and which ask, in every tool | `permissions.md` | H, A |
 
 ## How the controls work
 
@@ -56,6 +57,7 @@ _docs/agent-kit/
   README.md          this file (for humans)
   setup.md           setup and review procedure (for agents)
   blueprints.md      what a project needs, and when
+  permissions.md     the one edit class list every layer carries, and each layer's edit rules
   process.md         lifecycle: planning, backlog, roles, verification, handover
   customizing.md     kit settings, profiles and the grade vocabulary
   team/              pm.md, software-engineer.md, qa-engineer.md
@@ -99,7 +101,7 @@ Agents trigger most approval prompts in two ways: working outside the project fo
 
 A prompt is worth stopping for when it's a real decision (a design or security choice), a protected commit, or something outside the project. For the rest, approve if the purpose is fine. If you decline, say why in a few words, such as "use the Edit tool" or "no `$?`". The agent is told never to pursue a declined goal another way, so the reason tells it what to fix.
 
-To pre-approve routine commands in your tool, see Tool permissions in `blueprints.md`. Allow rules can't remove prompts for commands the tool can't analyse; only simpler commands can.
+To pre-approve routine commands in your tool, see Tool permissions in `blueprints.md`. The edit classes every layer carries, and each layer's edit rules, are in `permissions.md`. Allow rules can't remove prompts for commands the tool can't analyse; only simpler commands can.
 
 ## Updating the kit
 

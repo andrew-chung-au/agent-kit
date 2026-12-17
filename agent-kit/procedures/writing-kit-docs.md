@@ -38,15 +38,17 @@ Plain words. Each kit doc file has a word cap in the cap table below, and a doc-
 
 | File | Cap |
 |---|---|
-| `CHANGELOG.md` | 9700 |
-| `README.md` | 2600 |
+| `CHANGELOG.md` | 9900 |
+| `README.md` | 2700 |
 | `blueprints.md` | 3900 |
 | `install-and-upgrade.md` | 4700 |
+| `permissions.md` | 4600 |
 | `process.md` | 7200 |
 | `procedures/asking-the-human.md` | 1800 |
 | `procedures/duplication-register.md` | 200 |
 | `procedures/formats.md` | 2200 |
 | `procedures/orchestrator-comments.md` | 700 |
+| `procedures/permission-review.md` | 600 |
 | `procedures/writing-kit-docs.md` | 1000 |
 | `team/pm.md` | 1600 |
 | `team/qa-engineer.md` | 2000 |

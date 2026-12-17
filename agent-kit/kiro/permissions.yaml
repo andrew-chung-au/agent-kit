@@ -40,3 +40,20 @@ rules:
   - capability: shell
     match: ["git push *--force*", "git push -f *", "git push * -f *", "git push *+*", "git push *--delete*", "git push -d *", "git push * -d *", "git push *--mirror*", "git push *--all*", "git push *--tags*", "git push *--follow-tags*", "git push *:*", "git push * main *"]
     effect: deny
+
+  # Edit classes (#226, agent-kit/permissions.md). The prompt-free classes:
+  # scratch, records, tests with the TEST_FILES globs, and the kit's release
+  # prose. Everything else asks; deny rules are unchanged (Kiro ships no
+  # fs_write deny). Kiro globs: `*` is one segment, `**` crosses folders.
+  - capability: fs_write
+    match: [".scratch/**", "_docs/records/**", "_session-summaries/**", "tests/**", "e2e/**", "*test_*.py", "*_test.py", "*conftest.py", "*.test.*", "*.spec.*", "_docs/agent-kit/README.md", "_docs/agent-kit/CHANGELOG.md", "_docs/agent-kit/releasing.md"]
+    effect: allow
+  - capability: fs_write
+    match: ["AGENTS.md", "CLAUDE.md", "agent-kit.conf", "_docs/specs.md", "Makefile", "opencode.json"]
+    effect: ask
+  - capability: fs_write
+    match: [".claude/**", ".opencode/**", ".codebuddy/**", ".kiro/**", ".agents/**", ".githooks/**", ".github/**"]
+    effect: ask
+  - capability: fs_write
+    match: ["_docs/agent-kit/antigravity/**", "_docs/agent-kit/claude-code/**", "_docs/agent-kit/codebuddy/**", "_docs/agent-kit/environments/**", "_docs/agent-kit/githooks/**", "_docs/agent-kit/kiro/**", "_docs/agent-kit/opencode/**", "_docs/agent-kit/procedures/**", "_docs/agent-kit/scripts/**", "_docs/agent-kit/team/**", "_docs/agent-kit/templates/**", "_docs/agent-kit/blueprints.md", "_docs/agent-kit/customizing.md", "_docs/agent-kit/environments.md", "_docs/agent-kit/install-and-upgrade.md", "_docs/agent-kit/installed-files.txt", "_docs/agent-kit/permissions.md", "_docs/agent-kit/process.md", "_docs/agent-kit/setup.md"]
+    effect: ask
