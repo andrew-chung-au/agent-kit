@@ -1,0 +1,19 @@
+{
+  "issue": 192,
+  "logged": "2026-12-15T21:30Z",
+  "findings": [
+    {
+      "id": "F-192-1",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "C5",
+      "category": "defect",
+      "group": "doc-test-needles",
+      "related": "none",
+      "recommendation": "In tests/test_tool_layer_map.py, check each status as the backticked token the README uses (`f\"`{word}`\"` in the sentence) instead of a bare substring, so replacing a status with a longer word fails; or accept the gap.",
+      "what": "ReadmeReportSentenceTest.missing checks `word not in text` (tests/test_tool_layer_map.py line 320), so a status still counts as present inside a longer word: replacing `drift` with `drifted` in a copy of the README sentence passes both new tests, and the status word could move out of the status list into prose unnoticed. The real sentence still names all four statuses and outright removal fails the test, so C5 holds; the test guards the sentence weakly. Impact L: cosmetic, meaning and outcome stay correct. Effort S: one-line change in one test method.",
+      "how_found": "First QA launch: `.scratch/qa-192-qa-probe.py` ran the new test class against README copies in `.scratch/` with each status replaced by `<status>ed`; both tests passed for all four."
+    }
+  ]
+}
