@@ -42,8 +42,12 @@ The same module holds the checks `tests/test_kit_docs.py` runs in `make test`
 - check_cap_rows: every `.md` file under the kit (outside __pycache__ and dot folders)
   has a row in the cap table (#289 C4);
 - check_register: the duplication register's rows are well formed and resolve, and each
-  row's two sections are separate: a row naming one section twice, or one section and a
-  section inside it (in any spelling of the path), is refused with its line;
+  row's two sections are separate. A cell is one whole reference (#298 C4): the section is
+  everything after `file.md`, (commas and colons included), and `file.md`, (opening) names
+  the file's text above its first heading, bold label or Lifecycle step; a missing file, a
+  file with no text there, or a missing section is refused with the register line. A row
+  naming one section twice, or one section and a section inside it (in any spelling of the
+  path), is refused with its line;
 - check_repeats: no sentence of 12 or more words, normalised as dup-report.py
   normalises it (its MARKS, SPACE and SPLIT, then sentences()), appears twice in one
   role's load set (the units the ROLE measure counts, so a row reference narrows it to the
@@ -92,6 +96,10 @@ TABLE_RULE = re.compile(r"^\s*\|?\s*:?-+:?\s*\|\s*:?-+:?\s*\|?\s*$")
 MD_NAME = re.compile(r"[\w.-]\.md\b")
 CAP_WORD = re.compile(r"\bcap\b", re.IGNORECASE)
 REASON = re.compile(r"^(across paths|reminder): \S")
+# A register cell is one whole reference: `file.md`, then the section, which may hold commas and
+# colons, or OPENING for the file's text above its first section (#298 C4).
+REGISTER_CELL = re.compile(r"`([^`\s]+\.md)`, (\S.*)")
+OPENING = "(opening)"
 BLOCK_START = re.compile(r"^\s*(?:[-*+] |\d+\. )")
 PREVIEW = 80
 
@@ -231,14 +239,13 @@ def load_units(kit: Path, role: str) -> list:
     linked = []
     for unit in listed:
         text = unit.path.read_text(encoding="utf-8")
-        for index, line in claims.prose_lines(text):
+        for index, path, section, code in claims.text_references(text, unit.path, kit):
             if not unit.has(index):
                 continue
-            for path, section, code in claims.coded_references(line, unit.path, kit):
-                try:
-                    linked.append(section_unit(path, section, unit.path, kit, f"linked from {unit.label}", code))
-                except UsageError:
-                    continue  # check-claims.py reports a broken link; the measure skips it
+            try:
+                linked.append(section_unit(path, section, unit.path, kit, f"linked from {unit.label}", code))
+            except UsageError:
+                continue  # check-claims.py reports a broken link; the measure skips it
     kept = []
     for unit in units + listed + linked:
         if any(unit.within(other) for other in kept):
@@ -479,6 +486,25 @@ def check_cap_rows(kit: Path) -> list:
     return problems
 
 
+def register_unit(path: str, section: str, register: Path, kit: Path, column: str) -> Unit:
+    """The unit one register cell names (#298 C4): the whole cell is one reference, so the section is
+    everything after `file.md`, (commas and colons included), resolved as check 4 resolves a
+    section; OPENING names the file's text above its first section (heading, bold label or
+    Lifecycle step). Raise UsageError for a missing file, a file with no text above its first
+    section, or a missing section."""
+    if section != OPENING:
+        return section_unit(path, section, register, kit, column)
+    found = [c for c in claims.kit_candidates(path, register, kit) if c.is_file()]
+    if not found:
+        raise UsageError(f"reference `{path}`, {OPENING}: no such kit file")
+    text = found[0].read_text(encoding="utf-8")
+    sections = claims.outline(text)
+    first = min(start for _, start, _ in sections) if sections else len(text.splitlines())
+    if not any(line.strip() for line in text.splitlines()[:first]):
+        raise UsageError(f"reference `{path}`, {OPENING}: no text above the first section of {path}")
+    return Unit(found[0], 0, first, f"`{path}`, {OPENING}", column)
+
+
 def register_rows(kit: Path):
     """Return (rows, problems): rows as dicts with the two units, readers and reason."""
     register = kit / REGISTER
@@ -498,12 +524,13 @@ def register_rows(kit: Path):
             continue
         units = []
         for column, cell in zip(("Source", "Repeated at"), cells[:2]):
-            match = claims.REF.fullmatch(cell)
+            match = REGISTER_CELL.fullmatch(cell)
             if not match:
-                problems.append(f"{where}: {column} must be `<file>.md`, <Section>, not {cell}")
+                problems.append(f"{where}: {column} must be `<file>.md`, <Section> or `<file>.md`, {OPENING}, "
+                                f"not {cell}")
                 continue
             try:
-                units.append(section_unit(match.group(1), match.group(2).strip(), register, kit, column))
+                units.append(register_unit(match.group(1), match.group(2).strip(), register, kit, column))
             except UsageError as error:
                 problems.append(f"{where}: {column}: {error}")
         readers = [r.strip() for r in cells[2].split(",")]

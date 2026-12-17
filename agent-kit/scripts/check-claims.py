@@ -45,11 +45,19 @@ code blocks are read; prose is never a claim. Five checks:
    but a new module or first-level directory without a row fails.
 
 4. Section references (#287). A reference is an inline code span naming a
-   `.md` path, then a comma, a space and a section name, outside fenced code
-   and outside double-backtick spans: `process.md`, Tiers. A name that starts
+   `.md` path, then a comma, one or more spaces and a section name, outside
+   fenced code and outside double-backtick spans: `process.md`, Tiers. A line
+   that ends with the path and its comma continues on the next line when that
+   line goes on with the paragraph (not blank, a heading, or the start of a
+   list item, table row or quote): the two are read as one reference,
+   reported at the path's line (#298 C3). A name that starts
    with a letter runs to the first ( ) [ ] ; : . , | " or backtick; one that
    starts lower case is prose, not a reference, only when its first word is
-   in PROSE_WORDS (connectives such as `and`, `with`, `then`). A backticked
+   in PROSE_WORDS (connectives such as `and`, `with`, `then`) and its first two
+   words do not begin a heading or bold label of the named file (compared
+   without case): `the line rules` beside a heading `The line rule` is a
+   reference, so it is resolved and refused (#298 C3). `step` is not a prose
+   word: `file.md`, step <n> is a reference. A backticked
    name (`customizing.md`, `SETTING`) is a reference too, matched without
    its backticks, unless it holds a `.` or `/` or a placeholder mark, or a
    comma, `and` or `or` and another backticked name follow it (a list of
@@ -66,7 +74,8 @@ code blocks are read; prose is never a claim. Five checks:
    list item, that starts with **...**; a trailing . or : is dropped),
    compared without case, where a name `Fallback: the human pushes` also
    answers to its part before the colon, `Fallback`; or `Lifecycle step <n>` where the file's
-   `## Lifecycle` has a numbered item n. Refused as well: a reference to the
+   `## Lifecycle` has a numbered item n; or `step <n>` where a heading of the file
+   called `Steps` has a numbered item n under it. Refused as well: a reference to the
    file it is written in (within a file, write the section alone), and an
    entry of a role file's Reads list (a team/ doc's `**Reads**` line and the
    list under it) that names a `.md` file without a section, or that holds
@@ -94,8 +103,10 @@ code blocks are read; prose is never a claim. Five checks:
    full match: one with no backticked file, or with text after the section
    (even a full stop), is refused with the script and line (#293). A line
    that mentions Doc: later in a sentence is not a Doc: line. Each must
-   resolve as in check 4, and that section must mention the script's file name or
-   `make <target>` for a target whose recipe in a templates/*.mk file runs it.
+   resolve as in check 4, and that section's prose, outside fenced code, must
+   mention the script's file name or `make <target>` for a target whose recipe
+   in a templates/*.mk file runs it: a name only inside a fenced block does not
+   count, and is refused with the script and line (#298 C7).
    Each script in DOC_REQUIRED, every kit script that enforces a doc rule
    (#289), must have at least one Doc: line when present.
 
@@ -103,7 +114,7 @@ A section is its heading or bold label line through the line before the next
 heading of the same or a higher level; a list-item label ends at the next
 line indented no deeper than its item; a paragraph label ends at the next
 label no deeper than it, or at a blank line followed by a plain paragraph no
-deeper than it; `Lifecycle step <n>` ends at the next unindented line.
+deeper than it; `Lifecycle step <n>` and `step <n>` end at the next unindented line.
 
 Prints `doc:line: claim` for each failure and exits 1, or prints one pass line.
 Standard library only.
@@ -264,12 +275,16 @@ def path_exists(candidate: Path, want_dir: bool) -> bool:
 
 
 REF = re.compile(r"`([^`\s]+\.md)`, ([A-Z][^`()\[\];:.,|\"\n]*)")
-REF_ANY = re.compile(r"`([^`\s]+\.md)`, (`[^`\n]+`|[A-Za-z][^`()\[\];:.,|\"\n]*)")
+REF_ANY = re.compile(r"`([^`\s]+\.md)`,[ \t]+(`[^`\n]+`|[A-Za-z][^`()\[\];:.,|\"\n]*)")
+# A prose line that ends with `file.md`, and nothing after it: the reference wraps onto the next line.
+WRAP_END = re.compile(r"`([^`\s]+\.md)`,[ \t]*$")
+# A line that starts a new block, so it never continues the paragraph above it.
+NEW_BLOCK = re.compile(r"^\s*(?:[-*+] |\d+[.)] |\||>)")
 LIST_GOES_ON = re.compile(r"\s*(?:,|and\b|or\b)\s*`")
 # A name starting lower case is prose, not a section, when its first word is one of these.
 PROSE_WORDS = frozenset((
     "a", "an", "and", "append-only", "as", "at", "but", "do", "each", "enforced", "for", "from", "if",
-    "in", "including", "named", "not", "now", "on", "one", "or", "record", "run", "so", "step", "that",
+    "in", "including", "named", "not", "now", "on", "one", "or", "record", "run", "so", "that",
     "the", "then", "to", "when", "where", "which", "with", "written",
 ))
 DOUBLE_SPAN = re.compile(r"``.*?``")
@@ -282,7 +297,7 @@ PROJECT_FILES = ("AGENTS.md",)
 DOC_LINE = re.compile(r"^\s*#*\s*Doc:(.*?)\s*$")
 DOC_FORM = re.compile(" " + REF.pattern)
 # Every kit script that enforces a doc rule (#289 C3's report): each must carry a Doc: line.
-DOC_REQUIRED = ("assert-clean.sh", "check-claims.py", "check-format.py", "check-tier.sh", "decisions.py",
+DOC_REQUIRED = ("assert-clean.sh", "check-claims.py", "check-format.py", "check-staged.sh", "check-tier.sh", "decisions.py",
                 "doc-words.py", "findings.py", "issue-close.sh", "issue-comment.sh", "issue-create.sh",
                 "kit-check.py", "pr-open.sh", "route-findings.py", "settings.py", "sweep-due.py", "verify.sh")
 
@@ -318,7 +333,7 @@ def outline(text: str):
     lines = text.splitlines()
     prose = dict(prose_lines(text))
     marks = []  # (index, kind, level, name)
-    lifecycle = None
+    lifecycle = steps = None
     for index in sorted(prose):
         line = prose[index]
         heading = HEADING.match(line)
@@ -326,6 +341,7 @@ def outline(text: str):
             level = len(line.lstrip()) - len(line.lstrip().lstrip("#"))
             marks.append((index, "heading", level, heading.group(1)))
             lifecycle = index if heading.group(1).strip() == "Lifecycle" and level == 2 else None
+            steps = index if heading.group(1).strip() == "Steps" else None
             continue
         label = LABEL.match(line)
         if label:
@@ -336,6 +352,10 @@ def outline(text: str):
             step = STEP.match(line)
             if step:
                 marks.append((index, "step", 0, "Lifecycle step " + step.group(1)))
+        if steps is not None:
+            step = STEP.match(line)
+            if step:
+                marks.append((index, "step", 0, "step " + step.group(1)))
     result = []
     for index, kind, level, name in marks:
         result.append((name, index, section_end(lines, prose, index, kind, level)))
@@ -384,6 +404,14 @@ def section_text(text: str, name: str):
     if span is None:
         return None
     return "\n".join(text.splitlines()[span[0]:span[1]])
+
+
+def section_prose(text: str, name: str) -> str:
+    """The section's lines outside fenced code (check 5 reads only these, #298 C7), or ''."""
+    span = find_section(text, name)
+    if span is None:
+        return ""
+    return "\n".join(line for index, line in prose_lines(text) if span[0] <= index < span[1])
 
 
 def table_rows(text: str, name: str):
@@ -482,9 +510,46 @@ def coded_references(line: str, doc: Path = None, kit: Path = None):
                 continue  # a list of names or paths, not a section
         else:
             section = raw.strip()
-            if section[0].islower() and section.split()[0] in PROSE_WORDS:
+            if (section[0].islower() and section.split()[0] in PROSE_WORDS
+                    and not starts_a_section(path, section, doc, kit)):
                 continue  # prose after a file name, not a section
         yield path, section, code
+
+
+def starts_a_section(path: str, name: str, doc: Path = None, kit: Path = None) -> bool:
+    """True when name's first two words are the first two words of a heading or bold label of the
+    kit file path names (compared without case), as `the line rules` and a heading `The line rule`:
+    a name led by a prose word that looks like a section is read as a reference, not skipped
+    (F-287-11). Without the doc and the kit, or with no such kit file, it is False."""
+    first = fold(name).split()[:2]
+    if doc is None or kit is None or len(first) < 2:
+        return False
+    found = [c for c in kit_candidates(path, doc, kit) if c.is_file()]
+    if not found:
+        return False
+    return any(fold(section).split()[:2] == first
+               for section, _, _ in outline(found[0].read_text(encoding="utf-8")))
+
+
+def text_references(text: str, doc: Path = None, kit: Path = None):
+    """Yield (0-based line index, path, section, code) for every reference on the prose lines of
+    text, as coded_references() reads each line, plus a reference wrapped over two lines: a line
+    that ends with `file.md`, and the next line, when that line continues the paragraph (not
+    blank, fenced, a heading or the start of a list item, table row or quote). A wrapped reference
+    is reported at the line that holds its path."""
+    prose = dict(prose_lines(text))
+    for index in sorted(prose):
+        line = prose[index]
+        for path, section, code in coded_references(line, doc, kit):
+            yield index, path, section, code
+        tail = WRAP_END.search(DOUBLE_SPAN.sub("", line))
+        after = prose.get(index + 1)
+        if not tail or after is None or not after.strip() or HEADING.match(after) or NEW_BLOCK.match(after):
+            continue
+        for path, section, code in coded_references(f"`{tail.group(1)}`, {after.strip()}", doc, kit):
+            if path == tail.group(1):
+                yield index, path, section, code
+            break
 
 
 class ReadsError(ValueError):
@@ -554,12 +619,11 @@ def check_references(kit: Path, failures: list, counts: dict):
             continue
         label = doc_label(doc, kit)
         text = doc.read_text(encoding="utf-8")
-        for index, line in prose_lines(text):
-            for path, section, code in coded_references(line, doc, kit):
-                counts["references"] += 1
-                problem, _ = resolve_reference(path, section, doc, kit, code)
-                if problem:
-                    failures.append(f"{label}:{index + 1}: {problem}")
+        for index, path, section, code in text_references(text, doc, kit):
+            counts["references"] += 1
+            problem, _ = resolve_reference(path, section, doc, kit, code)
+            if problem:
+                failures.append(f"{label}:{index + 1}: {problem}")
         if doc.parent.name != "team":
             continue
         try:
@@ -636,7 +700,7 @@ def check_doc_lines(kit: Path, failures: list, counts: dict):
             if problem:
                 failures.append(f"{label}:{number}: Doc: {problem}")
                 continue
-            body = section_text(target.read_text(encoding="utf-8"), section) or ""
+            body = section_prose(target.read_text(encoding="utf-8"), section)
             if script.name not in body and not any(f"make {t}" in body for t in targets):
                 named = " or ".join([script.name] + [f"make {t}" for t in sorted(targets)])
                 failures.append(f"{label}:{number}: Doc: section {section} of {path} does not mention {named}")

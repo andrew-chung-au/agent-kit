@@ -35,7 +35,7 @@ These are text patterns that catch mistakes and cut prompts, not a security boun
 
 ## Install
 
-Setup does this when you say you use OpenCode (`setup.md`, step 4). To do it by hand, from the project folder:
+Setup does this when you say you use OpenCode (`setup.md`, Tool layers). To do it by hand, from the project folder:
 
 1. **Start OpenCode in the project folder**, not the repository root.
 2. **Role definitions:** copy the three files in `opencode/agents/` into `.opencode/agents/`, and `opencode/skills/sweep/` into `.opencode/skills/sweep/`.

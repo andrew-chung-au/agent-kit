@@ -276,7 +276,8 @@ class ReturnTest(Runner):
         for role in ("pm", "software-engineer", "qa-engineer"):
             text = " ".join((KIT / "team" / f"{role}.md").read_text(encoding="utf-8").split())
             with self.subTest(role=role):
-                self.assertIn("Your final message is the role return of `_docs/agent-kit/procedures/formats.md`", text)
+                self.assertIn("Your final message is the role return of `_docs/agent-kit/procedures/formats.md`, "
+                              "Role return", text)
 
 
 class FindingTest(Runner):

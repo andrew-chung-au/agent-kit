@@ -83,7 +83,7 @@ At the end of the issue, each row the grade names is set to its file's size then
 | `opencode/skills/sweep/SKILL.md` | 100 |
 | `process.md` | 7200 |
 | `procedures/asking-the-human.md` | 1800 |
-| `procedures/duplication-register.md` | 400 |
+| `procedures/duplication-register.md` | 500 |
 | `procedures/formats.md` | 2200 |
 | `procedures/kit-import.md` | 1000 |
 | `procedures/orchestrator-comments.md` | 700 |
@@ -126,8 +126,8 @@ The Engineer answers five questions in the comment of every doc-changing issue, 
 ## Checks and grading
 
 `make test` checks these parts:
-- Direct links: `scripts/check-claims.py`, check 4, resolves every `` `file.md`, Section `` reference and row link, and refuses, naming the file and line: one that names its own file, a backticked name that matches no row or section or more than one, a Reads entry with no section, a Reads list line that is not a one-line `- ` entry, and in a `team/` file any line holding `**Reads` that is not the Reads label, a line that starts at column 1 with `**Reads**`. It also refuses `team/pm.md`, `team/software-engineer.md` or `team/qa-engineer.md` with no label, naming the file.
-- Doc and script: `scripts/check-claims.py`, check 5, resolves each script's `Doc:` line, refuses one that is not exactly `` Doc: `file.md`, Section ``, and refuses a section that names neither the script nor its `make` target.
+- Direct links: `scripts/check-claims.py`, check 4, resolves every `` `file.md`, Section `` reference and row link (also wrapped over two lines, or `step <n>` of a numbered list under a `Steps` heading), and refuses, naming the file and line: one that names its own file, a backticked name that matches no row or section or more than one, a Reads entry with no section, a Reads list line that is not a one-line `- ` entry, and in a `team/` file any line holding `**Reads` that is not the Reads label, a line that starts at column 1 with `**Reads**`. It also refuses `team/pm.md`, `team/software-engineer.md` or `team/qa-engineer.md` with no label, naming the file.
+- Doc and script: `scripts/check-claims.py`, check 5, resolves each script's `Doc:` line, refuses one that is not exactly `` Doc: `file.md`, Section ``, and refuses a section whose prose, outside fenced code, names neither the script nor its `make` target.
 - Writing limits: `tests/test_kit_docs.py` fails a file over its cap in the table above, a kit `.md` file with no row, and a row naming a file that doesn't exist, and refuses a missing or second `| File | Cap |` header, an empty table, a line in the table that is not a cap row, and, outside the table, a line with a `|` outside inline code that names a `.md` file or has a cell with the word cap.
 - No repeats: `tests/test_kit_docs.py` checks the register's rows, and refuses a sentence of 12 or more words, normalised as `scripts/dup-report.py` normalises it, that appears twice in one role's load set (as `make doc-words ROLE=` counts it), unless the register lists that pair as a `reminder` for that role. `make dup-report` stays a report.
 

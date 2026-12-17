@@ -17,7 +17,7 @@ The guard is the Claude Code layer's, run from the kit. Upgrading the kit upgrad
 
 ## Install
 
-Setup does this when you say you use CodeBuddy (`setup.md`, step 4). To do it by hand, from the project folder:
+Setup does this when you say you use CodeBuddy (`setup.md`, Tool layers). To do it by hand, from the project folder:
 
 1. **Start CodeBuddy in the project folder**, not the repository root. The guard is found through `CODEBUDDY_PROJECT_DIR`, which is the folder the session started in; the hook command falls back to `.` if the variable is absent.
 2. **Role definitions:** copy the three files in `codebuddy/agents/` into `.codebuddy/agents/`, and `codebuddy/skills/sweep/` into `.codebuddy/skills/sweep/`.

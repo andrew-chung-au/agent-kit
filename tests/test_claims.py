@@ -540,6 +540,51 @@ class SectionReferenceTest(KitCase):
         self.assert_passes()
 
 
+class UnreadFormsTest(KitCase):
+    """#298 C3 (F-287-11): check 4 resolves or refuses each form it used to pass unread."""
+
+    def setUp(self):
+        super().setUp()
+        self.write("process.md", PROCESS_MD.replace("## Fallback", "**The continue kind** is a choice.\n\n## Fallback"))
+        self.write("setup.md", "# Setup\n\n## Steps\n\n1. One.\n2. Two.\n\n## Other\n\n1. Not a step.\n")
+        self.write("procedures/formats.md", "# Formats\n\n## The line rule\n\nText.\n")
+
+    def test_each_form_is_refused_with_file_and_line_when_its_target_is_missing(self):
+        cases = {
+            "two spaces": ("Intro.\nSee `process.md`,  Nonexistent.\n",
+                           "agent-kit/team/qa.md:2: reference `process.md`, Nonexistent: no heading"),
+            "wrapped": ("Intro.\nA sentence that ends with `process.md`,\nNope here, and goes on.\n",
+                        "agent-kit/team/qa.md:2: reference `process.md`, Nope here: no heading"),
+            "step 99": ("See `setup.md`, step 99.\n", "agent-kit/team/qa.md:1: reference `setup.md`, step 99: no heading"),
+            "step outside Steps": ("See `setup.md`, step 3.\n",
+                                   "agent-kit/team/qa.md:1: reference `setup.md`, step 3: no heading"),
+            "the line rules": ("See `procedures/formats.md`, the line rules.\n",
+                               "agent-kit/team/qa.md:1: reference `procedures/formats.md`, the line rules: no heading"),
+        }
+        for name, (text, expected) in cases.items():
+            with self.subTest(form=name):
+                self.write("team/qa.md", text)
+                self.assert_fails(expected)
+
+    def test_each_form_is_resolved_when_its_target_exists(self):
+        cases = {
+            "two spaces": "See `process.md`,  Tiers.\n",
+            "wrapped": "A sentence that ends with `process.md`,\nTiers, and goes on.\n",
+            "step": "See `setup.md`, step 2.\n",
+            "the line rule": "See `procedures/formats.md`, the line rule.\n",
+        }
+        for name, text in cases.items():
+            with self.subTest(form=name):
+                self.write("team/qa.md", text)
+                self.assertIn("1 section references", self.assert_passes())
+
+    def test_a_file_then_prose_still_passes(self):
+        self.write("team/qa.md", "See `process.md`, the orchestrator reads it. See `procedures/formats.md`, then go on.\n"
+                                 "A line that ends with `process.md`,\n\n- and a list item after a blank line.\n"
+                                 "Last `process.md`,\n- a list item straight after it.\n")
+        self.assertIn("0 section references", self.assert_passes())
+
+
 class DocLineTest(KitCase):
     """Check 5 (#287 C13): a script's Doc: line names a section that names the script."""
 
@@ -582,7 +627,8 @@ class DocLineTest(KitCase):
 
     def test_doc_required_names_every_script_the_report_lists(self):  # #289 C3, the report's list
         self.assertEqual(set(claims.DOC_REQUIRED), {
-            "assert-clean.sh", "check-claims.py", "check-format.py", "check-tier.sh", "decisions.py", "doc-words.py",
+            "assert-clean.sh", "check-claims.py", "check-format.py", "check-staged.sh", "check-tier.sh", "decisions.py",
+            "doc-words.py",
             "findings.py", "issue-close.sh", "issue-comment.sh", "issue-create.sh", "kit-check.py", "pr-open.sh",
             "route-findings.py", "settings.py", "sweep-due.py", "verify.sh"})
 
@@ -616,6 +662,32 @@ class DocLineTest(KitCase):
     def test_another_script_needs_no_doc_line(self):
         self.write("scripts/other.sh", "#!/bin/sh\necho hi\n")
         self.assert_passes()
+
+    def test_check_staged_needs_its_doc_line(self):  # #298 C2
+        self.write("team/engineer.md", "## Commits\n\n- Protected files: `scripts/check-staged.sh` refuses them.\n")
+        self.write("scripts/check-staged.sh", "#!/bin/sh\n# Pre-commit checks.\n# Doc: `team/engineer.md`, Commits\n")
+        self.assertIn("1 Doc: lines", self.assert_passes())
+        self.write("scripts/check-staged.sh", "#!/bin/sh\n# Pre-commit checks.\n")
+        self.assert_fails("scripts/check-staged.sh: no `Doc:` line in its header comment")
+
+    CLEAN = "## Clean\n\nQA changes nothing; the orchestrator checks it.\n\n```\n{fenced}\n```\n"
+
+    def test_a_name_only_in_fenced_code_is_refused(self):  # #298 C7
+        self.write("templates/Makefile.mk", MAKEFILE_MK + "assert-clean: ## Clean\n\t@bash scripts/assert-clean.sh\n")
+        self.write("scripts/assert-clean.sh", "#!/bin/sh\n# Doc: `process.md`, Clean\n")
+        for fenced in ("make assert-clean", "bash scripts/assert-clean.sh"):
+            with self.subTest(fenced=fenced):
+                self.write("process.md", PROCESS_MD + "\n" + self.CLEAN.format(fenced=fenced))
+                self.assert_fails("scripts/assert-clean.sh:2: Doc: section Clean of process.md does not mention "
+                                  "assert-clean.sh or make assert-clean")
+
+    def test_the_same_name_in_prose_passes(self):  # #298 C7
+        self.write("templates/Makefile.mk", MAKEFILE_MK + "assert-clean: ## Clean\n\t@bash scripts/assert-clean.sh\n")
+        self.write("scripts/assert-clean.sh", "#!/bin/sh\n# Doc: `process.md`, Clean\n")
+        for prose in ("The orchestrator runs `make assert-clean`.", "The orchestrator runs assert-clean.sh."):
+            with self.subTest(prose=prose):
+                self.write("process.md", PROCESS_MD + "\n" + self.CLEAN.format(fenced="echo") + "\n" + prose + "\n")
+                self.assertIn("1 Doc: lines", self.assert_passes())
 
 
 class RealKitTest(unittest.TestCase):
