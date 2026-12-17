@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # File one GitHub issue from a text file, after checking every input.
+# Doc: `process.md`, Issue comments
 # Run through the make target, from the project folder:
 #     make issue-create FILE=.scratch/<name>.md
 # or directly: bash _docs/agent-kit/scripts/issue-create.sh .scratch/<name>.md
