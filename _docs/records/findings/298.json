@@ -1,0 +1,32 @@
+{
+  "issue": 298,
+  "logged": "2026-12-18T00:00Z",
+  "findings": [
+    {
+      "id": "F-298-2",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "C3",
+      "category": "defect",
+      "group": "kit-docs-reference-check",
+      "related": "none",
+      "recommendation": "In a later doc-check pass, also join a line ending with a backticked `.md` path to a next line that starts with `, `, and name in the check-claims.py docstring that a name led by a prose word is read only when its first two words begin a heading or label.",
+      "what": "C3's four listed forms are each refused with file:line or resolved, but two nearby forms still pass unread (agent-kit/scripts/check-claims.py, text_references and starts_a_section): a wrap with the comma on the next line (`` `process.md` `` then a line `, Nonexistent here.`), and a prose-word name whose first two words don't begin a heading, such as `` `procedures/formats.md`, the role returns `` or `` `procedures/formats.md`, the finding layout ``. No such form is in the live kit. Impact L: nothing in the kit uses them, so meaning and outcome stay correct. Effort S: a few lines in one file.",
+      "how_found": ".scratch/qa-298-probe.py, cases wrapped-comma-next-line, the-role-returns and the-finding-layout (each `claims: OK`)."
+    },
+    {
+      "id": "F-298-3",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "none",
+      "category": "defect",
+      "group": "direct-links-section-forms",
+      "related": "none",
+      "recommendation": "In #234 or a follow-up, add \"or `step <n>` of a numbered list under a `Steps` heading\" to the section definition in `procedures/writing-kit-docs.md`, Direct links (line 20).",
+      "what": "agent-kit/procedures/writing-kit-docs.md line 20 (Direct links) still defines a section as \"a heading, a bold run-in label, or `Lifecycle step <n>` of `process.md`\", while check 4 now also resolves `step <n>` under a `Steps` heading and Checks and grading (line 129) says so. The Engineer named the gap in checklist answer 3; the Files constraint allows writing-kit-docs.md only in Checks and grading, so it could not be fixed here. Impact L: the two lines in one file differ, but each is correct for what it says. Effort S: a few words in one line.",
+      "how_found": "Read the diff and writing-kit-docs.md; the Engineer's checklist answer 3."
+    }
+  ]
+}
