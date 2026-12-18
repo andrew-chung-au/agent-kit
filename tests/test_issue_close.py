@@ -636,7 +636,11 @@ class CannotTellTierTest(CloseBase):
     STALE = "b" * 64
 
     def test_a_malformed_proposal_refuses(self):
-        for value in ("Heavy", "heavy.", ""):
+        # The exact-line rule (pm.md, Tier line; D-287-2 q1=A): the value is exactly light,
+        # standard or heavy, alone on its line. A wrong value, an empty one, or anything after
+        # the word on the same line (a period or a reason) refuses.
+        for value in ("Heavy", "heavily", "standardx", "heavy.", "",
+                      "heavy. It changes the closing gate.", "standard. It changes the closing gate."):
             with self.subTest(value=value):
                 self.refuse_view([pm_record(value), engineer(2), qa_pass(3), close_comment(4)],
                                  "Proposed tier")
