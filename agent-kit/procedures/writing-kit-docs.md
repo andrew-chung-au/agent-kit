@@ -86,7 +86,7 @@ At the end of the issue, each row the grade names is set to its file's size then
 | `procedures/duplication-register.md` | 500 |
 | `procedures/formats.md` | 2200 |
 | `procedures/kit-import.md` | 1000 |
-| `procedures/orchestrator-comments.md` | 700 |
+| `procedures/orchestrator-comments.md` | 800 |
 | `procedures/permission-log.md` | 400 |
 | `procedures/permission-review.md` | 600 |
 | `procedures/planning.md` | 500 |

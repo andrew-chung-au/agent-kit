@@ -1,6 +1,6 @@
 # Orchestrator comments
 
-Layouts for the orchestrator's five issue comments, and its second QA launch message. Copy one; fill in the facts.
+Layouts for the orchestrator's six issue comments, and its second QA launch message. Copy one; fill in the facts.
 
 Rules: start with `Orchestrator:`. Post with `make issue-comment N=<n> FILE=.scratch/<name>.md`, never a raw `gh` write (`templates/Makefile.github.mk`). Name no env file: the scanner refuses.
 
@@ -40,6 +40,11 @@ Fixed: who built it, what moved or wasn't done, what isn't verified, and the lin
 Logged findings: `Findings (<grade>: logged)` headings, one bullet each (`asking-the-human.md`).
 **Fact:** every value in those lines; each shipped finding, and how; each logged finding; each decision point, with its impact, effort, mode and answer.
 Never close without QA PASS. Post after the human's merge and `git fetch origin`, then `make issue-close N=<n>`. Close as not planned only after the human approved that closure: `Orchestrator: Close as not planned` with `Human approved closure: <YYYY-MM-DD>` and `Backlog review: <path or comment URL>`, then add `REASON=not-planned`.
+
+## Assert clean record
+
+Fixed: after each QA launch, first and second, once **Assert clean** and the HEAD check of `process.md`, Lifecycle step 5, have run, post one line, whatever they found: `Orchestrator: Assert clean after <QA comment URL> at <short HEAD>: clean, HEAD unmoved`, or `not clean: <what failed>` in its place. Its reader is `make next` (`scripts/next.py`): a QA verdict with no record naming it counts as not clean, and a not-clean record discards the verdict. Add no Close comment line; `make issue-close` doesn't read it.
+**Fact:** the QA comment's URL, the short HEAD, the result.
 
 ## Second QA launch message
 
