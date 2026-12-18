@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Check the decision ledger and list its open points, rework items and budget (issue #204).
 
+Doc: `procedures/formats.md`, Decision ledger
+
 Run from the project folder as `make decisions [N=<issue number>]`. With N the target first
 writes .scratch/issue-<n>.json as `make settings N=<n>` does, then runs
     python3 -B <kit>/scripts/decisions.py <n>

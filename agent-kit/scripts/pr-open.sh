@@ -4,6 +4,8 @@
 #     make pr-open N=<issue number> FILE=.scratch/<name>.md
 # or directly: bash _docs/agent-kit/scripts/pr-open.sh <number> .scratch/<name>.md
 #
+# Doc: `process.md`, Opening the pull request
+#
 # FILE is read as `make issue-create` reads it: first line `Title: <text>`, a blank
 # line, then the body, written from templates/github/pull_request_template.md. On
 # success it prints the pull request's URL and nothing else on standard output.

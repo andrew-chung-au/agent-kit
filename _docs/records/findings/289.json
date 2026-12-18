@@ -1,0 +1,32 @@
+{
+  "issue": 289,
+  "logged": "2026-12-17T00:00Z",
+  "findings": [
+    {
+      "id": "F-289-3",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "none",
+      "category": "standard",
+      "group": "checklist-answer-accuracy",
+      "related": "none",
+      "recommendation": "In the next Engineer comment on #289, correct checklist answers 4 and 5 to the figures at the commit it reports.",
+      "what": "Checklist answer 4 says check 4 resolves 133 references, but `make test` at 6ea2a7e prints \"132 section references\". Answer 5 gives `make doc-words BASE=05ad8bd` as 20956 -> 21911 (+955) in 10 files. Commit 6ea2a7e also changes CHANGELOG.md (+181), and the command prints 30444 -> 31580 (+1136) in 11 files. Impact L: the per-file figures are right and the CHANGELOG change is named elsewhere in the comment, so no reader is misled about the change. Effort S: a two-line correction.",
+      "how_found": "`make verify` (claims line); `make doc-words BASE=05ad8bd`."
+    },
+    {
+      "id": "F-289-7",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "C6",
+      "category": "defect",
+      "group": "row-link-header-line",
+      "related": "none",
+      "recommendation": "In table_rows, take the header as the line straight above the table's delimiter row (`|---|`), not the first line of the run of `|` lines, and add a fixture test with a `|` prose line directly above a table. The follow-up #298 or #267 may take it.",
+      "what": "agent-kit/scripts/check-claims.py lines 399 to 401 (table_rows) take a row's header as the first line of the unbroken run of lines starting with `|` above it. A paragraph line that starts with `|` directly above a table (no blank line) becomes the \"header\": on a fixture, `| not a header, prose` over `| Name | Value |` gives ranges [(4, 5), (7, 8)], so `make doc-words ROLE=` counts the prose line and leaves out the real header, which GFM renders as the table's header. Impact L: no live kit doc has that shape, the reference still resolves, and the count is off by one short line. Effort S: a few lines in one function and one test.",
+      "how_found": ".scratch/qa289d_probe.py, case B (fixture kits under .scratch/qa289d/, removed by the script)."
+    }
+  ]
+}

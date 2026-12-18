@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Say whether a sweep is due: print one line, read-only.
 
+Doc: `procedures/sweep.md`, When and who
+
 Run through the make target, from the project root:
     make sweep-due
 or directly:

@@ -88,12 +88,12 @@ class KitCase(unittest.TestCase):
         self.kit = self.root / "agent-kit"
         self.write("templates/Makefile.mk", MAKEFILE_MK)
         self.write("templates/task-template.md", "# Task\n")
-        self.write("scripts/verify.sh", "#!/bin/sh\n")
+        self.write("scripts/helper.sh", "#!/bin/sh\n")  # not in DOC_REQUIRED, so it needs no Doc: line
         self.write("blueprints.md", BLUEPRINTS)
         self.write("claude-code/START.md", "Start.\n")
         self.write("claude-code/agents/pm.md", "PM.\n")
         self.write("claude-code/hooks/guard_git.py", "\n")
-        self.write("team/pm.md", "PM role.\n")
+        self.write("team/notes.md", "PM role.\n")
         self.write("procedures/verify.md", "Verify.\n")
 
     def write(self, rel, text):
@@ -165,8 +165,8 @@ class MakeClaimsTest(KitCase):
     def test_fragment_targets_are_only_for_the_doc_naming_it(self):
         self.write("templates/extra.mk", "extra: ## Extra\n\t@echo extra\n")
         self.write("team/qa.md", "Merge `templates/extra.mk`.\n")
-        self.write("team/pm.md", "Run `make extra`.\n")
-        self.assert_fails("agent-kit/team/pm.md:1:", "`extra`")
+        self.write("team/notes.md", "Run `make extra`.\n")
+        self.assert_fails("agent-kit/team/notes.md:1:", "`extra`")
 
     def test_missing_mk_fragment_fails_path_check(self):
         self.write("team/qa.md", "Merge `templates/missing.mk`, then run `make extra`.\n")
@@ -179,37 +179,37 @@ class PathClaimsTest(KitCase):
         self.assert_passes()
 
     def test_kit_root_path_resolves(self):
-        self.write("team/pm.md", "Use `templates/task-template.md`.\n")
+        self.write("team/notes.md", "Use `templates/task-template.md`.\n")
         self.assert_passes()
 
     def test_kit_prefixed_paths_resolve_to_kit_root(self):
-        self.write("team/pm.md", "See `_docs/agent-kit/team/pm.md` and `agent-kit/scripts/verify.sh`.\n")
+        self.write("team/notes.md", "See `_docs/agent-kit/team/notes.md` and `agent-kit/scripts/helper.sh`.\n")
         self.assert_passes()
 
     def test_missing_path_fails_with_doc_line_and_span(self):
-        self.write("team/pm.md", "Line one.\nRun `scripts/nope.sh`.\n")
-        self.assert_fails("agent-kit/team/pm.md:2: kit path `scripts/nope.sh` does not exist")
+        self.write("team/notes.md", "Line one.\nRun `scripts/nope.sh`.\n")
+        self.assert_fails("agent-kit/team/notes.md:2: kit path `scripts/nope.sh` does not exist")
 
     def test_missing_kit_prefixed_path_fails(self):
-        self.write("team/pm.md", "See `_docs/agent-kit/team/nope.md`.\n")
+        self.write("team/notes.md", "See `_docs/agent-kit/team/nope.md`.\n")
         self.assert_fails("`_docs/agent-kit/team/nope.md`")
 
     def test_trailing_slash_must_be_a_directory(self):
-        self.write("team/pm.md", "See `templates/` and `claude-code/hooks/`.\n")
+        self.write("team/notes.md", "See `templates/` and `claude-code/hooks/`.\n")
         self.assert_passes()
-        self.write("team/pm.md", "See `scripts/verify.sh/`.\n")
-        self.assert_fails("kit directory `scripts/verify.sh/` does not exist")
+        self.write("team/notes.md", "See `scripts/helper.sh/`.\n")
+        self.assert_fails("kit directory `scripts/helper.sh/` does not exist")
 
     def test_placeholders_globs_anchors_and_bare_names_are_skipped(self):
         spans = ["templates/<name>.md", "scripts/*.sh", "scripts/$NAME", "team/~x",
-                 "templates/...", "scripts/x.sh FOO=1", "templates/a=b", "team/pm.md#",
+                 "templates/...", "scripts/x.sh FOO=1", "templates/a=b", "team/notes.md#",
                  "templates/two words.md", "agent-kit/https://x", "nope.md", "settings.json",
                  "src/app/nope.py", ".claude/agents/nope.md"]
-        self.write("team/pm.md", "".join(f"`{s}`\n" for s in spans))
+        self.write("team/notes.md", "".join(f"`{s}`\n" for s in spans))
         self.assert_passes()
 
     def test_paths_in_prose_are_not_checked(self):
-        self.write("team/pm.md", "Read scripts/nope.sh in prose.\n")
+        self.write("team/notes.md", "Read scripts/nope.sh in prose.\n")
         self.assert_passes()
 
 
@@ -245,8 +245,8 @@ class CoverageTest(KitCase):
 
 class TemplateFilesTest(KitCase):
     def test_missing_new_template_path_fails_with_doc_line_and_span(self):
-        self.write("team/pm.md", "Line one.\nCopy `templates/source.md`.\n")
-        self.assert_fails("agent-kit/team/pm.md:2: kit path `templates/source.md` does not exist")
+        self.write("team/notes.md", "Line one.\nCopy `templates/source.md`.\n")
+        self.assert_fails("agent-kit/team/notes.md:2: kit path `templates/source.md` does not exist")
 
     def test_filename_pattern_and_example_names_are_not_flagged(self):
         procedure = (REPO / "agent-kit" / "procedures" / "session-summary.md").read_text(encoding="utf-8")
@@ -353,13 +353,37 @@ class SectionReferenceTest(KitCase):
         self.write("team/qa.md", "See `process.md`, `NOPE_SETTING`.\n")
         self.assert_fails("agent-kit/team/qa.md:1: reference `process.md`, NOPE_SETTING: no heading")
 
-    def test_a_table_row_is_not_a_section(self):  # F-287-1
-        self.write("customizing.md", "# Customizing\n\n## Settings\n\n| Name | Default |\n|---|---|\n"
-                                     "| `WAIVABLE_GATES` | none |\n")
-        self.write("team/qa.md", "See `customizing.md`, `WAIVABLE_GATES`.\n")
-        self.assert_fails("reference `customizing.md`, WAIVABLE_GATES: no heading")
-        self.write("team/qa.md", "See `customizing.md`, Settings.\n")
-        self.assert_passes()
+    SETTINGS = ("# Customizing\n\n## Settings\n\n| Name | Default |\n|---|---|\n"
+                "| `WAIVABLE_GATES` | none |\n| `OTHER` | x |\n")
+
+    def test_a_backticked_name_resolves_to_one_table_row(self):  # #289 C6, row references
+        self.write("customizing.md", self.SETTINGS)
+        self.write("team/qa.md", "See `customizing.md`, `WAIVABLE_GATES`. And `customizing.md`, Settings.\n")
+        out = self.assert_passes()
+        self.assertIn("2 section references", out)
+        text = (self.kit / "customizing.md").read_text(encoding="utf-8")
+        self.assertEqual(claims.target_ranges(text, "WAIVABLE_GATES", code=True), ([(4, 5), (6, 7)], None))
+
+    def test_a_plain_name_never_names_a_row(self):  # #289 C6: only the backticked form names a row
+        self.write("customizing.md", self.SETTINGS.replace("`OTHER`", "Other"))
+        self.write("team/qa.md", "See `customizing.md`, Other.\n")
+        self.assert_fails("agent-kit/team/qa.md:1: reference `customizing.md`, Other: no heading, bold label or "
+                          "Lifecycle step called Other")
+
+    def test_a_row_reference_matching_nothing_is_refused(self):  # #289 C6, refused case
+        self.write("customizing.md", self.SETTINGS)
+        self.write("team/qa.md", "Intro.\nSee `customizing.md`, `NOPE_GATES`.\n")
+        self.assert_fails("agent-kit/team/qa.md:2: reference `customizing.md`, NOPE_GATES: no heading, bold label, "
+                          "Lifecycle step or table row called NOPE_GATES in customizing.md")
+
+    def test_a_row_reference_matching_two_targets_is_refused(self):  # #289 C6, refused case
+        for name, text in (("two rows", self.SETTINGS + "\n| Name | Note |\n|---|---|\n| `WAIVABLE_GATES` | again |\n"),
+                           ("a row and a heading", self.SETTINGS + "\n## WAIVABLE_GATES\n\nText.\n")):
+            with self.subTest(case=name):
+                self.write("customizing.md", text)
+                self.write("team/qa.md", "Intro.\nSee `customizing.md`, `WAIVABLE_GATES`.\n")
+                self.assert_fails("agent-kit/team/qa.md:2: reference `customizing.md`, WAIVABLE_GATES: "
+                                  "`WAIVABLE_GATES` matches 2 targets")
 
     def test_backticked_sections_that_resolve_and_lists_of_names_pass(self):  # F-287-1
         self.write("team/qa.md", "See `process.md`, `Tiers`. Expect `process.md`, `scripts`, `procedures` and more.\n"
@@ -458,6 +482,45 @@ class SectionReferenceTest(KitCase):
                 self.assertIn(shown, str(caught.exception))
                 self.assertTrue(caught.exception.at("team/qa.md").startswith(f"team/qa.md:{line}: {refusal}"))
 
+    LABEL_FORMS = ("  **Reads** (sections):", "- **Reads** (sections):", "**Reads:** the sections")
+
+    def test_a_reads_label_written_another_way_is_refused(self):  # #289 C9, F-293-2
+        for name in ("qa.md", "pm.md", "software-engineer.md", "qa-engineer.md"):
+            for form in self.LABEL_FORMS:
+                with self.subTest(name=name, form=form):
+                    self.write(f"team/{name}", f"Role.\n\n{form}\n- `process.md`, Tiers\n\nBody.\n")
+                    out = self.assert_fails(f"agent-kit/team/{name}:3: a line holding `**Reads` that is not the Reads "
+                                            f"label", form.strip())
+                    self.assertNotIn("no Reads label", out)
+                    (self.kit / "team" / name).unlink()
+
+    def test_a_quoted_label_after_a_good_one_is_refused(self):  # #289 C9: fails closed on prose too
+        self.write("team/qa.md", "QA.\n\n**Reads** (sections):\n- `process.md`, Tiers\n\nWrite `- **Reads**` here.\n")
+        self.assert_fails("agent-kit/team/qa.md:6: a line holding `**Reads` that is not the Reads label")
+
+    def test_a_role_file_with_no_reads_label_is_refused(self):  # #289 C9
+        for name in ("pm.md", "software-engineer.md", "qa-engineer.md"):
+            with self.subTest(name=name):
+                self.write(f"team/{name}", "Role.\n\nBody, with no list.\n")
+                self.assert_fails(f"agent-kit/team/{name}: no Reads label")
+                self.write(f"team/{name}", "Role.\n\n**Reads** (sections):\n- `process.md`, Tiers\n\nBody.\n")
+                self.assert_passes()
+                (self.kit / "team" / name).unlink()
+        self.write("team/notes.md", "Not a role file, no label.\n")  # only the three role files need one
+        self.assert_passes()
+
+    def test_the_reads_reader_raises_on_the_label_cases(self):  # #289 C9
+        for form in self.LABEL_FORMS:
+            with self.subTest(form=form):
+                with self.assertRaises(claims.ReadsError) as caught:
+                    claims.reads_list(["Role.", "", form, "- `a.md`, A"])
+                self.assertEqual(caught.exception.index, 2)
+        with self.assertRaises(claims.ReadsError) as caught:
+            claims.reads_list(["Role.", "Body."], required=True)
+        self.assertIsNone(caught.exception.index)
+        self.assertTrue(caught.exception.at("team/pm.md").startswith("team/pm.md: no Reads label"))
+        self.assertEqual(claims.reads_list(["Role.", "Body."]), [])
+
     def test_a_reads_list_ends_at_its_blank_line_or_the_end_of_the_file(self):  # F-287-22
         for text in ("QA.\n\n**Reads** (sections):\n\n- `process.md`, Tiers\n- `process.md`, Heavy gates\n\n"
                      "* a later list\n+ and more\nBody.\n",
@@ -509,6 +572,19 @@ class DocLineTest(KitCase):
                 self.write(f"scripts/{name}", "#!/bin/sh\n# No doc line here.\necho '# Doc: `process.md`, Tiers'\n")
                 self.assert_fails(f"scripts/{name}: no `Doc:` line in its header comment")
                 (self.kit / "scripts" / name).unlink()
+
+    def test_every_listed_script_with_no_doc_line_is_refused(self):  # #289 C3
+        for name in claims.DOC_REQUIRED:
+            with self.subTest(name=name):
+                self.write(f"scripts/{name}", "#!/bin/sh\n# A header with no doc line.\n")
+                self.assert_fails(f"scripts/{name}: no `Doc:` line in its header comment")
+                (self.kit / "scripts" / name).unlink()
+
+    def test_doc_required_names_every_script_the_report_lists(self):  # #289 C3, the report's list
+        self.assertEqual(set(claims.DOC_REQUIRED), {
+            "assert-clean.sh", "check-claims.py", "check-format.py", "check-tier.sh", "decisions.py", "doc-words.py",
+            "findings.py", "issue-close.sh", "issue-comment.sh", "issue-create.sh", "kit-check.py", "pr-open.sh",
+            "route-findings.py", "settings.py", "sweep-due.py", "verify.sh"})
 
     NOT_EXACT = "`Doc:` line is not exactly Doc: `<file>.md`, <Section>, with nothing after the section"
 

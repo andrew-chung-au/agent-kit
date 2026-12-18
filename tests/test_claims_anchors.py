@@ -31,26 +31,26 @@ class AnchorClaimsTest(KitCase):
         self.write("team/engineer.md", "# Engineer\n\n## Commits\n\nText.\n\n## Commits and pushes\n")
 
     def test_valid_anchor_passes(self):
-        self.write("team/pm.md", "See `team/engineer.md#commits` and `_docs/agent-kit/team/engineer.md#commits-and-pushes`.\n")
+        self.write("team/notes.md", "See `team/engineer.md#commits` and `_docs/agent-kit/team/engineer.md#commits-and-pushes`.\n")
         self.assert_passes()
 
     def test_anchor_in_another_file_passes(self):
-        self.write("team/pm.md", "See `team/engineer.md#commits` and `procedures/verify.md#verify`.\n")
+        self.write("team/notes.md", "See `team/engineer.md#commits` and `procedures/verify.md#verify`.\n")
         self.write("procedures/verify.md", "# Verify\n")
         self.assert_passes()
 
     def test_missing_file_fails_with_doc_line_and_claim(self):
-        self.write("team/pm.md", "One.\nSee `team/nope.md#commits`.\n")
-        self.assert_fails("agent-kit/team/pm.md:2: kit path `team/nope.md#commits` does not exist")
+        self.write("team/notes.md", "One.\nSee `team/nope.md#commits`.\n")
+        self.assert_fails("agent-kit/team/notes.md:2: kit path `team/nope.md#commits` does not exist")
 
     def test_missing_heading_fails_with_doc_line_and_claim(self):
-        self.write("team/pm.md", "One.\nTwo.\nSee `team/engineer.md#nope`.\n")
-        self.assert_fails("agent-kit/team/pm.md:3: kit path `team/engineer.md#nope` has no heading with anchor `#nope`")
+        self.write("team/notes.md", "One.\nTwo.\nSee `team/engineer.md#nope`.\n")
+        self.assert_fails("agent-kit/team/notes.md:3: kit path `team/engineer.md#nope` has no heading with anchor `#nope`")
 
     def test_link_without_anchor_behaves_as_before(self):
-        self.write("team/pm.md", "See `team/engineer.md` and `team/missing.md`.\n")
+        self.write("team/notes.md", "See `team/engineer.md` and `team/missing.md`.\n")
         self.assert_fails("kit path `team/missing.md` does not exist")
-        self.write("team/pm.md", "See `team/engineer.md`.\n")
+        self.write("team/notes.md", "See `team/engineer.md`.\n")
         self.assert_passes()
 
     def test_hash_in_urls_placeholders_and_other_spans_is_skipped(self):
@@ -58,11 +58,11 @@ class AnchorClaimsTest(KitCase):
                  "team/engineer.md#", "scripts/verify.sh#nope", "team/a=b.md#nope",
                  "team/two words.md#nope", "team/engineer.md#a#b", "team/engineer.md#...",
                  "nope.md#commits", "team/$X.md#nope"]
-        self.write("team/pm.md", "".join(f"`{s}`\n" for s in spans))
+        self.write("team/notes.md", "".join(f"`{s}`\n" for s in spans))
         self.assert_passes()
 
     def test_anchor_in_prose_is_not_checked(self):
-        self.write("team/pm.md", "See team/engineer.md#nope in prose.\n")
+        self.write("team/notes.md", "See team/engineer.md#nope in prose.\n")
         self.assert_passes()
 
 

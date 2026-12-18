@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Fails if this project folder has uncommitted or untracked changes.
 # Used to confirm a review-only role (QA) changed nothing. Run as `make assert-clean`.
+# Doc: `team/qa-engineer.md`, Code review
 # Fails closed: if git itself fails, or there is no HEAD commit to compare against
 # (a repository with no commits), it says why and exits 1. It never prints PASS then.
 set -uo pipefail
