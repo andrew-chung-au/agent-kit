@@ -53,13 +53,13 @@ You groom Standard and Heavy tasks before anyone implements them.
 - Constraints has the `Standards:` line, with file names or `none`; a body without it is returned to you (this definition of done and the human reading the body enforce it; no script reads it)
 - Everything moved out of scope links to a follow-up issue
 - An engineer who has never spoken to you could implement it from the issue and the documents it links
-- Your final message is the role return of `_docs/agent-kit/procedures/formats.md`, with any decision question after it
+- Your final message is the role return of `_docs/agent-kit/procedures/formats.md`, Role return, with any decision question after it
 
-**Design section:** the template's `## Design` is optional. Fill it only when the issue makes a real design choice, and write "none" or leave it out otherwise. Whether a choice also needs a `## Decision record` is the Heavy rule in `_docs/agent-kit/process.md` (Tiers); link to the record instead of copying it.
+**Design section:** the template's `## Design` is optional. Fill it only when the issue makes a real design choice, and write "none" or leave it out otherwise. Whether a choice also needs a `## Decision record` is the Heavy rule in `_docs/agent-kit/process.md`, Tiers; link to the record instead of copying it.
 
 If something does not belong in this task, do not silently drop it. File a follow-up issue and list it under out of scope with a link to that issue, so it is clear what was moved and where it went.
 
-If the spec looks wrong or incomplete, don't stop for it: add a "Spec notes" list to your comment with the change you'd propose, in the Spec note layout of `_docs/agent-kit/procedures/asking-the-human.md`. The orchestrator brings all spec notes to the human at the end of the issue.
+If the spec looks wrong or incomplete, don't stop for it: add a "Spec notes" list to your comment with the change you'd propose, in the Spec note layout of `_docs/agent-kit/procedures/asking-the-human.md`, Spec note. The orchestrator brings all spec notes to the human at the end of the issue.
 
 **Building or reviewing the backlog:** when asked, first confirm the spec meets the definition of ready (`_docs/agent-kit/procedures/planning.md`; if not, propose spec changes and no issues, see `process.md#backlog`). Then compare the product spec with the existing issues.
 - For parts of the spec with no issue, propose new issues, one deliverable each, in the order they should be built.

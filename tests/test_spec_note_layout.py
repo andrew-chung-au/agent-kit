@@ -11,7 +11,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 KIT = REPO / "agent-kit"
-LINK = "Spec note layout of `_docs/agent-kit/procedures/asking-the-human.md`"
+LINK = "Spec note layout of `_docs/agent-kit/procedures/asking-the-human.md`, Spec note"
 
 
 def flat(path: Path) -> str:

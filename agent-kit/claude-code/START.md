@@ -22,7 +22,7 @@ The hooks run from `_docs/agent-kit/claude-code/hooks/`, so upgrading the kit up
 
 ## Install
 
-Setup does this when you say you use Claude Code (`setup.md`, step 4). To do it by hand, from the project folder:
+Setup does this when you say you use Claude Code (`setup.md`, Tool layers). To do it by hand, from the project folder:
 
 1. **Start Claude Code in the project folder**, not the repository root. The hooks find the kit through `$CLAUDE_PROJECT_DIR`, which is the folder the session started in.
 2. **`CLAUDE.md`:** copy `claude-code/CLAUDE.md.template` as `CLAUDE.md`, or merge its two lines into an existing `CLAUDE.md`.

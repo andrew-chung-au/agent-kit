@@ -1,6 +1,6 @@
 # Orchestrator comments
 
-Layouts for the orchestrator's five issue comments. Copy one; fill in the facts.
+Layouts for the orchestrator's five issue comments, and its second QA launch message. Copy one; fill in the facts.
 
 Rules: start with `Orchestrator:`. Post with `make issue-comment N=<n> FILE=.scratch/<name>.md`, never a raw `gh` write (`templates/Makefile.github.mk`). Name no env file: the scanner refuses.
 
@@ -40,3 +40,7 @@ Fixed: who built it, what moved or wasn't done, what isn't verified, and the lin
 Logged findings: `Findings (<grade>: logged)` headings, one bullet each (`asking-the-human.md`).
 **Fact:** every value in those lines; each shipped finding, and how; each logged finding; each decision point, with its impact, effort, mode and answer.
 Never close without QA PASS. Post after the human's merge and `git fetch origin`, then `make issue-close N=<n>`. Close as not planned only after the human approved that closure: `Orchestrator: Close as not planned` with `Human approved closure: <YYYY-MM-DD>` and `Backlog review: <path or comment URL>`, then add `REASON=not-planned`.
+
+## Second QA launch message
+
+For a Heavy issue's second QA launch, the launch message limits QA to the whole checklist of `team/qa-engineer.md`, Code review, with nothing added or dropped.

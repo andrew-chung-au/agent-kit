@@ -91,7 +91,7 @@ class CommitsAndPushesTest(unittest.TestCase):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, step8)
         self.assertIn("The close waits for the human's merge (step 10)", step9)
-        self.assertIn("post the Close comment (`procedures/orchestrator-comments.md`), and run "
+        self.assertIn("post the Close comment (`procedures/orchestrator-comments.md`, Close), and run "
                       "`make issue-close N=<number>` on the issue branch", step9)
         self.assertIn("the session summary named for the issue is on the branch", COMMITS)
         close = " ".join((KIT / "procedures" / "orchestrator-comments.md").read_text(encoding="utf-8").split())
