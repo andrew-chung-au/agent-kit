@@ -1,0 +1,97 @@
+{
+  "issue": 219,
+  "logged": "2026-12-18T00:00Z",
+  "findings": [
+    {
+      "id": "F-219-1",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "none",
+      "category": "defect",
+      "group": "tier-enforcement-doc",
+      "related": "none",
+      "recommendation": "In a follow-up, change process.md line 125 to say the closing gate reads the effective tier while the launches stay the orchestrator's read, and update the sentence pinned at tests/test_tier_proposal.py:132.",
+      "what": "process.md line 125 still says \"No script or hook computes the tier\", but this change makes issue-close.sh compute the effective tier for the closing gate; tests/test_tier_proposal.py:132 pins the now-stale sentence.",
+      "how_found": "Read the full diff and process.md (Tiers), then grepped the sentence the change contradicts."
+    },
+    {
+      "id": "F-219-2",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "C3",
+      "category": "debt",
+      "group": "close-tier-test-gap",
+      "related": "none",
+      "recommendation": "Add a case with a matching owner PM hash record and a conf that read_settings refuses (for example CLOSE_UNPROVEN_TIER=heavy), asserting the close still succeeds, so both halves of C3 are covered.",
+      "what": "C3 says a close with a tier label or a matching record never depends on the conf, but tests/test_issue_close.py (UnprovenTierTest) tests only the tier-label half; no test gives a matching record a conf that read_settings would refuse.",
+      "how_found": "Read the C3 Check against the test file and ran the missing case in .scratch/qa-219-probes.py (C3-matching-record-never-reads-conf); it passed, so the code is right and only the test is missing."
+    },
+    {
+      "id": "F-219-4",
+      "impact": "L",
+      "effort": "S",
+      "scope": "out",
+      "criterion": "none",
+      "category": "defect",
+      "group": "close-layout-line-endings",
+      "related": "F-219-3",
+      "recommendation": "Read line_value's value with splitlines() as proposed_tier now does, or strip a trailing carriage return, and add CRLF cases for the Close, not-planned and Light layouts.",
+      "what": "A CRLF Orchestrator Close comment, and a CRLF not-planned comment, are refused: line_value in agent-kit/scripts/issue-close.sh matches with re.M, so `[ \\t]*$` never consumes the `\\r` before the `\\n` and the Merge commit, Verify, Summary, Human approved closure and Backlog review lines are not found. The failure is safe (exit 4, no PATCH), and line_value predates #219.",
+      "how_found": ".scratch/qa-219-rc-crlf-lines.py cases S and U (CRLF Close: exit 4, no PATCH; CRLF not-planned: exit 4, no PATCH); `git grep -n \"def line_value\" 5644f61` shows it in the parent of the #219 commit."
+    },
+    {
+      "id": "F-219-6",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "C4",
+      "category": "defect",
+      "group": "close-tier-test-gap",
+      "related": "none",
+      "recommendation": "Add an accepting case to `ProposalTierTest` for `Proposed tier:\\theavy \\t` and `Proposed tier:heavy` (one PASS refused, two close), so the whitespace tolerance C4 states is pinned as the refusals are.",
+      "what": "C4 says spaces or tabs between the colon and the word, or after the word, are ignored, but no test in `tests/test_issue_close.py` or `tests/test_kit_docs.py` has such a line: every accepting fixture writes exactly `Proposed tier: <word>` through `pm_record`. The script does ignore them (`PROPOSED` in agent-kit/scripts/issue-close.sh). Impact L: a regression there would refuse the close (fail closed), never close early. Effort S: one subtest in one file.",
+      "how_found": "`grep -n \"Proposed tier\" tests/test_issue_close.py tests/test_kit_docs.py`; `.scratch/qa-219-r3-probes.py` case A shows six whitespace variants read as heavy."
+    },
+    {
+      "id": "F-219-7",
+      "impact": "M",
+      "effort": "R",
+      "scope": "out",
+      "criterion": "none",
+      "category": "defect",
+      "group": "close-tier-line-lookalikes",
+      "related": "F-287-25",
+      "recommendation": "In a follow-up issue, make the checker refuse (exit 4, nothing closed) when the first owner `PM:` comment for the current body's hash has no exact tier line but does have a line that names `proposed tier` in another form (a list marker, bold, an indent or other letter case), instead of reading it as a record with no proposal; add one test per form.",
+      "what": "In the first owner `PM:` comment for the current body's hash, `- Proposed tier: heavy`, `**Proposed tier:** heavy`, ` Proposed tier: heavy`, `proposed tier: heavy` and `Proposed Tier: heavy` are not read (agent-kit/scripts/issue-close.sh, `PROPOSED.fullmatch`), so the comment counts as a hash record with no proposal and an issue the PM meant as Heavy closes as Standard after one PASS, with no message. Near-miss values on a real tier line refuse (C4), so a PM slip on the value fails closed but a slip on the line's form fails open. `team/pm.md` (Tier line) documents these forms as \"not read at all\", and before #219 every such issue closed as Standard, so the change did not cause it. Impact M: the orchestrator still reads the tier and runs the Heavy gates, so the correct outcome is reachable, but the closing gate's backstop is silent here. Effort R: a refusal rule and five tests in two files, with care not to refuse prose mentions.",
+      "how_found": "Read the diff; `.scratch/qa-219-2nd-probes.py` case P2: each of the five forms with one QA PASS gave exit 0 and one PATCH call."
+    },
+    {
+      "id": "F-219-8",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "C4",
+      "category": "defect",
+      "group": "refusal-traceback",
+      "related": "none",
+      "recommendation": "Catch `UnicodeEncodeError` around `body_digest(issue_body)` and exit 2 (\"cannot tell\"), and add a lone-surrogate body case to `CannotTellTierTest`.",
+      "what": "An issue body holding a lone surrogate (JSON `\"\\ud800\"`) makes the checker crash in `body_digest` (agent-kit/scripts/issue-close.sh, called outside any try), so Python prints a traceback and exits 1, and the script prints `refused: ; nothing was closed` with an empty reason instead of \"cannot tell\". Nothing is closed and the exit is 4. Impact L: GitHub does not return such a body, and the outcome stays correct (refused, exit 4, no PATCH). Effort S: a few lines and one subtest.",
+      "how_found": "`.scratch/qa-219-2nd-probes.py` case P1: exit 4, no PATCH, stderr is a `UnicodeEncodeError` traceback followed by `issue-close: refused: ; nothing was closed`."
+    },
+    {
+      "id": "F-219-9",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "none",
+      "category": "defect",
+      "group": "github-module-docs",
+      "related": "none",
+      "recommendation": "When an issue next changes agent-kit/blueprints.md, add `scripts/settings.py` to the GitHub module row's list of scripts the wrappers use.",
+      "what": "agent-kit/blueprints.md line 25 lists what the GitHub module's wrappers use (`scan-issue-body.sh`, `issue-text-lib.sh`, `github_api.py`, `secret-patterns.txt`). Since #219, `issue-close.sh` also imports `scripts/settings.py`, and the row doesn't name it. The kit is installed whole and the CHANGELOG entry says to copy `settings.py`, so no install is affected. Impact L: an incomplete but not misleading list; the outcome stays correct. Effort S: a few words in one file, which the Files list kept out of this issue.",
+      "how_found": "Read the diff, then `grep -n settings.py agent-kit/blueprints.md` (no match) and `git grep -n github_api.py cc6a1c4 -- agent-kit/blueprints.md`."
+    }
+  ]
+}
