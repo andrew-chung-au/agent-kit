@@ -32,13 +32,13 @@ Skipped lines (not JSON objects): 0
 Unknown or unrecognised records: 0
 ```
 
-Asks per tool and class (edit rows; DENIED is 0 in every row):
+Asks per tool and class (edit rows; OpenCode rows have DENIED 0, while Claude Code rows show `-` in each reply column because its hook events carry no reply):
 
 - **OpenCode:** 109 asks over 34 rows, DENIED 0 everywhere. Kit 97 asks over 28 rows (`agent-kit/scripts/issue-close.sh` 23, `agent-kit/githooks/pre-merge-commit` 9, `agent-kit/procedures/permission-log.md` 8, `agent-kit/CHANGELOG.md` 6, `agent-kit/customizing.md` 6, and the rest of the kit); release prose 7 asks over 2 rows (CHANGELOG 6, README 1); settings 4 asks over 3 rows (`.githooks/pre-merge-commit` 2, `.claude/settings.json` 1, `opencode.json` 1); config 1 ask over 1 row (`agent-kit.conf`). Scratch, records and tests: no asks in the window.
 - **Claude Code:** 11 asks over 2 rows, outcome `-` (no reply recorded for the class): kit 2 asks over 1 row (`agent-kit/scripts/kit-feedback.py`), release prose 9 asks over 1 row (`agent-kit/README.md`).
 - **CodeBuddy, Kiro, Antigravity:** no logs.
 
-**Rule applied:** a class may be allowed only where the report shows no denied reply for it in the window, and where the tool records no reply for the class, the record says so and allows it on the C3 analysis instead, never on the report alone. No allowed class has a denied reply: every edit row has DENIED 0, the prompt-free classes show no edit rows in the window, and Claude Code's classes carry the `Outcomes not recorded for` line (`-`) beside the decision below. For the prompt-free classes the report proves only that nothing was denied; their allowance rests on C3's analysis.
+**Rule applied:** a class may be allowed only where the report shows no denied reply for it in the window, and where the tool records no reply for the class, the record says so and allows it on the C3 analysis instead, never on the report alone. No allowed class has a denied reply: every OpenCode edit row has DENIED 0, the prompt-free classes show no edit rows in the window, and Claude Code's rows show the recorded `-` for no reply with the `Outcomes not recorded for` line beside the decision below. For the prompt-free classes the report proves only that nothing was denied; their allowance rests on C3's analysis.
 
 ## Five classes (C3)
 
