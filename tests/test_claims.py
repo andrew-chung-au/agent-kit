@@ -704,6 +704,24 @@ class RealKitTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("claims: OK", result.stdout)
 
+    def test_second_qa_launch_names_its_checklist_by_checked_references(self):  # #298 C5, F-298-1
+        kit = REPO / "agent-kit"
+        process = kit / "process.md"
+        launch = claims.section_text(process.read_text(encoding="utf-8"), "Second QA launch")
+        found = [(path, section) for line in launch.splitlines() for path, section in claims.references(line, process, kit)]
+        self.assertIn(("procedures/orchestrator-comments.md", "Second QA launch message"), found)
+        problem, target = claims.resolve_reference("procedures/orchestrator-comments.md", "Second QA launch message",
+                                                   process, kit)
+        self.assertIsNone(problem)
+        message = claims.section_text(target.read_text(encoding="utf-8"), "Second QA launch message")
+        self.assertIn(("team/qa-engineer.md", "Code review"),
+                      [ref for line in message.splitlines() for ref in claims.references(line, target, kit)])
+        self.assertIn("whole checklist", message)
+        # The pointer is checked: a renamed or missing target is refused, as check 4 refuses it.
+        problem, _ = claims.resolve_reference("procedures/orchestrator-comments.md", "Second QA launch note",
+                                              process, kit)
+        self.assertIn("no heading, bold label or Lifecycle step called Second QA launch note", problem)
+
 
 class ScopeTest(KitCase):
     def test_docs_outside_the_kit_are_not_read(self):
