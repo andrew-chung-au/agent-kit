@@ -79,6 +79,10 @@ issue-close: ## Close one issue when its recorded history shows the process was 
 	$(if $(value REASON),$(if $(call issue-reason-ok,$(value REASON)),,$(error Usage: make issue-close N=<issue number> [REASON=completed|not-planned])))
 	@bash agent-kit/scripts/issue-close.sh "$(N)" $(if $(value REASON),"$$REASON")
 
+next: ## Print an issue's next allowed step, what is missing and the human's judgment points (read-only): make next N=<issue number>
+	$(if $(call issue-number-ok,$(value N)),,$(error Usage: make next N=<issue number>))
+	@python3 -B agent-kit/scripts/next.py "$(N)"
+
 pr-open: ## Open a draft pull request from the pushed session branch (FILE: first line Title: <text>, blank line, body with Refs #N): make pr-open N=<issue number> FILE=.scratch/<name>.md
 	$(if $(call issue-number-ok,$(value N)),,$(error Usage: make pr-open N=<issue number> FILE=.scratch/<name>.md))
 	$(if $(call issue-file-ok,$(value FILE)),,$(error Usage: make pr-open N=<issue number> FILE=.scratch/<name>.md - one word under .scratch/ with letters digits . _ / - only))

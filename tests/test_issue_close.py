@@ -1226,7 +1226,8 @@ class DocsTest(unittest.TestCase):
         self.assertIn("`QA PASS commit: <7 to 40 hex>` (its text appears in the latest owner `QA:` PASS; not for "
                       "Light) and `Merge commit: <7 to 40 hex>` (the work's pull request's merge commit on the default "
                       "branch) each hold exactly one lowercase hash with nothing after it on the line", close)
-        script = SCRIPT.read_text(encoding="utf-8")
+        # #294 C7 (D-294-3 q2=A): the rule's code moved to the shared module issue-close.sh imports.
+        script = (KIT / "scripts" / "issue_record.py").read_text(encoding="utf-8")
         self.assertIn('HEX = r"[0-9a-f]{7,40}"', script)
         self.assertIn('r")[ \\t]*$", body, re.M)', script)
 

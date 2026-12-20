@@ -1135,7 +1135,8 @@ class MakeTargetTest(FakeGhMixin, unittest.TestCase):
         # #119 added issue-close and #239 pr-open; anything beyond these four is still refused.
         template = (KIT / "templates" / "Makefile.github.mk").read_text(encoding="utf-8")
         targets = re.findall(r"(?m)^([a-z][a-z-]*):(?!=)", template)
-        self.assertEqual(targets, ["issue-create", "issue-comment", "issue-close", "pr-open"])
+        # #294 C9 (D-294-5 q2=A) added the read-only next target.
+        self.assertEqual(targets, ["issue-create", "issue-comment", "issue-close", "next", "pr-open"])
 
 
 if __name__ == "__main__":

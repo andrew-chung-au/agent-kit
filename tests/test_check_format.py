@@ -403,7 +403,8 @@ class QaCommentTest(Runner):
         self.assert_ok("qa", "QA: PASS\nCommit: 1a2b3c4\nFindings: 0 fail / 0 log\n\nCriteria\n- [x] C1. x - PASS\n", QA_N)
 
     def test_issue_close_reads_the_new_layout(self):
-        script = (KIT / "scripts" / "issue-close.sh").read_text(encoding="utf-8")
+        # #294 C7 (D-294-5 q1=A): the rule's code moved to the shared module issue-close.sh imports.
+        script = (KIT / "scripts" / "issue_record.py").read_text(encoding="utf-8")
         self.assertIn(r're.match(r"QA: PASS\b", first)', script)
         self.assertIn("if named not in latest[2]:", script)  # the commit appears in line 2
 

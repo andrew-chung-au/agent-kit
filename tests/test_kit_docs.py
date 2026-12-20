@@ -113,7 +113,8 @@ def tier_line_ok(line: str) -> bool:
 
 def close_script_tier_rule():
     """The PROPOSED pattern and TIERS of scripts/issue-close.sh, read from its source."""
-    source = read(SCRIPTS / "issue-close.sh")
+    # #294 C7 (D-294-5 q1=A): the rule's code moved to the shared module issue-close.sh imports.
+    source = read(SCRIPTS / "issue_record.py")
     pattern = re.search(r'^PROPOSED = re\.compile\((r"[^"]*")\)$', source, re.M).group(1)
     tiers = re.search(r"^TIERS = (\([^)]*\))$", source, re.M).group(1)
     return re.compile(ast.literal_eval(pattern)), ast.literal_eval(tiers)
