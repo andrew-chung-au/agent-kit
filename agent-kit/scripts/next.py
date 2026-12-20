@@ -32,7 +32,8 @@ or the same with `not clean` (optionally `not clean: <what failed>`) in place of
 `clean, HEAD unmoved`. A comment holding any Close comment line (`QA PASS commit:`,
 `Merge commit:`, `Verify:`, `Summary:`) is not a record. A record names a verdict when its URL
 is that QA comment's URL and it was posted at or after it. A verdict with no record naming
-it is not clean; one whose first record says not clean is discarded.
+it is not clean; one whose first record says not clean is discarded, and once a later verdict
+replaces it, it needs no clean record and makes no order breach.
 
 Output, each a `<Label>: <value>` line (procedures/formats.md, The line rule), in this order:
     State: <state>
@@ -47,6 +48,8 @@ States (the order they are tested in):
     unknown            Light (not covered), not open, unreadable, or a close the gate refuses
     issue-close-due    the close gate (check_close) allows the close: Next `make issue-close`
     records-missing    the gate allows it, but a counted verdict has no clean record
+    discarded-verdict-counted  the gate allows it only by counting a verdict a not-clean
+                       record discarded (the gate reads no record)
     not-approved       no `approved` label
     hash-mismatch      the body's sha256 is not the recorded one (make issue-hash)
     confirm-missing    label-first path without the Confirm comment for this body
@@ -223,11 +226,28 @@ def derive(ctx):
             raise Unknown(f"a Close comment is posted, but make issue-close would refuse: {why}")
     except issue_record.CannotTell:
         raise Unknown("make issue-close could not tell whether the issue may be closed")
+    # A verdict whose first record says not clean is discarded (Lifecycle step 5); once a later
+    # verdict replaces it, it needs no clean record and makes no order breach (F-294-1).
+    replaced = [c for c, _ in found[:-1] if record(c) is False]
     if merge is not None:
         needed = [c for c, _ in after] + ([found[-1][0]] if found and found[-1][0] not in
                                          [c for c, _ in after] else [])
-        lacking = [c for c in needed if record(c) is not True]
-        if lacking:
+        lacking = [c for c in needed if record(c) is not True and c not in replaced]
+        without = None
+        if replaced and not lacking:
+            # The close gate reads no record, so it may count a discarded verdict: ask it again
+            # without the discarded comments.
+            kept = [item for index, item in enumerate(issue["comments"])
+                    if index not in {c[1] for c in replaced}]
+            try:
+                issue_record.check_close(dict(issue, comments=kept), repo, "completed")
+            except (issue_record.Refused, issue_record.CannotTell) as why:
+                without = str(why) or "it cannot tell"
+        if without is not None:
+            advice.set("discarded-verdict-counted", "waits for the human (the Human line)", RULE["assert"])
+            advice.ask("the close counts a QA verdict an Assert clean record discarded; without it, make "
+                       f"issue-close would refuse: {without}", RULE["assert"])
+        elif lacking:
             advice.set("records-missing", "waits for the human (the Human line)", RULE["assert"])
             advice.missing = [f"a clean Assert clean record naming {advice.url(c)}" for c in lacking]
             advice.ask("the Close comment is posted, but these QA verdicts have no clean Assert clean record, so "
@@ -275,7 +295,10 @@ def derive(ctx):
     add_points()
 
     for (first, v1), (second, _) in zip(after, after[1:]):
-        if record(first, before=second[0]) is None:
+        between = record(first, before=second[0])
+        if between is False:
+            continue  # discarded by a not-clean record and re-run: Lifecycle step 5 followed (F-294-1)
+        if between is None:
             advice.ask(f"order breach: QA comments {advice.url(first)} and {advice.url(second)} have no Assert "
                        "clean record between them (a parallel launch?), and the process doesn't say which "
                        "verdict stands", RULE["assert"])

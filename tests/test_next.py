@@ -258,6 +258,77 @@ class RecordTest(unittest.TestCase):
         self.assertEqual(run_checker(view, repo, REPO).returncode, 0)
 
 
+def gate(comments):
+    """issue-close.sh's own checker on these comments: True when it would allow the close."""
+    view = {"number": 7, "state": "OPEN", "labels": [{"name": "approved"}], "author": {"login": OWNER},
+            "body": BODY, "comments": comments}
+    return run_checker(view, {"owner": {"login": OWNER}}, REPO).returncode == 0
+
+
+class DiscardedVerdictTest(unittest.TestCase):
+    """F-294-1: a verdict a not-clean record discarded, then re-run, is Lifecycle step 5 followed."""
+
+    def assert_no_breach(self, lines, code):
+        self.assertNotEqual(code, 3, lines)
+        self.assertEqual(field(lines, "Human"), ["none"], lines)
+
+    def test_a_discarded_fail_re_run_standard_and_heavy(self):
+        for tier in ("standard", "heavy"):
+            with self.subTest(tier=tier):
+                history = [pm(tier), eng(1), qfail(2), rec(3, 2, clean=False), qpass(4), rec(5, 4)]
+                lines, code = advise(history)
+                self.assert_no_breach(lines, code)
+                self.assertEqual(field(lines, "State"),
+                                 ["second-qa-due" if tier == "heavy" else "close-comment-due"])
+
+    def test_a_discarded_pass_re_run_standard_and_heavy(self):
+        for tier in ("standard", "heavy"):
+            with self.subTest(tier=tier):
+                history = [pm(tier), eng(1), qpass(2), rec(3, 2, clean=False), qpass(4), rec(5, 4)]
+                lines, code = advise(history)
+                self.assert_no_breach(lines, code)
+                self.assertEqual(field(lines, "State"),
+                                 ["second-qa-due" if tier == "heavy" else "close-comment-due"])
+                if tier == "heavy":
+                    self.assertEqual(field(lines, "Input"), [f"the first PASS {url(4)}"])
+
+    def test_the_re_run_still_needs_its_own_record(self):
+        lines, _ = advise([pm(), eng(1), qfail(2), rec(3, 2, clean=False), qpass(4)])
+        self.assertEqual(field(lines, "State"), ["assert-clean-due"])
+        self.assertEqual(field(lines, "Missing"), [f"an Assert clean record naming {url(4)}"])
+
+    def test_close_agrees_with_the_gate_after_a_discarded_verdict(self):
+        cases = {
+            "standard, discarded FAIL": [pm(), eng(1), qfail(2), rec(3, 2, clean=False), qpass(4), rec(5, 4),
+                                         close(6)],
+            "standard, discarded PASS": [pm(), eng(1), qpass(2), rec(3, 2, clean=False), qpass(4), rec(5, 4),
+                                         close(6)],
+            "heavy, discarded FAIL": [pm("heavy"), eng(1), qfail(2), rec(3, 2, clean=False), qpass(4), rec(5, 4),
+                                      qpass(6), rec(7, 6), close(8)],
+            "heavy, discarded PASS": [pm("heavy"), eng(1), qpass(2), rec(3, 2, clean=False), qpass(4), rec(5, 4),
+                                      qpass(6), rec(7, 6), close(8)],
+        }
+        for name, history in cases.items():
+            with self.subTest(name=name):
+                self.assertTrue(gate(history))
+                lines, code = advise(history)
+                self.assertEqual(field(lines, "Next"), ["make issue-close N=7"], lines)
+                self.assertEqual(code, 0)
+
+    def test_a_discarded_pass_the_gate_needs_is_not_counted(self):
+        # Heavy: the gate reads no record, so it counts the discarded PASS as one of two.
+        history = [pm("heavy"), eng(1), qpass(2), rec(3, 2, clean=False), qpass(4), rec(5, 4), close(6)]
+        self.assertTrue(gate(history))
+        lines, code = advise(history)
+        self.assertEqual(field(lines, "State"), ["discarded-verdict-counted"])
+        self.assertEqual(code, 3)
+        self.assertIn("needs 2 owner QA PASS", field(lines, "Human")[0])
+
+    def test_a_discarded_verdict_with_no_re_run_still_asks_for_a_fresh_launch(self):
+        lines, _ = advise([pm(), eng(1), qfail(2), rec(3, 2, clean=False)])
+        self.assertEqual(field(lines, "State"), ["qa-rerun-due"])
+
+
 class OutlineTest(unittest.TestCase):
     """C4: a launch prints an outline whose facts come from the record."""
 
