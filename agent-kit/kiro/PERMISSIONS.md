@@ -6,7 +6,7 @@ The kit's Kiro coverage is one permission fragment, `agent-kit/kiro/permissions.
 
 - `make *` allows the project's targets, so a target the kit cannot know runs without a prompt.
 - Six `ask` rules stop a call that can turn make into a command runner: a leading option (`make -*`), an option after the target (`make * -*`), a `$` in a command-line variable (`make *$*`), and `SHELL=`, `.SHELLFLAGS=` or `MAKEFILES=` (`make *SHELL=*`, `make *.SHELLFLAGS=*`, `make *MAKEFILES=*`).
-- Four `fs_write` rules allow edits: scratch (`.scratch/**`), records (`_docs/records/**`, `_session-summaries/**`), tests (`tests/**`, `e2e/**`, `TEST_FILES` globs) and release prose (`_docs/agent-kit/README.md`, `_docs/agent-kit/CHANGELOG.md`, `_docs/agent-kit/releasing.md`). Three ask rules cover the rest: root files, tool dirs and the kit tree except that prose.
+- One `fs_write` allow rule covers four classes: scratch (`.scratch/**`), records (`_docs/records/**`, `_session-summaries/**`), tests (`tests/**`, `e2e/**`, `TEST_FILES` globs) and release prose (`_docs/agent-kit/README.md`, `_docs/agent-kit/CHANGELOG.md`, `_docs/agent-kit/releasing.md`). Three ask rules cover the rest: root files, tool dirs and the kit tree except that prose.
 - Kiro ships no `fs_write` deny, so the shell deny rules are unchanged.
 - Kiro's priority is deny > ask > allow, so an ask wins over the broad allow.
 - Kiro splits a compound command and checks each part, so a chained `make` call is checked on its own.
@@ -21,7 +21,7 @@ Merge the `rules:` list in `agent-kit/kiro/permissions.yaml` into one of Kiro's 
 
 1. **User scope:** `~/.kiro/settings/permissions.yaml` applies to every project.
 2. **Workspace scope:** `~/.kiro/workspace-roots/<hash>/permissions.yaml` applies to one project. Kiro keeps it per user outside the repository, so a cloned repository cannot inject rules.
-3. **Agent scope:** `.kiro/agents/kit.json` carries only the shell (make and push) rules; the four `fs_write` edit rules are not in it, as `agent-kit/permissions.md` Gaps records, so every edit asks. Kiro loads it only when that profile is the session agent.
+3. **Agent scope:** `.kiro/agents/kit.json` carries only the shell (make and push) rules; the four `fs_write` edit rules are not in it, as `agent-kit/permissions.md` Gaps records, so every edit asks when the fragment is not merged at user or workspace scope. Kiro loads it only when that profile is the session agent.
 
 Keep the existing `rules:` list and add the fragment's entries to it. If the file has no `rules:` key, add the whole list. Restart the session after the change; Kiro reads permissions at session start.
 

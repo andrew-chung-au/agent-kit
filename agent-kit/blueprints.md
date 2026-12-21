@@ -141,7 +141,7 @@ Create pointer files only for tools the human actually uses.
 
 ## Tool permissions
 
-Tools that ask before running commands can usually pre-approve safe ones. Allowing the project's `make` targets, read-only git commands (`git status`, `git diff`, `git log`) and scripts in `.scratch/` (`python3 .scratch/…`, `bash .scratch/…`) removes most routine prompts, while pushes and edits to protected files still ask. Only propose this for a tool the human uses, and show the settings change for approval. For Claude Code, the layer's `claude-code/settings.json` already holds these rules.
+Tools that ask before running commands can usually pre-approve safe ones. Allowing the project's `make` targets, read-only git commands (`git status`, `git diff`, `git log`) and scripts in `.scratch/` (`python3 .scratch/…`, `bash .scratch/…`) removes most routine prompts, while pushes and edits outside the prompt-free classes (scratch, records, tests and the kit's release prose) still ask. Only propose this for a tool the human uses, and show the settings change for approval. For Claude Code, the layer's `claude-code/settings.json` already holds these rules.
 
 Never allow-list `git push` or commits with `HUMAN_APPROVED=1`. The prompt before an approved commit is the human's last check that what's staged is what they approved.
 

@@ -61,7 +61,7 @@ At the end of the issue, each row the grade names is set to its file's size then
 | `antigravity/agents/qa-engineer.md` | 100 |
 | `antigravity/agents/software-engineer.md` | 100 |
 | `blueprints.md` | 3900 |
-| `claude-code/START.md` | 1400 |
+| `claude-code/START.md` | 1500 |
 | `claude-code/agents/pm.md` | 100 |
 | `claude-code/agents/qa-engineer.md` | 100 |
 | `claude-code/agents/software-engineer.md` | 100 |
@@ -75,7 +75,7 @@ At the end of the issue, each row the grade names is set to its file's size then
 | `environments/local-sandbox/README.md` | 1700 |
 | `environments.md` | 2100 |
 | `install-and-upgrade.md` | 4700 |
-| `kiro/PERMISSIONS.md` | 700 |
+| `kiro/PERMISSIONS.md` | 800 |
 | `opencode/START.md` | 1800 |
 | `opencode/agents/pm.md` | 100 |
 | `opencode/agents/qa-engineer.md` | 100 |
