@@ -54,14 +54,14 @@ At the end of the issue, each row the grade names is set to its file's size then
 
 | File | Cap |
 |---|---|
-| `CHANGELOG.md` | 10700 |
-| `README.md` | 2600 |
-| `antigravity/START.md` | 1700 |
+| `CHANGELOG.md` | 10800 |
+| `README.md` | 2700 |
+| `antigravity/START.md` | 1800 |
 | `antigravity/agents/pm.md` | 100 |
 | `antigravity/agents/qa-engineer.md` | 100 |
 | `antigravity/agents/software-engineer.md` | 100 |
 | `blueprints.md` | 3900 |
-| `claude-code/START.md` | 1400 |
+| `claude-code/START.md` | 1500 |
 | `claude-code/agents/pm.md` | 100 |
 | `claude-code/agents/qa-engineer.md` | 100 |
 | `claude-code/agents/software-engineer.md` | 100 |
@@ -75,12 +75,13 @@ At the end of the issue, each row the grade names is set to its file's size then
 | `environments/local-sandbox/README.md` | 1800 |
 | `environments.md` | 2100 |
 | `install-and-upgrade.md` | 4700 |
-| `kiro/PERMISSIONS.md` | 700 |
+| `kiro/PERMISSIONS.md` | 800 |
 | `opencode/START.md` | 1800 |
 | `opencode/agents/pm.md` | 100 |
 | `opencode/agents/qa-engineer.md` | 100 |
 | `opencode/agents/software-engineer.md` | 100 |
 | `opencode/skills/sweep/SKILL.md` | 100 |
+| `permissions.md` | 4600 |
 | `process.md` | 7200 |
 | `procedures/asking-the-human.md` | 1800 |
 | `procedures/duplication-register.md` | 500 |
@@ -126,7 +127,7 @@ The Engineer answers five questions in the comment of every doc-changing issue, 
 ## Checks and grading
 
 `make test` checks these parts:
-- Direct links: `scripts/check-claims.py`, check 4, resolves every `` `file.md`, Section `` reference and row link (also wrapped over two lines, or `step <n>` of a numbered list under a `Steps` heading), and refuses, naming the file and line: one that names its own file, a backticked name that matches no row or section or more than one, a Reads entry with no section, a Reads list line that is not a one-line `- ` entry, and in a `team/` file any line holding `**Reads` that is not the Reads label, a line that starts at column 1 with `**Reads**`. It also refuses `team/pm.md`, `team/software-engineer.md` or `team/qa-engineer.md` with no label, naming the file.
+- Direct links: `scripts/check-claims.py`, check 4, resolves every `` `file.md`, Section `` reference and row link (wrapped over two lines, or `step <n>` of a numbered list under `Steps`), and refuses, naming the file and line: one that names its own file, a backticked name that matches no row or section or more than one, a Reads entry with no section, a Reads list line that is not a one-line `- ` entry, and in a `team/` file any line holding `**Reads` that is not the Reads label, a line that starts at column 1 with `**Reads**`. It also refuses `team/pm.md`, `team/software-engineer.md` or `team/qa-engineer.md` with no label, naming the file.
 - Doc and script: `scripts/check-claims.py`, check 5, resolves each script's `Doc:` line, refuses one that is not exactly `` Doc: `file.md`, Section ``, and refuses a section whose prose, outside fenced code, names neither the script nor its `make` target.
 - Writing limits: `tests/test_kit_docs.py` fails a file over its cap in the table above, a kit `.md` file with no row, and a row naming a file that doesn't exist, and refuses a missing or second `| File | Cap |` header, an empty table, a line in the table that is not a cap row, and, outside the table, a line with a `|` outside inline code that names a `.md` file or has a cell with the word cap.
 - No repeats: `tests/test_kit_docs.py` checks the register's rows, and refuses a sentence of 12 or more words, normalised as `scripts/dup-report.py` normalises it, that appears twice in one role's load set (as `make doc-words ROLE=` counts it), unless the register lists that pair as a `reminder` for that role. `make dup-report` stays a report.

@@ -41,9 +41,12 @@ class RepoOpencodeTest(unittest.TestCase):
                     "Makefile", ".claude/*", "opencode.json", ".opencode/*", ".githooks/*",
                     ".github/*"):
             self.assertEqual(edit[key], "ask", key)
-            self.assertGreater(keys.index(key), keys.index("*.env.example"), key)
+            self.assertLess(keys.index(key), keys.index("*.env"), key)
         self.assertEqual(edit[".devcontainer/*"], "deny")
         self.assertEqual(edit["agent-kit/environments/local-sandbox/pre-push"], "deny")
+        self.assertGreater(keys.index(".devcontainer/*"), keys.index("*.env.example"))
+        self.assertGreater(keys.index("agent-kit/environments/local-sandbox/pre-push"),
+                           keys.index("*.env.example"))
 
     def test_read_rules_match_the_template(self):
         self.assertEqual(REPO["read"], TEMPLATE["read"])
