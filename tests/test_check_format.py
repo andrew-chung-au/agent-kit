@@ -8,15 +8,25 @@ script cannot drift apart.
 from __future__ import annotations
 
 import ast
+import contextlib
+import hashlib
 import importlib.util
+import io
 import json
+import os
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
+
+# #288 C4: the close gate's own fixtures. tests/ is on sys.path under `make test`, and importing
+# test_issue_close puts the kit's scripts folder on it, as issue-close.sh's checker does.
+import test_issue_close as close_tests  # noqa: E402
+import issue_record  # noqa: E402  (the module issue-close.sh's checker imports)
 
 REPO = Path(__file__).resolve().parent.parent
 KIT = REPO / "agent-kit"
@@ -788,6 +798,417 @@ class DocsTest(unittest.TestCase):
         text = (KIT / "README.md").read_text(encoding="utf-8")
         self.assertRegex(text, r"procedures/ .*formats\.md")
         self.assertIn("check-format.py", text)
+
+
+# --- KIND=close (issue #288) -------------------------------------------------------------
+
+CLOSE_BODY = "The groomed body of the close kind tests.\n"
+CLOSE_QA = "abc1234"
+
+
+def at(n: int) -> str:
+    return f"2026-12-01T10:{n:02d}:00Z"
+
+
+def pm_close(tier: str = "standard", n: int = 0) -> dict:
+    """An owner PM: hash record for CLOSE_BODY with a tier proposal."""
+    digest = hashlib.sha256(CLOSE_BODY.encode("utf-8")).hexdigest()
+    return comment(f"PM: groomed\nProposed tier: {tier}\nBody sha256: {digest}", stamp=at(n))
+
+
+def engineer_close(n: int) -> dict:
+    return comment("Engineer: built it, commit 1a2b3c4\nVerify: PASS", stamp=at(n))
+
+
+def qa_close(n: int, verdict: str = "PASS") -> dict:
+    return comment(f"QA: {verdict}\n\nChecked commit {CLOSE_QA}.", stamp=at(n))
+
+
+def ruling_close(n: int, gate: str) -> dict:
+    return comment(f"Orchestrator: Ruling\nHuman ruled: 2026-12-01\nWaiver: {gate} - the human judged QA done", stamp=at(n))
+
+
+DRAFT = ("Orchestrator: Close\n\nBuilt by the Engineer; nothing moved.\nQA PASS commit: abc1234\nMerge commit: def5678\n"
+         "Verify: PASS\nSummary: _session-summaries/x.md\n")
+LIGHT_DRAFT = "Orchestrator: Close\nMerge commit: def5678\nVerify: PASS\nSummary: s.md\nHuman approved diff: yes\n"
+# The issue numbers of the close dumps, each with its history (labels, comments).
+CLOSE_DUMPS = {
+    401: (("approved",), [pm_close(), engineer_close(1), qa_close(2)]),  # Standard
+    402: (("approved",), [pm_close("heavy"), engineer_close(1), qa_close(2), qa_close(3)]),  # Heavy
+    403: (("approved", "tier:light"), [comment("Engineer: done.\ntier-check: PASS for light", stamp=at(1))]),
+    404: (("approved",), [pm_close("heavy"), engineer_close(1), qa_close(2), ruling_close(3, "heavy-second-qa")]),
+    405: ((), [pm_close(), engineer_close(1), qa_close(2)]),  # no approved label
+    406: (("approved",), [pm_close(), engineer_close(1), qa_close(2), qa_close(3, "FAIL")]),  # latest FAIL
+    409: (("approved",), [pm_close(), engineer_close(1), qa_close(2), comment(DRAFT, stamp=at(3))]),  # posted before
+}
+
+
+class CloseKindRunner(Runner):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        for number, (labels, comments) in CLOSE_DUMPS.items():
+            write_dump(cls.project, number, body=CLOSE_BODY, labels=labels, comments=comments)
+
+    def close_refused(self, text, n: str):
+        """Run KIND=close; assert exit 1 and nothing on standard output. Returns (file, stderr)."""
+        file = self.put(text)
+        done = self.run_script("close", file, n)
+        self.assertEqual((done.returncode, done.stdout), (1, ""), done.stderr)
+        return file, done.stderr
+
+
+class CloseLineTest(CloseKindRunner):
+    """#288 C1: the draft's own lines, each refusal naming its line."""
+
+    def test_a_well_formed_draft_prints_ok(self):
+        self.assert_ok("close", DRAFT, "401")
+
+    def test_refused_lines(self):
+        cases = {
+            "text after the hash": (swap(DRAFT, "QA PASS commit: abc1234", "QA PASS commit: 4296d93."), 4,
+                                    "QA PASS commit must hold exactly one 7 to 40 character lowercase hex hash "
+                                    "with nothing after it, found '4296d93.'"),
+            "an upper-case hash": (swap(DRAFT, "QA PASS commit: abc1234", "QA PASS commit: ABC1234"), 4,
+                                   "QA PASS commit must hold exactly one"),
+            "a 6-character hash": (swap(DRAFT, "QA PASS commit: abc1234", "QA PASS commit: abc123"), 4,
+                                   "QA PASS commit must hold exactly one"),
+            "a missing Verify line": (swap(DRAFT, "Verify: PASS\n", ""), 7, "no Verify: line"),
+            "an indented Merge commit line": (swap(DRAFT, "Merge commit:", "  Merge commit:"), 5,
+                                              "a Merge commit: line must start at column 1"),
+            "two Merge commit lines": (swap(DRAFT, "Merge commit: def5678\n", "Merge commit: def5678\nMerge commit: def5678\n"),
+                                       6, "a second Merge commit: line (the first is line 5)"),
+            "a first line QA: PASS": (swap(DRAFT, "Orchestrator: Close", "QA: PASS"), 1,
+                                      "line 1 must start `Orchestrator:`, found 'QA: PASS'"),
+            "an empty Summary": (swap(DRAFT, "Summary: _session-summaries/x.md", "Summary: "), 7, "Summary has an empty value"),
+            "two gates on one Waived line": (DRAFT + "Waived: qa-recheck, heavy-second-qa\n", 8,
+                                             "a Waived: line names one gate"),
+            "an indented Waived line": (DRAFT + "- Waived: qa-recheck\n", 8, "a Waived: line must start at column 1"),
+            "a lower-case label": (swap(DRAFT, "Verify:", "verify:"), 6, "label 'verify:' must be written `Verify:`"),
+        }
+        for name, (text, line, reason) in cases.items():
+            with self.subTest(case=name):
+                file, stderr = self.close_refused(text, "401")
+                self.assertIn(f"check-format: {file} line {line}: {reason}", stderr)
+
+    def test_light_needs_human_approved_diff_yes(self):
+        self.assert_ok("close", LIGHT_DRAFT, "403")
+        file, stderr = self.close_refused(swap(LIGHT_DRAFT, "diff: yes", "diff: no"), "403")
+        self.assertIn(f"check-format: {file} line 5: Human approved diff must be `yes` on a Light close", stderr)
+        file, stderr = self.close_refused(swap(LIGHT_DRAFT, "Human approved diff: yes\n", ""), "403")
+        self.assertIn(f"check-format: {file} line 5: no Human approved diff: line", stderr)
+
+
+class CloseRecordTest(CloseKindRunner):
+    """#288 C2: the draft against the issue's record, through issue_record.check_close."""
+
+    def assert_draft_refused(self, text, n, reason):
+        file, stderr = self.close_refused(text, n)
+        prefix = f"check-format: {file}: make issue-close would refuse this draft: "
+        found = [line for line in stderr.splitlines() if line.startswith(prefix)]
+        self.assertEqual(len(found), 1, stderr)
+        self.assertIn(reason, found[0])
+        return stderr
+
+    def test_one_accepted_draft_per_tier(self):
+        self.assert_ok("close", DRAFT, "401")  # Standard
+        self.assert_ok("close", DRAFT, "402")  # Heavy, by the PM's proposal
+        self.assert_ok("close", LIGHT_DRAFT, "403")  # Light, by its label
+        self.assert_ok("close", DRAFT + "Waived: heavy-second-qa\n", "404")  # Heavy, one PASS and a waiver
+
+    def test_a_qa_pass_commit_not_in_the_latest_pass(self):
+        stderr = self.assert_draft_refused(swap(DRAFT, "QA PASS commit: abc1234", "QA PASS commit: 0badc0d"), "401",
+                                           "the QA PASS commit named in the Close comment does not appear in the "
+                                           "latest owner QA PASS comment")
+        self.assertEqual(len(stderr.splitlines()), 1)
+
+    def test_a_standard_or_heavy_draft_without_qa_pass_commit(self):
+        for n in ("401", "402"):
+            with self.subTest(n=n):
+                self.assert_draft_refused(swap(DRAFT, "QA PASS commit: abc1234\n", ""), n,
+                                          "no owner Orchestrator Close comment at or after the latest QA PASS with "
+                                          "QA PASS commit, Merge commit, Verify and Summary lines")
+
+    def test_a_light_draft_without_human_approved_diff(self):
+        self.assert_draft_refused(swap(LIGHT_DRAFT, "Human approved diff: yes\n", ""), "403",
+                                  "Summary and 'Human approved diff: yes' lines (Light)")
+
+    def test_waived_lines(self):
+        self.assert_draft_refused(DRAFT + "Waived: qa-recheck\n", "401", "the close did not need that waiver")
+        self.assert_draft_refused(DRAFT, "404", "has no `Waived: heavy-second-qa` line")
+
+    def test_an_earlier_close_comment_cannot_stand_in_for_the_draft(self):
+        self.assert_ok("close", DRAFT, "409")
+        self.assert_draft_refused(swap(DRAFT, "Merge commit: def5678\n", ""), "409",
+                                  "no owner Orchestrator Close comment at or after the latest QA PASS")
+
+    def test_a_record_that_refuses_whatever_the_draft_says(self):
+        for n, reason in (("405", "the issue does not carry the approved label"),
+                          ("406", "the latest owner QA verdict is FAIL")):
+            with self.subTest(n=n):
+                _, stderr = self.close_refused(DRAFT, n)
+                self.assertEqual(len(stderr.splitlines()), 1, stderr)
+                self.assertTrue(stderr.startswith(f"check-format: .scratch/issue-{n}.json: issue #{n}'s record refuses "
+                                                  f"the close, whatever the draft says: {reason}"), stderr)
+
+    def test_the_no_close_reasons_start_as_the_kind_reads_them(self):
+        # check_format.NO_CLOSE tells a draft refusal from the issue's state: pin both forms.
+        for labels, comments in (CLOSE_DUMPS[401], CLOSE_DUMPS[403]):
+            with self.subTest(labels=labels):
+                data = {"number": 1, "state": "OPEN", "body": CLOSE_BODY, "labels": [{"name": x} for x in labels],
+                        "author": {"login": OWNER}, "comments": comments}
+                with self.assertRaises(issue_record.Refused) as caught:
+                    issue_record.check_close(data, {"owner": {"login": OWNER}}, "completed")
+                self.assertTrue(str(caught.exception).startswith(check_format.NO_CLOSE), str(caught.exception))
+
+
+class CloseEdgeTest(CloseKindRunner):
+    """#288 C6: the dump and the draft's edge cases."""
+
+    def test_no_dump(self):
+        done = self.check("close", DRAFT, "998")
+        self.assertEqual((done.returncode, done.stdout), (1, ""))
+        self.assertEqual(done.stderr, "check-format: .scratch/issue-998.json: missing or not a regular file; "
+                                      "run `make issue-dump N=998` first\n")
+
+    def test_a_dump_for_another_issue(self):
+        data = json.loads((self.project / ".scratch" / "issue-401.json").read_text(encoding="utf-8"))
+        (self.project / ".scratch" / "issue-407.json").write_text(json.dumps(dict(data, number=408)), encoding="utf-8")
+        done = self.check("close", DRAFT, "407")
+        self.assertEqual((done.returncode, done.stdout), (1, ""))
+        self.assertIn("check-format: .scratch/issue-407.json: holds issue '408', not #407; run `make issue-dump N=407`",
+                      done.stderr)
+
+    def test_a_not_planned_draft(self):
+        text = "Orchestrator: Close as not planned\nHuman approved closure: 2026-12-01\nBacklog review: x.md\n"
+        file, stderr = self.close_refused(text, "401")
+        self.assertEqual(stderr, f"check-format: {file} line 1: a `Close as not planned` draft is not checked: "
+                                 "KIND=close checks completed closes only\n")
+
+    def test_a_byte_order_mark(self):
+        file, stderr = self.close_refused(BOM + DRAFT, "401")
+        self.assertEqual(stderr, f"check-format: {file} line 1: starts with a UTF-8 byte order mark; save the file "
+                                 "without one\n")
+
+
+class CloseMakeTest(unittest.TestCase):
+    """#288 C5: both make targets take KIND=close, need N for it, and refuse before any script runs."""
+
+    STUB = "import pathlib, sys\npathlib.Path('.scratch/ran').write_text(' '.join(sys.argv[1:]))\n"
+    TARGETS = ((REPO / "Makefile", "agent-kit"), (KIT / "templates" / "Makefile.mk", "_docs/agent-kit"))
+
+    @classmethod
+    def setUpClass(cls):
+        SCRATCH.mkdir(exist_ok=True)
+        cls.work = Path(tempfile.mkdtemp(prefix="test-close-make-", dir=SCRATCH))
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.work, ignore_errors=True)
+
+    def project(self, root: str) -> Path:
+        folder = Path(tempfile.mkdtemp(dir=self.work))
+        (folder / root / "scripts").mkdir(parents=True)
+        (folder / root / "scripts" / "check-format.py").write_text(self.STUB, encoding="utf-8")
+        (folder / ".scratch").mkdir()
+        (folder / ".scratch" / "d.md").write_text(DRAFT, encoding="utf-8")
+        return folder
+
+    def make(self, folder: Path, makefile: Path, *args):
+        env = {k: v for k, v in os.environ.items() if k not in ("MAKEFLAGS", "MFLAGS", "MAKELEVEL", "N", "KIND", "FILE")}
+        return subprocess.run(["make", "-s", "--no-print-directory", "-f", str(makefile), "check-format", *args],
+                              cwd=folder, env=env, capture_output=True, text=True, timeout=60)
+
+    def test_refused_before_the_script_runs(self):
+        for makefile, root in self.TARGETS:
+            for name, extra in (("no N", ()), ("N=abc", ("N=abc",)), ("N=0", ("N=0",)), ("N=1;true", ("N=1;true",))):
+                with self.subTest(makefile=makefile.name, case=name):
+                    folder = self.project(root)
+                    done = self.make(folder, makefile, "KIND=close", "FILE=.scratch/d.md", *extra)
+                    self.assertEqual((done.returncode, done.stdout), (2, ""), done.stderr)
+                    self.assertIn("Usage: make check-format KIND=<finding|qa|close> N=<issue number>", done.stderr)
+                    self.assertFalse((folder / ".scratch" / "ran").exists(), "check-format.py ran")
+
+    def test_close_with_n_runs_the_script_and_the_usage_lists_close(self):
+        for makefile, root in self.TARGETS:
+            with self.subTest(makefile=makefile.name):
+                folder = self.project(root)
+                done = self.make(folder, makefile, "KIND=close", "FILE=.scratch/d.md", "N=5")
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertEqual((folder / ".scratch" / "ran").read_text(encoding="utf-8"), "close .scratch/d.md 5")
+                done = self.make(self.project(root), makefile, "KIND=bogus", "FILE=.scratch/d.md")
+                self.assertIn("Usage: make check-format KIND=<return|finding|qa|message|close>", done.stderr)
+
+
+class CloseReadOnlyTest(CloseKindRunner):
+    """#288 C7: the kind reads FILE, the dump and agent-kit.conf, starts no process and writes nothing."""
+
+    def snapshot(self, folder: Path) -> dict:
+        found = {}
+        for root, _, files in os.walk(folder):  # does not follow the `agent-kit` link
+            for name in files:
+                path = Path(root) / name
+                info = path.lstat()
+                found[str(path)] = (info.st_size, info.st_mtime_ns)
+        return found
+
+    def git_status(self) -> str:
+        return subprocess.run(["git", "status", "--porcelain"], cwd=REPO, capture_output=True, text=True,
+                              timeout=60).stdout
+
+    def test_no_gh_no_git_and_nothing_written(self):
+        tools = Path(tempfile.mkdtemp(prefix="test-close-tools-", dir=SCRATCH))
+        self.addCleanup(shutil.rmtree, tools, ignore_errors=True)
+        log = tools / "calls.log"
+        for tool in ("gh", "git"):
+            (tools / tool).write_text(f"#!/bin/sh\necho \"{tool} $*\" >> '{log}'\n", encoding="utf-8")
+            (tools / tool).chmod(0o755)
+        env = dict(os.environ, PATH=f"{tools}{os.pathsep}{os.environ['PATH']}")
+        # Each path: an accepted draft, a draft refusal that reads the conf and the rulings, a state refusal.
+        files = [(self.put(DRAFT), "401", 0), (self.put(DRAFT + "Waived: heavy-second-qa\n"), "404", 0),
+                 (self.put(DRAFT + "Waived: qa-recheck\n"), "401", 1), (self.put(DRAFT), "405", 1)]
+        status = self.git_status()
+        before = (self.snapshot(self.project), self.snapshot(KIT / "scripts"))
+        for file, n, code in files:
+            with self.subTest(file=file, n=n):
+                done = subprocess.run([sys.executable, "-I", "-B", str(SCRIPT), "close", file, n], cwd=self.project,
+                                      env=env, capture_output=True, text=True, timeout=60)
+                self.assertEqual(done.returncode, code, done.stderr)
+        self.assertFalse(log.exists(), "gh or git was run")
+        self.assertEqual((self.snapshot(self.project), self.snapshot(KIT / "scripts")), before)
+        self.assertEqual(self.git_status(), status)
+
+
+class _Stop(Exception):
+    """Raised by a recorder stand-in where a close test leaves comment fixtures behind."""
+
+
+def recorded_close_fixtures() -> list:
+    """Every comment fixture test_issue_close.py's tests hand to refuse_view or close_ok, recorded
+    by running each test method with those two replaced by recorders. A test that reaches for git,
+    gh or the project folder first (the close checks, the wrappers) stops there, so only the
+    fixtures the comment checker decides are kept."""
+    found = []
+    classes = [c for c in vars(close_tests).values()
+               if isinstance(c, type) and issubclass(c, close_tests.CloseBase) and c is not close_tests.CloseBase]
+    for cls in sorted(classes, key=lambda c: c.__name__):
+        for name in sorted(n for n in dir(cls) if n.startswith("test_")):
+            case = cls(name)
+            where = f"{cls.__name__}.{name}"
+
+            def refuse_view(comments, fragment, labels=("approved",), state="OPEN", reason=None,
+                            body=close_tests.BODY, record=True, cwd=None, where=where):
+                found.append({"where": where, "expected": "refused", "comments": list(comments), "labels": labels,
+                              "state": state, "reason": reason, "body": body, "record": record, "conf": cwd or ()})
+
+            def close_ok(comments, labels=("approved",), reason=None, body=close_tests.BODY, record=True, cwd=None,
+                         where=where):
+                found.append({"where": where, "expected": "allowed", "comments": list(comments), "labels": labels,
+                              "state": "OPEN", "reason": reason, "body": body, "record": record, "conf": cwd or ()})
+                return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+
+            def stop(*args, **kwargs):
+                raise _Stop()
+
+            case.refuse_view, case.close_ok = refuse_view, close_ok
+            case.project = lambda *lines: tuple(lines)
+            case.project_merges = {}
+            for attr in ("config", "run_script", "make", "git", "calls", "closes"):
+                setattr(case, attr, stop)
+            try:
+                getattr(case, name)()
+            except Exception:
+                pass  # what was recorded before the stop is kept
+    return found
+
+
+class CloseAgreementTest(unittest.TestCase):
+    """#288 C4: over test_issue_close.py's fixtures, the kind never accepts what the checker refuses.
+
+    For each fixture closed as completed, the draft is its Close comment (the latest owner-or-not
+    `Orchestrator:` comment other than a Ruling) and the dump is the rest. The checker is
+    issue_record.check_close, the call issue-close.sh's checker makes, run on the dump with the
+    draft appended as the latest owner comment. When the fixture's Close comment already was that
+    (the latest comment, by the owner), the appended record is the fixture itself."""
+
+    @classmethod
+    def setUpClass(cls):
+        SCRATCH.mkdir(exist_ok=True)
+        cls.work = Path(tempfile.mkdtemp(prefix="test-close-agree-", dir=SCRATCH))
+        cls.folders = {}
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.work, ignore_errors=True)
+
+    def folder(self, conf: tuple) -> Path:
+        if conf not in self.folders:
+            folder = self.work / f"project-{len(self.folders)}"
+            (folder / ".scratch").mkdir(parents=True)
+            text = f'GITHUB_REPO="{close_tests.GH_REPO}"\n' + "".join(f"{line}\n" for line in conf)
+            (folder / "agent-kit.conf").write_text(text, encoding="utf-8")
+            self.folders[conf] = folder
+        return self.folders[conf]
+
+    @staticmethod
+    @contextlib.contextmanager
+    def inside(folder: Path):
+        old = os.getcwd()
+        os.chdir(folder)
+        try:
+            yield
+        finally:
+            os.chdir(old)
+
+    def test_the_checker_is_issue_close_shs(self):
+        self.assertIn("merge = issue_record.check_close(issue, repo, reason)",
+                      close_tests.SCRIPT.read_text(encoding="utf-8"))
+
+    def test_the_kind_never_accepts_what_the_checker_refuses(self):
+        owner = close_tests.OWNER
+        repo = {"owner": {"login": owner}}
+        compared = {"allowed": 0, "refused": 0}
+        disagree, literal = [], []
+        for fixture in recorded_close_fixtures():
+            if fixture["reason"] not in (None, "completed"):
+                continue
+            data = json.loads(close_tests.issue(fixture["comments"], labels=fixture["labels"], state=fixture["state"],
+                                                body=fixture["body"], record=fixture["record"]))
+            comments = data["comments"]
+            picks = [i for i, c in enumerate(comments) if isinstance(c, dict) and isinstance(c.get("body"), str)
+                     and c["body"].startswith("Orchestrator:") and not c["body"].startswith("Orchestrator: Ruling")]
+            if not picks:
+                continue
+            pick = max(picks, key=lambda i: (str(comments[i].get("createdAt")), i))
+            draft = comments[pick]["body"]
+            rest = comments[:pick] + comments[pick + 1:]
+            dump = dict(data, comments=rest, repositoryOwner={"login": owner})
+            appended = dict(dump, comments=rest + [{"author": {"login": owner}, "body": draft,
+                                                    "createdAt": check_format.LATEST}])
+            folder = self.folder(tuple(fixture["conf"]))
+            (folder / ".scratch" / "issue-7.json").write_text(json.dumps(dump), encoding="utf-8")
+            (folder / ".scratch" / "draft.md").write_text(draft, encoding="utf-8")
+            with self.inside(folder):
+                try:
+                    issue_record.check_close(appended, repo, "completed")
+                    checker = "allowed"
+                except (issue_record.Refused, issue_record.CannotTell):
+                    checker = "refused"
+                out, err = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    code = check_format.main(["close", ".scratch/draft.md", "7"])
+            kind = "allowed" if code == 0 else "refused"
+            compared[checker] += 1
+            if kind != checker:
+                disagree.append((fixture["where"], checker, kind, err.getvalue()))
+            stamps = [str(c.get("createdAt")) for c in rest if isinstance(c, dict)]
+            last = comments[pick].get("author") == {"login": owner} and all(s < comments[pick]["createdAt"] for s in stamps)
+            if last and kind != fixture["expected"]:
+                literal.append((fixture["where"], fixture["expected"], kind, err.getvalue()))
+        self.assertEqual(disagree, [])
+        self.assertEqual(literal, [])
+        self.assertGreaterEqual(compared["allowed"], 20, compared)
+        self.assertGreaterEqual(compared["refused"], 40, compared)
 
 
 if __name__ == "__main__":
