@@ -20,7 +20,8 @@ labels by name (REFUSED_LINES: `Point:` and `Weight:` in a decision block).
 The line rule (procedures/orchestrator-comments.md, "Lines scripts read"): every field is
 `<Label>: <value>` alone on its line from column 1, the label worded exactly (case
 included), one space after the colon, and a one-line value that is not empty. A line
-ending in CRLF reads as LF; a file starting with a UTF-8 byte order mark is refused.
+ending in CRLF reads as LF (not for `close`, below); a file starting with a UTF-8 byte
+order mark is refused.
 
 `qa` also checks the verdict against the issue's settings (issue #199): it reads
 agent-kit.conf and the dump .scratch/issue-<N>.json (written by `make settings N=<N>`)
@@ -37,10 +38,12 @@ issue_record.py). It refuses, naming the line: a first line not starting `Orches
 `QA PASS commit:` (not for Light) or `Merge commit:` line whose value is not one hash by
 issue_record.HEX and line_value; a missing, empty or second `Verify:` or `Summary:` line;
 for Light, no `Human approved diff: yes`; a `Waived:` line indented or naming more than one
-gate; any of these lines indented, behind a list marker or worded in another case. It then
-reads the dump .scratch/issue-<N>.json (`make issue-dump N=<N>`), treats the draft as the
-latest owner comment, leaves out the owner's other `Orchestrator:` comments except Rulings,
-and runs issue_record.check_close (no git checks): its refusal is printed as
+gate; any of these lines indented, behind a list marker, worded in another case or holding a
+carriage return (a CRLF ending: unlike the other kinds, `close` does not read CRLF as LF). It
+then reads the dump .scratch/issue-<N>.json (`make issue-dump N=<N>`), treats the draft's
+exact text, as `make issue-comment` posts it, as the latest owner comment, leaves out the
+owner's other `Orchestrator:` comments except Rulings, and runs issue_record.check_close (no
+git checks): its refusal is printed as
 `check-format: <FILE>: make issue-close would refuse this draft: <reason>`. A record that
 refuses whatever the draft says (check_close refuses before it looks for a Close comment)
 is printed as the issue's state, `check-format: <dump>: issue #<N>'s record refuses the
@@ -754,7 +757,10 @@ def close_line_problems(lines: list, record, tier) -> list:
         if not lead and found == label and not gap:
             first_at = placed.setdefault(label, number)
         value = rest.strip(" \t")
-        if lead:
+        if "\r" in line:
+            reason = (f"the {label}: line holds a carriage return (a CRLF line ending); make issue-close "
+                      "reads the text as posted, so save the file with LF line endings")
+        elif lead:
             reason = f"a {label}: line must start at column 1, with no indent or list marker; make issue-close skips it"
         elif found != label or gap:
             reason = f"label {echo(found + gap + ':')} must be written `{label}:`"
@@ -811,7 +817,8 @@ def run_close(name: str, text: str, number: int) -> int:
     if text.startswith(BOM):
         problems = [(1, "starts with a UTF-8 byte order mark; save the file without one")]
         return print_problems(name, problems, [])
-    lines = lines_of(text)
+    # Split on LF only: a carriage return stays in its line, where check_close would meet it too.
+    lines = text.split("\n")
     while lines and lines[-1] == "":
         lines.pop()
     if lines and lines[0].startswith(NOT_PLANNED):
@@ -848,7 +855,8 @@ def run_close(name: str, text: str, number: int) -> int:
         others.append(f"{PROG}: {Path(settings.DUMP_FOLDER) / f'issue-{number}.json'}: issue #{number}'s record "
                       f"refuses the close, whatever the draft says: {state}")
     elif isinstance(comments, list):
-        draft = {"author": {"login": owner}, "body": "\n".join(lines), "createdAt": LATEST}
+        # The draft's exact text, as issue-comment.sh posts it: no line ending or blank line changed.
+        draft = {"author": {"login": owner}, "body": text, "createdAt": LATEST}
         reason = close_verdict(record, dict(dump, comments=comments + [draft]), repo)
         if reason is not None:
             others.append(f"{PROG}: {name}: make issue-close would refuse this draft: {reason}")

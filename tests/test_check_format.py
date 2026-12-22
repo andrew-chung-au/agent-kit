@@ -891,6 +891,31 @@ class CloseLineTest(CloseKindRunner):
                 file, stderr = self.close_refused(text, "401")
                 self.assertIn(f"check-format: {file} line {line}: {reason}", stderr)
 
+    def test_a_carriage_return_on_a_close_line_is_refused(self):
+        # F-288-1: the close gate reads the text as posted, CRLF included, so the kind does too.
+        cr = "the {label}: line holds a carriage return (a CRLF line ending)"
+        cases = {
+            "an all-CRLF draft": (DRAFT.replace("\n", "\r\n"), "401", [(4, "QA PASS commit"), (5, "Merge commit"),
+                                                                       (6, "Verify"), (7, "Summary")]),
+            "one CRLF Merge commit line": (swap(DRAFT, "Merge commit: def5678\n", "Merge commit: def5678\r\n"), "401",
+                                           [(5, "Merge commit")]),
+            "one CRLF Waived line": (DRAFT + "Waived: heavy-second-qa\r\n", "404", [(8, "Waived")]),
+            "a CRLF Light approval": (swap(LIGHT_DRAFT, "diff: yes\n", "diff: yes\r\n"), "403",
+                                      [(5, "Human approved diff")]),
+        }
+        for name, (text, n, lines) in cases.items():
+            with self.subTest(case=name):
+                file, stderr = self.close_refused(text, n)
+                for line, label in lines:
+                    self.assertIn(f"check-format: {file} line {line}: {cr.format(label=label)}", stderr)
+
+    def test_the_draft_is_checked_as_posted(self):
+        # F-288-1: check_close gets the exact text, so a CRLF line the gate refuses is refused here
+        # through the gate's own reason as well, and trailing blank lines change nothing.
+        _, stderr = self.close_refused(swap(DRAFT, "Merge commit: def5678\n", "Merge commit: def5678\r\n"), "401")
+        self.assertIn("make issue-close would refuse this draft: no owner Orchestrator Close comment", stderr)
+        self.assert_ok("close", DRAFT + "\n\n\n", "401")
+
     def test_light_needs_human_approved_diff_yes(self):
         self.assert_ok("close", LIGHT_DRAFT, "403")
         file, stderr = self.close_refused(swap(LIGHT_DRAFT, "diff: yes", "diff: no"), "403")
@@ -1180,31 +1205,37 @@ class CloseAgreementTest(unittest.TestCase):
             if not picks:
                 continue
             pick = max(picks, key=lambda i: (str(comments[i].get("createdAt")), i))
-            draft = comments[pick]["body"]
             rest = comments[:pick] + comments[pick + 1:]
             dump = dict(data, comments=rest, repositoryOwner={"login": owner})
-            appended = dict(dump, comments=rest + [{"author": {"login": owner}, "body": draft,
-                                                    "createdAt": check_format.LATEST}])
             folder = self.folder(tuple(fixture["conf"]))
             (folder / ".scratch" / "issue-7.json").write_text(json.dumps(dump), encoding="utf-8")
-            (folder / ".scratch" / "draft.md").write_text(draft, encoding="utf-8")
-            with self.inside(folder):
-                try:
-                    issue_record.check_close(appended, repo, "completed")
-                    checker = "allowed"
-                except (issue_record.Refused, issue_record.CannotTell):
-                    checker = "refused"
-                out, err = io.StringIO(), io.StringIO()
-                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-                    code = check_format.main(["close", ".scratch/draft.md", "7"])
-            kind = "allowed" if code == 0 else "refused"
-            compared[checker] += 1
-            if kind != checker:
-                disagree.append((fixture["where"], checker, kind, err.getvalue()))
-            stamps = [str(c.get("createdAt")) for c in rest if isinstance(c, dict)]
-            last = comments[pick].get("author") == {"login": owner} and all(s < comments[pick]["createdAt"] for s in stamps)
-            if last and kind != fixture["expected"]:
-                literal.append((fixture["where"], fixture["expected"], kind, err.getvalue()))
+            # F-288-1: each draft also with CRLF endings, as a file saved on Windows would post it.
+            for crlf, draft in ((False, comments[pick]["body"]), (True, comments[pick]["body"].replace("\n", "\r\n"))):
+                appended = dict(dump, comments=rest + [{"author": {"login": owner}, "body": draft,
+                                                        "createdAt": check_format.LATEST}])
+                (folder / ".scratch" / "draft.md").write_bytes(draft.encode("utf-8"))
+                with self.inside(folder):
+                    try:
+                        issue_record.check_close(appended, repo, "completed")
+                        checker = "allowed"
+                    except (issue_record.Refused, issue_record.CannotTell):
+                        checker = "refused"
+                    out, err = io.StringIO(), io.StringIO()
+                    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                        code = check_format.main(["close", ".scratch/draft.md", "7"])
+                kind = "allowed" if code == 0 else "refused"
+                compared[checker] += 1
+                if kind == "allowed" and checker == "refused":
+                    disagree.append((fixture["where"], crlf, checker, kind, err.getvalue()))
+                elif kind != checker and not crlf:
+                    disagree.append((fixture["where"], crlf, checker, kind, err.getvalue()))
+                if crlf:
+                    continue  # stricter on CRLF is allowed (C4); the literal check is for the fixture's own text
+                stamps = [str(c.get("createdAt")) for c in rest if isinstance(c, dict)]
+                last = (comments[pick].get("author") == {"login": owner}
+                        and all(s < comments[pick]["createdAt"] for s in stamps))
+                if last and kind != fixture["expected"]:
+                    literal.append((fixture["where"], fixture["expected"], kind, err.getvalue()))
         self.assertEqual(disagree, [])
         self.assertEqual(literal, [])
         self.assertGreaterEqual(compared["allowed"], 20, compared)
