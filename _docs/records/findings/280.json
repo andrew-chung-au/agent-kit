@@ -1,0 +1,32 @@
+{
+  "issue": 280,
+  "logged": "2026-12-22T00:00Z",
+  "findings": [
+    {
+      "id": "F-280-1",
+      "impact": "M",
+      "effort": "S",
+      "scope": "out",
+      "criterion": "none",
+      "category": "defect",
+      "group": "guard-hookspath-config",
+      "related": "F-264-19",
+      "recommendation": "In a follow-up issue, refuse `git config --rename-section` and `--remove-section` (their unique prefixes and the `git-config` form included) when either section name is `core` in any case, and name `git config --edit` with an editor given in the command in the guard's Known gaps.",
+      "what": "The guard allows `git config --rename-section foo core` after `git config foo.hooksPath /x`, which sets core.hooksPath without naming it (agent-kit/claude-code/hooks/guard_git.py, CommandTails.check_from). Two single commands drop a set value: `git config --remove-section core` and `git config --rename-section core foo`. The prefix form and `git-config` get through too, and so does `git config --edit` with GIT_EDITOR or core.editor set in the command to something that writes the file. None is in Known gaps, which says it is the full list. The guard at a604f41 allows them all, and the issue's Out of scope excludes routes that never name the key. Impact M: ordinary-looking commands switch off the kit's git hooks, as graded for F-264-19, while CI and the human's review still apply. Effort S: one more test in one function plus a docstring line.",
+      "how_found": ".scratch/qa280_routes.py: real git 2.43 moved, removed and wrote a neutral section in a scratch file through --file, and run_checks() of both guards exits 0 on the core forms."
+    },
+    {
+      "id": "F-280-2",
+      "impact": "L",
+      "effort": "S",
+      "scope": "out",
+      "criterion": "none",
+      "category": "defect",
+      "group": "guard-known-gaps-pointer",
+      "related": "F-264-3",
+      "recommendation": "When F-264-3 is fixed, include the options and the key of `git config` in its Known gaps line on brace expansion.",
+      "what": "Brace expansion hides a negated read or the key from the new rule: `git config --get {--no-get,--bool-or-str} core.hooksPath /x` and `git config core.hooks{Path,X} /x` are allowed (agent-kit/claude-code/hooks/guard_git.py, config_option_step), and bash passes git a write. It is the gap F-264-3 logged for every rule (`git {push,origin,main}`), there at a604f41 and still not in Known gaps. Impact L: a contrived spelling nobody types by habit, graded as F-264-3. Effort S: one docstring line.",
+      "how_found": ".scratch/qa280_routes.py: bash and git 2.43 stored a neutral key for both forms, and both guards exit 0 on the core.hooksPath twin."
+    }
+  ]
+}
