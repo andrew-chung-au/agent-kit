@@ -54,7 +54,7 @@ At the end of the issue, each row the grade names is set to its file's size then
 
 | File | Cap |
 |---|---|
-| `CHANGELOG.md` | 10300 |
+| `CHANGELOG.md` | 10400 |
 | `README.md` | 2600 |
 | `antigravity/START.md` | 1700 |
 | `antigravity/agents/pm.md` | 100 |
@@ -72,7 +72,7 @@ At the end of the issue, each row the grade names is set to its file's size then
 | `codebuddy/agents/software-engineer.md` | 100 |
 | `codebuddy/skills/sweep/SKILL.md` | 100 |
 | `customizing.md` | 3700 |
-| `environments/local-sandbox/README.md` | 1700 |
+| `environments/local-sandbox/README.md` | 1800 |
 | `environments.md` | 2100 |
 | `install-and-upgrade.md` | 4700 |
 | `kiro/PERMISSIONS.md` | 700 |
