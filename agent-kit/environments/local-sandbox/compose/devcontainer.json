@@ -16,6 +16,7 @@
     "SSH_AUTH_SOCK": "",
     "GIT_TERMINAL_PROMPT": "0",
     "CLAUDE_CONFIG_DIR": "/home/vscode/.claude",
+    "TZ": "${localEnv:TZ:UTC}",
     "DATABASE_URL": "postgresql+psycopg://<db_user>:<db_password>@db:5432/<db_name>"
   },
   "remoteEnv": {

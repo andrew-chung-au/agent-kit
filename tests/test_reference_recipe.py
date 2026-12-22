@@ -80,7 +80,8 @@ class RecipeTest(unittest.TestCase):
         d = self.data
         self.assertEqual(d["image"], "mcr.microsoft.com/devcontainers/python:3.12")
         self.assertEqual(d["containerEnv"], {
-            "SSH_AUTH_SOCK": "", "GIT_TERMINAL_PROMPT": "0", "CLAUDE_CONFIG_DIR": "/home/vscode/.claude"})
+            "SSH_AUTH_SOCK": "", "GIT_TERMINAL_PROMPT": "0", "CLAUDE_CONFIG_DIR": "/home/vscode/.claude",
+            "TZ": "${localEnv:TZ:UTC}"})
         self.assertEqual(d["mounts"], ["source=claude-config,target=/home/vscode/.claude,type=volume"])
         self.assertEqual(d["postCreateCommand"], "bash .devcontainer/setup.sh")
         self.assertEqual(d["remoteEnv"]["GH_TOKEN"], "${localEnv:AGENT_GH_TOKEN}")
