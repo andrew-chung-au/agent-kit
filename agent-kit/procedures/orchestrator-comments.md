@@ -39,7 +39,7 @@ Fixed: who built it, what moved or wasn't done, what isn't verified, and the lin
 - then, on a completed close: a clean working tree, HEAD on the issue branch or a `claude/...` branch, the merge commit present locally (after `git fetch origin`) and on the default branch, and HEAD an ancestor of it.
 Logged findings: `Findings (<grade>: logged)` headings, one bullet each (`asking-the-human.md`).
 **Fact:** every value in those lines; each shipped finding, and how; each logged finding; each decision point, with its impact, effort, mode and answer.
-Never close without QA PASS. Post after the human's merge and `git fetch origin`, then `make issue-close N=<n>`. Close as not planned only after the human approved that closure: `Orchestrator: Close as not planned` with `Human approved closure: <YYYY-MM-DD>` and `Backlog review: <path or comment URL>`, then add `REASON=not-planned`.
+Never close without QA PASS. Post after the human's merge and `git fetch origin`; right before posting, run `make issue-dump N=<n>`, then `make check-format KIND=close N=<n> FILE=<file>`. Then `make issue-close N=<n>`. Close as not planned only after the human approved that closure: `Orchestrator: Close as not planned` with `Human approved closure: <YYYY-MM-DD>` and `Backlog review: <path or comment URL>`, then add `REASON=not-planned`.
 
 ## Assert clean record
 

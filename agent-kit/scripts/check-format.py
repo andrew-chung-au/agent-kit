@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Check the fixed fields of a role return, a finding, a QA comment or a message to the
-human (issue #198). It checks shape, not truth.
+"""Check the fixed fields of a role return, a finding, a QA comment, a message to the
+human (issue #198) or the orchestrator's Close comment (issue #288). It checks shape, not truth.
 
 Doc: `procedures/formats.md`, The line rule
+Doc: `procedures/orchestrator-comments.md`, Close
 
 Run from the project folder as
-    make check-format KIND=<return|finding|qa|message> FILE=.scratch/<name> [N=<issue number>]
+    make check-format KIND=<return|finding|qa|message|close> FILE=.scratch/<name> [N=<issue number>]
 or directly: python3 -B <kit>/scripts/check-format.py KIND FILE [N]. N is required for
-`finding` and `qa` and refused for the others.
+`finding`, `qa` and `close` and refused for the others.
 
 The layouts are defined once each: the role return and the finding in
 procedures/formats.md, the QA comment in team/qa-engineer.md, the message to the human in
@@ -19,7 +20,8 @@ labels by name (REFUSED_LINES: `Point:` and `Weight:` in a decision block).
 The line rule (procedures/orchestrator-comments.md, "Lines scripts read"): every field is
 `<Label>: <value>` alone on its line from column 1, the label worded exactly (case
 included), one space after the colon, and a one-line value that is not empty. A line
-ending in CRLF reads as LF; a file starting with a UTF-8 byte order mark is refused.
+ending in CRLF reads as LF (not for `close`, below); a file starting with a UTF-8 byte
+order mark is refused.
 
 `qa` also checks the verdict against the issue's settings (issue #199): it reads
 agent-kit.conf and the dump .scratch/issue-<N>.json (written by `make settings N=<N>`)
@@ -28,12 +30,33 @@ through settings.read_settings at the issue level, then checks that the comment 
 counts match the failing and logged blocks, and that a `Related:` id of this issue is in a
 block of the same comment or of an earlier owner `QA:` comment in the dump.
 
+`close` checks a Close comment draft before it is posted (issue #288). It has no FORMATS
+row: it reads the Close lines through issue_record.py, the module `make issue-close`
+imports (#294), loaded by path from this folder only when `close` runs (decisions.py and
+route-findings.py load this file as a module, and a copy of it may sit without
+issue_record.py). It refuses, naming the line: a first line not starting `Orchestrator:`; a
+`QA PASS commit:` (not for Light) or `Merge commit:` line whose value is not one hash by
+issue_record.HEX and line_value; a missing, empty or second `Verify:` or `Summary:` line;
+for Light, no `Human approved diff: yes`; a `Waived:` line indented or naming more than one
+gate; any of these lines indented, behind a list marker, worded in another case or holding a
+carriage return (a CRLF ending: unlike the other kinds, `close` does not read CRLF as LF). It
+then reads the dump .scratch/issue-<N>.json (`make issue-dump N=<N>`), treats the draft's
+exact text, as `make issue-comment` posts it, as the latest owner comment, leaves out the
+owner's other `Orchestrator:` comments except Rulings, and runs issue_record.check_close (no
+git checks): its refusal is printed as
+`check-format: <FILE>: make issue-close would refuse this draft: <reason>`. A record that
+refuses whatever the draft says (check_close refuses before it looks for a Close comment)
+is printed as the issue's state, `check-format: <dump>: issue #<N>'s record refuses the
+close, whatever the draft says: <reason>`. A `Close as not planned` draft is refused: the
+kind checks completed closes only.
+
 Output: `ok` and exit 0, or one line per problem on standard error,
     check-format: <FILE> line <l>: <reason>
 (or `check-format: <FILE>: <reason>` when the file or, for `qa`, the dump or the settings
 can't be read) and exit 1. A usage error prints the usage and exits 2 without reading
 anything. File text in a reason goes through settings.py's clip()/echo(). The script reads
-FILE, and for `qa` the conf and the dump, as data, and starts no process.
+FILE, and for `qa` and `close` the conf and the dump, as data, writes nothing, and starts no
+process.
 
 Interface for other kit scripts: FINDING_FIELDS (the eleven findings-log JSON keys in
 order) and check_finding(finding, issue), which checks a finding given as a dict of key to
@@ -178,7 +201,9 @@ FORMATS = {
                 "blocks": {"Decision": DECISION_BLOCK, "Ship-or-fix": SHIP_OR_FIX_BLOCK},
                 "counts": "Needs you", "tail": (("Status", ("text",)),), "after": "detail"},
 }
-NEEDS_N = ("finding", "qa")
+CLOSE = "close"  # no FORMATS row: the Close lines are read through issue_record.py (see run_close)
+KINDS = (*FORMATS, CLOSE)
+NEEDS_N = ("finding", "qa", CLOSE)
 
 
 def verdict_of(first_line: str):
@@ -661,8 +686,196 @@ def finding_ids(bodies, issue: int) -> set:
     return ids
 
 
-USAGE = ("Usage: make check-format KIND=<return|finding|qa|message> FILE=.scratch/<name> [N=<issue number>] "
-         "(N is required for finding and qa, and not used for the others)")
+# --- KIND=close (issue #288) -------------------------------------------------------------
+# The Close comment's lines (procedures/orchestrator-comments.md, Close). Their value rules are
+# issue_record.py's (HEX, line_value, waived_gates), imported, never copied here.
+CLOSE_LABELS = ("QA PASS commit", "Merge commit", "Verify", "Summary", "Human approved diff", "Waived")
+CLOSE_HASHES = ("QA PASS commit", "Merge commit")
+CLOSE_ONCE = ("QA PASS commit", "Merge commit", "Verify", "Summary", "Human approved diff")
+# A line that carries one of those labels, perhaps indented or after a list marker, any case.
+CLOSE_LABELLED = re.compile(r"([ \t]*(?:(?:[-*+]|[0-9]+\.)[ \t]+)?)(" + "|".join(re.escape(x) for x in CLOSE_LABELS)
+                            + r")([ \t]*):(.*)", re.I | re.S)
+NOT_PLANNED = "Orchestrator: Close as not planned"
+RULING = "Orchestrator: Ruling"
+LATEST = "9999-12-31T23:59:59Z"  # the draft's createdAt: after every comment already posted
+# check_close's refusal when it finds no Close comment, Light or not. Anything it refuses before
+# that is the issue's state, whatever the draft says (C2). tests/test_check_format.py pins it.
+NO_CLOSE = "no owner Orchestrator Close comment"
+CANNOT_TELL = "cannot tell whether the issue may be closed (the record or a setting cannot be read)"
+
+
+def load_issue_record():
+    """issue_record.py, loaded by path from this folder as settings.py is, only when KIND=close
+    runs. It imports `settings` by name when a rule needs a setting; that name resolves to the
+    settings module this file already loaded, so it works under `python3 -I`. No bytecode is
+    written."""
+    sys.dont_write_bytecode = True
+    sys.modules.setdefault("settings", settings)
+    path = Path(__file__).resolve().parent / "issue_record.py"
+    spec = importlib.util.spec_from_file_location("kit_issue_record_for_check_format", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def load_close_dump(number: int) -> dict:
+    """The dump .scratch/issue-<number>.json as `make issue-dump` writes it. CheckError on a
+    missing or unreadable dump, or one for another issue."""
+    dump = Path(settings.DUMP_FOLDER) / f"issue-{number}.json"
+    first = f"run `make issue-dump N={number}` first"
+    try:
+        if symlink_on_path(str(dump)) or not dump.is_file():
+            raise CheckError(str(dump), f"missing or not a regular file; {first}")
+        data = json.loads(dump.read_bytes().decode("utf-8"))
+    except OSError as error:
+        raise CheckError(str(dump), f"cannot be opened ({error.strerror or type(error).__name__}); {first}")
+    except ValueError:
+        raise CheckError(str(dump), f"cannot be read as JSON; {first}")
+    found = data.get("number") if isinstance(data, dict) else None
+    if type(found) is not int or found != number:
+        raise CheckError(str(dump), f"holds issue {echo(str(found))}, not #{number}; {first}")
+    return data
+
+
+def close_line_problems(lines: list, record, tier) -> list:
+    """(line number, reason) for the draft's own lines (C1). `record` is issue_record.py; with
+    tier None (the effective tier can't be read) the tier's required lines are not checked."""
+    problems = []
+    first = lines[0] if lines else ""
+    if not first.startswith("Orchestrator:"):
+        problems.append((1, f"line 1 must start `Orchestrator:`, found {echo(first)}"))
+    seen = set()  # labels on any line, in any form
+    placed = {}  # label -> the number of its first line from column 1, worded exactly
+    for index, line in enumerate(lines):
+        match = CLOSE_LABELLED.fullmatch(line)
+        if match is None:
+            continue
+        lead, found, gap, rest = match.groups()
+        label = next(x for x in CLOSE_LABELS if x.lower() == found.lower())
+        number = index + 1
+        seen.add(label)
+        if not lead and found == label and not gap:
+            first_at = placed.setdefault(label, number)
+        value = rest.strip(" \t")
+        if "\r" in line:
+            reason = (f"the {label}: line holds a carriage return (a CRLF line ending); make issue-close "
+                      "reads the text as posted, so save the file with LF line endings")
+        elif lead:
+            reason = f"a {label}: line must start at column 1, with no indent or list marker; make issue-close skips it"
+        elif found != label or gap:
+            reason = f"label {echo(found + gap + ':')} must be written `{label}:`"
+        elif value == "":
+            reason = f"{label} has an empty value"
+        elif not rest.startswith(" ") or rest[1:2] in (" ", "\t"):
+            reason = f"`{label}:` must be followed by exactly one space, then the value"
+        elif label in CLOSE_ONCE and first_at != number:
+            reason = f"a second {label}: line (the first is line {first_at}); write it once"
+        elif label in CLOSE_HASHES and record.line_value(line, label, record.HEX) is None:
+            reason = (f"{label} must hold exactly one 7 to 40 character lowercase hex hash with nothing after it, "
+                      f"found {echo(value)}")
+        elif label == "Human approved diff" and tier == "light" and record.line_value(line, label, r"yes") is None:
+            reason = f"Human approved diff must be `yes` on a Light close, found {echo(value)}"
+        elif label == "Waived" and (re.search(r"[\s,]", value) or record.waived_gates(line) != [value]):
+            reason = f"a Waived: line names one gate, found {echo(value)}; write one line per gate"
+        else:
+            continue
+        problems.append((number, reason))
+    required = ["Merge commit", "Verify", "Summary"]
+    if tier in ("standard", "heavy"):
+        required.insert(0, "QA PASS commit")
+    elif tier == "light":
+        required.append("Human approved diff")
+    for label in required:
+        if label not in seen:
+            problems.append((len(lines) + 1, f"no {label}: line; the {tier} close needs one"))
+    return sorted(problems, key=lambda p: p[0])
+
+
+def close_verdict(record, issue: dict, repo: dict):
+    """None when check_close allows the record, else its reason (CANNOT_TELL when it can't tell)."""
+    try:
+        record.check_close(issue, repo, "completed")
+    except record.Refused as why:
+        return str(why)
+    except Exception:  # CannotTell, or anything the record makes it raise: the close gate can't tell
+        return CANNOT_TELL
+    return None
+
+
+def close_tier(record, issue: dict, repo: dict):
+    """The effective tier check_close reads, or None when it can't be read."""
+    try:
+        data = record.read_issue(issue, repo)
+        return record.effective_tier(data["names"], data["comments"], data["body"])
+    except Exception:
+        return None
+
+
+def run_close(name: str, text: str, number: int) -> int:
+    """KIND=close: the draft's lines (C1), then the record with the draft as the latest owner
+    comment (C2). Prints `ok` or the problems; returns the exit code."""
+    if text.startswith(BOM):
+        problems = [(1, "starts with a UTF-8 byte order mark; save the file without one")]
+        return print_problems(name, problems, [])
+    # Split on LF only: a carriage return stays in its line, where check_close would meet it too.
+    lines = text.split("\n")
+    while lines and lines[-1] == "":
+        lines.pop()
+    if lines and lines[0].startswith(NOT_PLANNED):
+        problems = [(1, "a `Close as not planned` draft is not checked: KIND=close checks completed closes only")]
+        return print_problems(name, problems, [])
+    try:
+        dump = load_close_dump(number)
+    except CheckError as error:
+        print(f"{PROG}: {error.place}: {error.reason}", file=sys.stderr)
+        return 1
+    try:
+        record = load_issue_record()
+    except Exception as error:
+        print(f"{PROG}: issue_record.py: cannot be loaded from the kit's scripts folder ({type(error).__name__})",
+              file=sys.stderr)
+        return 1
+    owner = dump.get("repositoryOwner")
+    owner = owner.get("login") if isinstance(owner, dict) else None
+    repo = {"owner": {"login": owner}}
+    comments = dump.get("comments")
+    if isinstance(comments, list):
+        # The owner's other Close-layout comments can't stand in for the draft: only Rulings stay.
+        comments = [c for c in comments if not (isinstance(c, dict) and isinstance(c.get("body"), str)
+                                                and c["body"].startswith("Orchestrator:")
+                                                and not c["body"].startswith(RULING))]
+    before = dict(dump, comments=comments)
+    state = close_verdict(record, before, repo)
+    if state is not None and state.startswith(NO_CLOSE):
+        state = None
+    tier = close_tier(record, before, repo)
+    problems = close_line_problems(lines, record, tier)
+    others = []
+    if state is not None:
+        others.append(f"{PROG}: {Path(settings.DUMP_FOLDER) / f'issue-{number}.json'}: issue #{number}'s record "
+                      f"refuses the close, whatever the draft says: {state}")
+    elif isinstance(comments, list):
+        # The draft's exact text, as issue-comment.sh posts it: no line ending or blank line changed.
+        draft = {"author": {"login": owner}, "body": text, "createdAt": LATEST}
+        reason = close_verdict(record, dict(dump, comments=comments + [draft]), repo)
+        if reason is not None:
+            others.append(f"{PROG}: {name}: make issue-close would refuse this draft: {reason}")
+    return print_problems(name, problems, others)
+
+
+def print_problems(name: str, problems: list, others: list) -> int:
+    if not problems and not others:
+        print("ok")
+        return 0
+    for number, reason in problems:
+        print(f"{PROG}: {name} line {number}: {reason}", file=sys.stderr)
+    for line in others:
+        print(line, file=sys.stderr)
+    return 1
+
+
+USAGE = ("Usage: make check-format KIND=<return|finding|qa|message|close> FILE=.scratch/<name> [N=<issue number>] "
+         "(N is required for finding, qa and close, and not used for the others)")
 FILE_CHARS = re.compile(r"[A-Za-z0-9._/-]+")
 
 
@@ -679,7 +892,7 @@ def symlink_on_path(name: str) -> bool:
 
 def main(argv=None) -> int:
     args = sys.argv[1:] if argv is None else argv
-    if len(args) not in (2, 3) or args[0] not in FORMATS or not file_ok(args[1]):
+    if len(args) not in (2, 3) or args[0] not in KINDS or not file_ok(args[1]):
         print(USAGE, file=sys.stderr)
         return 2
     kind, name = args[0], args[1]
@@ -711,6 +924,8 @@ def main(argv=None) -> int:
     except ValueError:
         print(f"{PROG}: {name}: cannot be read as UTF-8 text", file=sys.stderr)
         return 1
+    if kind == CLOSE:
+        return run_close(name, text, issue)
     values = known = None
     if kind == "qa":
         try:

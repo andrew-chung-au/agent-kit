@@ -40,19 +40,6 @@
       "recommendation": "When an issue may next change agent-kit/scripts/github_api.py, give comments() an option to keep each comment's html_url, and have next.py gather() call it in place of its own loop.",
       "what": "next.py gather() maps the REST comment pages itself: the user to author, created_at to createdAt, and html_url to url. That is a copy of github_api.comments(), which issue-close.sh reads through `github_api.py issue`. A later change to comments(), for example how a missing user is handled, would reach make issue-close and not make next. The Files list kept github_api.py out of this issue. Impact L: the two maps agree today, and the outcome is correct. Effort S: a few lines in two files.",
       "how_found": "Read next.py gather() beside github_api.py comments() and issue()."
-    },
-    {
-      "id": "F-294-5",
-      "impact": "L",
-      "effort": "S",
-      "scope": "in",
-      "criterion": "none",
-      "category": "defect",
-      "group": "readme-script-list",
-      "related": "none",
-      "recommendation": "Add `next.py (the next-step advisor) and issue_record.py (the comment rules issue-close.sh and next.py share)` to the scripts/ line of agent-kit/README.md's folder layout, with the CHANGELOG line at the decision point or when an issue next changes README.md.",
-      "what": "The scripts/ line of agent-kit/README.md's folder layout names each user-facing script but not the new next.py that `make next` runs, or issue_record.py. The line ends \"and helpers\", so it is incomplete but not wrong, and README.md is outside the Files list. Impact L: an incomplete but correct list; blueprints.md names both files. Effort S: a few words in one line.",
-      "how_found": "Read the diff, then searched agent-kit/README.md for the script names."
     }
   ]
 }
