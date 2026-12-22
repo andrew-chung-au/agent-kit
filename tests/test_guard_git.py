@@ -1214,6 +1214,14 @@ class GuardGitTest(unittest.TestCase):
         ("git " + "-C " * 6000 + "# 'x'", None),
         ("git-x -c " * 3000 + "# 'x'", None),
         ("git --attr-source x " * 3000 + "# 'x'\n/usr/lib/git-core/git-push origin main", PUSH),
+        # #283 C8: `git subtree` then `push`, a section action then `core`, and the names.
+        ("git subtree " * 3000 + "# 'x'\ngit subtree -P d push origin main", PUSH),
+        ("git config --remove-section foo " * 3000 + "# 'x'\ngit config --remove-section core",
+         "or remove `core`"),
+        ("git config --remove-section foo # 'x'\n" * 3000, None),
+        ("git-" * 30000 + " # 'x'", None),
+        ("GIT-X.exe Git remote " * 3000 + "# 'x'\nGIT remote-https origin x",
+         "Don't run a git remote helper"),
     ]
 
     def test_the_raw_scan_runs_in_linear_time(self):
@@ -1244,6 +1252,12 @@ class GuardGitTest(unittest.TestCase):
         ("git --config-env x " * 8000 + "git -c alias.p=push p", "Don't define a git alias"),
         # #280 C8: the reading of `git config` options.
         ("git config --get " * 8000 + "git config core.hooksPath /x", HOOKS_PATH),
+        # #283 C8: `push` after `subtree`, and `core` after a section action.
+        ("git subtree -x " * 8000 + "git subtree push -P d origin main", PUSH),
+        ("git subtree -x " * 8000, None),
+        ("git config --remove-section foo " * 8000, None),
+        ("git config --remove-section foo " * 8000 + "git config --remove-section core",
+         "or remove `core`"),
     ]
 
     def test_the_parsed_checks_run_in_linear_time(self):
@@ -1553,6 +1567,179 @@ class GuardGitTest(unittest.TestCase):
         for text in ("`git config` writes to core.hooksPath are refused", "before the key",
                      "no negated form (`--no-get`) turns it off"):
             self.assertIn(text, blocked)
+
+    # Issue #283: pushes under other git commands, other spellings of git and gh, and changes
+    # to the core section. No form below runs in git here; each is only text for the guard.
+
+    HELPER = "Don't run a git remote helper"
+    SECTION = "or remove `core`: it holds core.hooksPath"
+    UNPARSEABLE = "\necho 'x"  # a line with an unclosed quote: the whole command gets the raw scan
+
+    def assert_refused_both_ways(self, command, message):
+        """Refused by the parsed check, and by the raw scan once the command can't be parsed."""
+        with self.subTest(command=command, check="parsed"):
+            self.assertNotIn("could not be parsed", self.assert_refused(command, message=message).stderr)
+        with self.subTest(command=command, check="raw scan"):
+            self.assertIn("could not be parsed",
+                          self.assert_refused(command + self.UNPARSEABLE, message=message).stderr)
+
+    SUBTREE_PUSH_REFUSED = [  # C1
+        "git subtree push --prefix=d origin main", "git subtree push -P d origin main",
+        "git subtree --prefix=d push origin main", "git subtree -P d push origin main",
+        "git -C . subtree push --prefix=d origin main",
+        "/usr/lib/git-core/git-subtree push --prefix=d origin main",
+        "time git subtree push --prefix=d origin main", "git-subtree -P d push origin main",
+        "git subtree>log push -P d origin main", "(git subtree push -P d origin main)",
+    ]
+
+    def test_git_subtree_push_is_refused(self):
+        self.checkout("claude/x")
+        for command in self.SUBTREE_PUSH_REFUSED:
+            self.assert_refused_both_ways(command, self.PUSH)
+        # The opt-in covers only the plain `git push`.
+        for command in ("git subtree push --prefix=d origin claude/x", "GIT push origin claude/x",
+                        "git.exe push -u origin claude/x", "git PUSH origin claude/x"):
+            with self.subTest(command=command, env="opt-in"):
+                self.assert_push_blocked(self.run_command(command, BOTH))
+        self.assert_allowed("git push origin claude/x", BOTH)
+
+    REMOTE_HELPER_REFUSED = [  # C2
+        "git remote-https origin https://example.invalid/r",
+        "git-remote-https origin https://example.invalid/r",
+        "/usr/lib/git-core/git-remote-https origin https://example.invalid/r",
+        "git remote-http origin https://example.invalid/r",
+        "git remote-ftp origin ftp://example.invalid/r", "git remote-ftps origin ftps://example.invalid/r",
+        "git remote-ext origin 'sh -c true'", "git remote-fd origin 0", "git remote-gcrypt origin x",
+        "GIT -C . Remote-HTTPS origin https://example.invalid/r", "git-remote-https.exe origin x",
+    ]
+
+    def test_remote_helpers_run_directly_are_refused(self):
+        self.checkout("issue-12-x")
+        for command in self.REMOTE_HELPER_REFUSED:
+            self.assert_refused_both_ways(command, self.HELPER)
+            self.assert_refused_both_ways(
+                f"printf 'push refs/heads/x:refs/heads/main\\n\\n' | {command}", self.HELPER)
+
+    OTHER_NAMES_REFUSED = [  # C3
+        ("GIT push origin main", PUSH), ("Git push origin main", PUSH),
+        ("/usr/bin/GIT push origin main", PUSH), ("GH pr merge 5", MERGE),
+        ("Gh api repos/o/r/pulls/1/merge", MERGE), ("git SUBTREE push --prefix=d origin main", PUSH),
+        ("git HTTP-PUSH origin", PUSH), ("/usr/lib/git-core/GIT-HTTP-PUSH origin", PUSH),
+        ("GIT -c core.hooksPath=/x status", HOOKS_PATH), ("GIT commit --no-verify -m x", NO_VERIFY),
+        ("GIT config core.hooksPath /x --get", HOOKS_PATH), ("git CONFIG core.hooksPath /x", HOOKS_PATH),
+        ("git-config.exe core.hooksPath /x", HOOKS_PATH), ("git.exe push origin main", PUSH),
+        ("gh.exe pr merge 5", MERGE), ("git-push.exe origin main", PUSH),
+        # The same names with options, a path and a wrapper, and the other rules under them.
+        ("/mnt/c/Git/cmd/git.EXE -C . push origin main", PUSH), ("time Git-Send-Pack.exe origin main", PUSH),
+        ("GIT --attr-source HEAD push origin main", PUSH), ("GIT add -A", BROAD_ADD),
+        ("git.exe ADD -A", BROAD_ADD), ("GIT COMMIT -n -m x", "Never skip git hooks (git commit -n)"),
+        ("GIT -c alias.p=push p origin main", ALIAS), ("GH.EXE pr -R o/r merge 5", MERGE),
+        ("gh.exe api -X PUT repos/o/r/pulls/1/merge", MERGE),
+    ]
+
+    def test_git_and_gh_in_another_case_or_with_exe_are_refused(self):
+        self.checkout("issue-12-x")
+        for command, message in self.OTHER_NAMES_REFUSED:
+            self.assert_refused_both_ways(command, message)
+        for command in ("GIT config --get core.hooksPath", "git.exe config --get core.hooksPath",
+                        "git-config.exe --get core.hooksPath"):
+            with self.subTest(command=command):
+                self.assert_allowed(command)
+
+    ALLOWED_283 = [  # C4
+        "git subtree split --prefix=d", "git subtree add --prefix=d origin main",
+        "git subtree pull --prefix=d origin main", "git subtree merge --prefix=d main", "git remote -v",
+        "git remote add origin https://example.invalid/r", "git remote show origin",
+        "git remote set-url origin https://example.invalid/r", "git status", "gitk",
+        "git-lfs ls-files", "GIT_DIR=.git git status", "echo GITHUB",
+        "git subtree split --prefix=d; echo push", "GIT status", "git.exe log -n 3", "GH pr view 5",
+        "gh.exe pr list", "git commit -m 'Refuse git subtree push'", "echo github.exe", "ls digit push",
+    ]
+
+    def test_ordinary_commands_stay_allowed_283(self):
+        self.checkout("issue-12-x")
+        for command in self.ALLOWED_283:
+            for text in (command, command + self.UNPARSEABLE):
+                if "'Refuse" in command and text != command:
+                    continue  # the raw scan can't trust quotes, so it refuses the message
+                with self.subTest(command=text):
+                    self.assert_allowed(text)
+
+    CORE_SECTION_REFUSED = [  # C10
+        "git config --rename-section foo core", "git config --rename-section core foo",
+        "git config --remove-section core", "git config --remove-section CORE",
+        "git config --ren foo Core", "git config --rem core", "git config --local --remove-section core",
+        "git config --remove-section -- core", "git config -f .git/config --rename-section foo core",
+        "git-config --remove-section core", "/usr/lib/git-core/git-config --rename-section foo core",
+        "GIT config --remove-section core", "time git -C . config --remove-section core",
+        "git config rename-section foo core", "git config remove-section core",
+        "git config --remove-section core>log",
+        "git config foo.hooksPath /x && git config --rename-section foo core",
+        # Longer prefixes, a quoted name, the subcommand's case and one negated option.
+        "git config --rename-s foo core", "git config --remove-sectio core",
+        "git config --remove-section 'core'", "git.exe CONFIG --remove-section core",
+        "git config --no-rename-section --remove-section core",
+    ]
+    CORE_SECTION_ALLOWED = [
+        "git config --rename-section foo bar", "git config --remove-section foo",
+        "git config --remove-section core.foo", "git config --remove-section foo; echo core",
+        "git config core.editor vim", "git config --get core.editor", "git config user.name core",
+        "git config --list", "git commit -m 'Refuse remove-section core'",
+        "git config --rename-section core-x y", "git config --remove-section foo\necho core",
+        "git config --re foo core",  # git refuses an ambiguous prefix
+    ]
+
+    def test_config_section_changes_naming_core_are_refused(self):
+        self.checkout("issue-12-x")
+        for command in self.CORE_SECTION_REFUSED:
+            self.assert_refused_both_ways(command, self.SECTION)
+        for command in self.CORE_SECTION_ALLOWED:
+            for text in (command, command + self.UNPARSEABLE):
+                with self.subTest(command=text):
+                    self.assert_allowed(text)
+
+    OVER_REFUSED_283 = [  # C6: failing closed; the docstring's over-refused paragraph names them
+        ("git subtree split -P push", PUSH), ("git subtree merge -P d push", PUSH),
+        ("printf 'list\\n\\n' | git remote-https origin https://example.invalid/r", HELPER),
+        ("ls /usr/lib/git-core/git-remote-https", HELPER), ("echo GIT push", PUSH),
+        ("git commit -F - <<'EOF'\nRead git remote-tracking branches\nEOF", HELPER),
+        ("git commit -m 'Refuse GIT push here' # see \"notes\"", PUSH),
+        ("git config --file x --remove-section core", SECTION),
+        ("git config --remove-section foo # not core", SECTION),
+    ]
+    GAPS_283 = [  # C3, C11: named in Known gaps, still allowed
+        ".scratch/g push origin main", "git http-push.exe origin", "git config --edit",
+        "GIT_EDITOR=.scratch/ed git config --edit", "git -c core.editor=.scratch/ed config -e",
+        "git config edit",
+    ]
+
+    def test_283_over_refusals_and_gaps_are_documented(self):
+        self.checkout("issue-12-x")
+        for command, message in self.OVER_REFUSED_283:
+            with self.subTest(command=command):
+                self.assert_refused(command, message=message)
+        for command in self.GAPS_283:
+            with self.subTest(gap=command):
+                self.assert_allowed(command)
+        doc = " ".join(GUARD.read_text(encoding="utf-8").split('"""')[1].split())
+        blocked = doc[:doc.index("Finding the command")]
+        for text in ("`git subtree push`", "git remote-<name>", "git-remote-<name>",
+                     "`--rename-section`", "`--remove-section`"):
+            self.assertIn(text, blocked)
+        finding = doc[doc.index("Finding the command"):doc.index("Over-refused by design")]
+        for text in ("in any case and with or without a trailing `.exe`", "`git-<sub>`"):
+            self.assertIn(text, finding)
+        over_refused = doc[doc.index("Over-refused by design"):doc.index("Line continuations")]
+        for text in ("git subtree split -P push", "a branch named `push`", "fed `list`",
+                     "ls /usr/lib/git-core/git-remote-https", "git remote-tracking", "echo GIT push",
+                     "git config --file x --remove-section core",
+                     "git config --remove-section foo # not core"):
+            self.assertIn(text, over_refused)
+        known_gaps = doc[doc.index("Known gaps"):]
+        for text in ("symlink, hard link or copy", "under another basename", ".scratch/g push origin main",
+                     "git http-push.exe", "`git config --edit`", "`git config edit`", "GIT_EDITOR=",
+                     "core.editor="):
+            self.assertIn(text, known_gaps)
 
 
 if __name__ == "__main__":

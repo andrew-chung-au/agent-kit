@@ -11,7 +11,12 @@ Blocks, with the reason and the allowed alternative:
 - skipping hooks: `--no-verify` and unambiguous prefixes such as `--no-ver`, and
   `git commit -n` (also in clusters such as `-nm`)
 - `git push`, except the opt-in push of the agent's own issue branch (below), and git's
-  plumbing pushes `git send-pack` and `git http-push` (#281, D-281-2)
+  plumbing pushes `git send-pack` and `git http-push` (#281, D-281-2); also `git subtree
+  push`, read as any word `push` after `git subtree`, since its options may come first
+  (`git subtree -P d push`; #283, D-283-1)
+- a git remote helper run directly: any `git remote-<name>` or `git-remote-<name>`, such as
+  `git remote-https`, which can push, or `git remote-ext`, which runs the command its URL
+  names (#283, D-283-1)
 - merging a pull request: `gh pr merge` (also with options before `merge`, such as
   `gh pr -R o/r merge`, and with a redirection between or glued to the words, such as
   `gh pr 2>/dev/null merge` or `gh pr merge>out.txt`), a `gh api` call whose path ends in `/merge`
@@ -27,7 +32,10 @@ Blocks, with the reason and the allowed alternative:
   --get` and `git config -f --get core.hooksPath /x` are refused. It fails closed: an
   option before the key that the guard can't place (unknown, or an abbreviation of one that
   takes a value), another action (`--unset`, `--list`), or a redirection before `--get`
-  means the command isn't read as a read
+  means the command isn't read as a read. `git config` renaming or removing a section
+  (`--rename-section`, `--remove-section`, a unique prefix such as `--ren`, or git 2.46's
+  `rename-section` and `remove-section`) is refused when a later word is `core`, in any
+  case: it can set or drop core.hooksPath without naming it (#283, F-280-1)
 - a git alias defined in the command, whatever it runs (#281, D-281-1): `git -c alias.<name>=...`,
   `git -calias.<name>=...`, `git --config-env alias.<name>=...` and
   `git --config-env=alias.<name>=...`, in any case, also after other global options
@@ -39,7 +47,11 @@ wrapper before it doesn't hide it: `time`, `if ...; then`, `do`, `{`, `!`, `copr
 `setsid`, `xargs`, `find -exec`, a redirection (`>x git push origin main`) or an
 assignment. A word whose last path part is `git-<sub>`, git's dashed program in its exec
 path (`/usr/lib/git-core/git-push`, `"$(git --exec-path)"/git-push`), is read as
-`git <sub>` (#281). The subcommand is the first word after git's global options, and
+`git <sub>` (#281). These three names, `git`, `gh` and `git-<sub>`, are read in any case
+and with or without a trailing `.exe` (`GIT`, `/usr/bin/Git`, `gh.exe`, `git-push.exe`),
+as a case-insensitive disk or WSL finds them; git under any other name is a known gap
+(#283, D-283-2). The subcommand is read in any case too (`git HTTP-PUSH`), but the push
+opt-in needs `git push` exactly. It is the first word after git's global options, and
 the git 2.43 options that take the next word as their value read it that way: `-C`,
 `-c`, `--git-dir`, `--work-tree`, `--namespace`, `--attr-source`, `--config-env` and
 `--shallow-file` (so `git --attr-source HEAD push` is `git push`). Before the checks,
@@ -76,7 +88,15 @@ forbidden subcommand as plain arguments, such as `echo git push origin main`,
 `man git push`, `rg git push`, `git log --grep git push` and `true &>x gh pr merge 5`
 (bash runs `true` with those words as arguments); a `git-<sub>` word read as a command
 (#281), such as `man git-push` or `ls /usr/lib/git-core/git-push`; a harmless git alias
-defined in the command (D-281-1), such as `git -c alias.st=status st`; a heredoc body
+defined in the command (D-281-1), such as `git -c alias.st=status st`; a word `push` after
+`git subtree` that isn't its command, such as `git subtree split -P push` or a branch named
+`push` (#283); a remote helper run only to read (`git remote-https` fed `list`), any
+`git-remote-<name>` word, such as `ls /usr/lib/git-core/git-remote-https`, and text read as
+commands that says `git remote-tracking` (#283); the names in another case, such as
+`echo GIT push`, or a commit message naming `GIT push` where the raw scan reads it (#283); a
+word `core` after a `git config` section action that leaves the repository's core section
+alone, such as a scratch file's own section (`git config --file x --remove-section core`) or
+a comment (`git config --remove-section foo # not core`) (#283); a heredoc body
 line naming one, such as a commit message line `Refuse time git push origin main` or a
 backticked command in `git commit -F - <<'EOF'`, because heredoc bodies are read as
 commands; and a comment
@@ -111,13 +131,15 @@ Fails closed: invalid JSON, an unexpected payload, or an internal error exits 2 
 message. `claude-code/settings.json` registers the hook as
 `python3 .../guard_git.py || exit 2`, so a crash blocks instead of letting the command run.
 When the command cannot be parsed, a raw scan still blocks the high-risk patterns (`git
-push`, `git send-pack`, `git http-push`, a git alias defined in the command (`-c alias.`,
-`--config-env alias.`), `gh pr merge`, a `gh api` `/merge` path, `--no-ver`, `git commit -n`
-alone or in a short cluster where `n` comes before any letter that takes a value,
-`core.hooksPath`, broad `git add`, `.env`), with or without a path (`/usr/bin/git`) or a
+push`, `git send-pack`, `git http-push`, `git subtree` then `push`, `git remote-<name>`, a
+git alias defined in the command (`-c alias.`, `--config-env alias.`), `gh pr merge`, a
+`gh api` `/merge` path, `--no-ver`, `git commit -n` alone or in a short cluster where `n`
+comes before any letter that takes a value, `core.hooksPath`, `git config` with a section
+action then `core`, broad `git add`, `.env`), with or without a path (`/usr/bin/git`) or a
 backtick before `git` or `gh`. It also reads the text with `git-<sub>` as `git <sub>`
 and with git's global options after a `git` word removed (#281), so
-`/usr/lib/git-core/git-push` and `git --attr-source HEAD push` match. The raw scan can't
+`/usr/lib/git-core/git-push` and `git --attr-source HEAD push` match, and once more with
+`git`, `gh` and `git-<sub>` in lower case and without `.exe` (#283). The raw scan can't
 trust quotes, so it also refuses a message naming such a flag, such as
 `git commit -m 'fix -n handling'`. It reads the joined text and also the text with every
 backslash-newline removed, since a quote that never closes (an apostrophe in a heredoc
@@ -158,7 +180,10 @@ string a shell runs later (`bash -c "git push"`, `sh -c`, `eval`, `env -S "..."`
 `ssh host "..."`); scripts and shell functions defined elsewhere, and git aliases
 defined outside the command, as in a git config file, including one `git config` sets
 earlier or in the same command (`git config alias.p push; git p origin main`; only a
-`-c alias.*` or `--config-env alias.*` definition is refused, #281); a variable holding
+`-c alias.*` or `--config-env alias.*` definition is refused, #281); a symlink, hard link
+or copy of git or gh under another basename (`ln -s /usr/bin/git .scratch/g; .scratch/g push
+origin main`), and `.exe` on a subcommand after `git` (`git http-push.exe`; not tried on
+Windows) (#283); a variable holding
 the command or a word of it (`$cmd`, `git $sub`) or the env file's name
 (`f=.env; cat $f`); a substitution that supplies the command word, the subcommand, or
 an option or its value such as an alias definition or the `-c` before it
@@ -169,8 +194,10 @@ command that never names the env file but reads it, such as `cat *` in a folder 
 has one; a broad add through pathspec magic, such as `git add ':(top)'`; `GIT_CONFIG_*`
 variables; the routes that set core.hooksPath without naming the key in a `git config`
 or `git -c` command (D-280-1): `git config include.path <file>` (or
-`git -c include.path=<file>`) with a file another command wrote that sets it, and
-`.git/config` edited with a file tool; in the raw scan of a command that can't be
+`git -c include.path=<file>`) with a file another command wrote that sets it,
+`.git/config` edited with a file tool, and `git config --edit` (`-e`, or git 2.46's
+`git config edit`) with an editor given in the command that writes it (`GIT_EDITOR=...`,
+`git -c core.editor=...`; #283, F-280-1); in the raw scan of a command that can't be
 parsed, quoting read literally (`git $'push'` is not
 decoded there); so the F-264-12 forms whose forbidden word is quoted (D-264-10): when a
 quote in a real comment pairs with a later quote in every reading, the lines between get
@@ -237,6 +264,11 @@ HOOKS_PATH_REFUSED = "Don't change core.hooksPath: it switches off the kit's git
 BROAD_ADD_REFUSED = "Stage explicit paths only (git add path/to/file), never everything at once."
 ALIAS_REFUSED = ("Don't define a git alias in the command (git -c alias.<name>=... or "
                  "--config-env alias.<name>=...); run the git command itself, or ask the human.")
+REMOTE_HELPER_REFUSED = ("Don't run a git remote helper (git remote-<name>, git-remote-<name>) directly: it can "
+                         "push, or run a command its URL names. Use git fetch or git ls-remote, or ask the "
+                         "human.")
+CORE_SECTION_REFUSED = ("Don't rename a git config section to or from `core`, or remove `core`: it holds "
+                        "core.hooksPath (the kit's git hooks) and git's other core settings. Ask the human.")
 ENV_REFUSED = "don't open, print or copy `.env` files from the shell. Use `.env.example`, or ask the human."
 # What may come before `git` or `gh` in the raw scan (#264 C6, C7): a word break, a
 # backtick, and a path (`/usr/bin/`, `./`).
@@ -291,18 +323,18 @@ class GhApiCall:
         return False
 
 
-class CommitN:
-    """`git commit` then `-n` alone or in a short cluster, all in one command: the regex
-    `git[ \\t](?:[^;&|\\n]*?[ \\t])?commit[ \\t](?:[^;&|\\n]*?[ \\t])?-<cluster>n` in linear time.
-    Per command (text up to `;`, `&`, `|` or a newline), the first `git` and its first
-    `commit` leave the most room; the single regex was cubic on one long line (#264 fix 6)."""
+class InOneCommand:
+    """`git`, then a match of each of `steps` in order, all in one command, such as
+    `git commit` then `-n`: `git[ \\t](?:[^;&|\\n]*?[ \\t])?commit[ \\t](?:[^;&|\\n]*?[ \\t])?-n`
+    in linear time. Per command (text up to `;`, `&`, `|` or a newline), the first `git` and
+    the first match of each step leave the most room; the single regex was cubic on one long
+    line (#264 fix 6)."""
 
-    GIT = re.compile(RAW_START + r"git(?=[ \t])")
-    COMMIT = re.compile(r"(?<=[ \t])commit(?=[ \t])")
-    # `n` before any letter that takes the rest of the cluster as its value (git reads a
-    # cluster left to right: `m`, `F`, `c`, `C`, `t`, `S`, `u`). Case matters here.
-    FLAG = re.compile(r"(?<=[ \t])-(?:(?![mFcCtSu])[A-Za-z])*n")
+    GIT = re.compile(RAW_START + r"git(?=[ \t])", re.IGNORECASE)
     BREAK = re.compile(r"[;&|\n]")
+
+    def __init__(self, *steps):
+        self.steps = [re.compile(step) for step in steps]
 
     def search(self, text: str) -> bool:
         pos = 0
@@ -312,12 +344,30 @@ class CommitN:
                 return False
             stop = self.BREAK.search(text, git.end())
             end = stop.start() if stop else len(text)
-            commit = self.COMMIT.search(text, git.end(), end)
-            if commit and self.FLAG.search(text, commit.end(), end):
+            at = git.end()
+            for step in self.steps:
+                match = step.search(text, at, end)
+                if not match:
+                    break
+                at = match.end()
+            else:
                 return True
             if not stop:
                 return False
             pos = end  # the break may start the next `git` match
+
+
+# The words after `git` that InOneCommand looks for. The subcommand is compared in any case (#283).
+RAW_COMMIT = r"(?<=[ \t])(?i:commit)(?=[ \t])"
+# `n` before any letter that takes the rest of the cluster as its value (git reads a
+# cluster left to right: `m`, `F`, `c`, `C`, `t`, `S`, `u`). Case matters here.
+RAW_COMMIT_N = r"(?<=[ \t])-(?:(?![mFcCtSu])[A-Za-z])*n"
+# A whole word, in quotes or not; `%s` is the word (#283 C1, C10).
+RAW_WHOLE = r"(?<=[ \t'\"])%s(?=[\s;&|()<>`'\"]|$)"
+RAW_SUBTREE_PUSH = (RAW_WHOLE % "(?i:subtree)", RAW_WHOLE % "push")
+# `--ren...` and `--rem...` hold every unique prefix of the two options (SECTION_ACTIONS).
+RAW_CORE_SECTION = (RAW_WHOLE % "(?i:config)", RAW_WHOLE % r"(?:--re[nm][a-z-]*|(?:rename|remove)-section)",
+                    RAW_WHOLE % "(?i:core)")
 
 
 # When the command cannot be parsed, these patterns are still checked in the raw text.
@@ -338,7 +388,12 @@ RAW_RISK = (
     (GhApiCall(r"mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest"), MERGE_REFUSED),
     (re.compile(r"--no-ver", re.IGNORECASE), NO_VERIFY_REFUSED),
     # `git commit -n` within one command (#264 C8).
-    (CommitN(), COMMIT_N_REFUSED),
+    (InOneCommand(RAW_COMMIT, RAW_COMMIT_N), COMMIT_N_REFUSED),
+    # `git subtree` then `push`, a remote helper, and `git config` renaming or removing the
+    # core section (#283 C1, C2, C10).
+    (InOneCommand(*RAW_SUBTREE_PUSH), PUSH_REFUSED),
+    (re.compile(RAW_START + r"git[ \t]+remote-[^\s;&|()<>`]", re.IGNORECASE), REMOTE_HELPER_REFUSED),
+    (InOneCommand(*RAW_CORE_SECTION), CORE_SECTION_REFUSED),
     (re.compile(r"core\.hookspath", re.IGNORECASE), HOOKS_PATH_REFUSED),
     (re.compile(RAW_START + r"git\s+add\s+(?:\.|-A(?=[\s;&|()<>`]|$)|-u(?=[\s;&|()<>`]|$)|"
                 r"--all(?=[\s;&|()<>`]|$)|--al(?=[\s;&|()<>`]|$))", re.IGNORECASE),
@@ -362,6 +417,17 @@ RAW_GLOBAL_OPTIONS = re.compile(
 def raw_simplified(text: str) -> str:
     """`text` with `git-<sub>` read as `git <sub>` and git's global options removed."""
     return RAW_GLOBAL_OPTIONS.sub(r"\1", RAW_DASHED.sub("git ", text))
+
+
+# `git`, `gh` or `git-<sub>` in any case, with or without `.exe`, as the last path part of a
+# word (#283 C3): command_name() for the raw scan.
+RAW_NAME = re.compile(r"(?<![^\s;&|()<>`/])(git-[^\s;&|()<>`/]*?|git|gh)(?:\.exe)?(?=[\s;&|()<>`]|$)",
+                      re.IGNORECASE)
+
+
+def raw_named(text: str) -> str:
+    """`text` with each RAW_NAME word in lower case and without `.exe`."""
+    return RAW_NAME.sub(lambda match: match.group(1).lower(), text)
 
 
 # The characters after which an unquoted `#` starts a word, and so a comment.
@@ -863,12 +929,14 @@ def names_env_file(tokens) -> bool:
 
 
 def command_name(word: str) -> str:
-    """The last path part of a word: `/usr/bin/git` gives `git`."""
-    return word.rsplit("/", 1)[-1]
+    """The last path part of a word, in lower case and without `.exe` (#283 C3):
+    `/usr/bin/git`, `GIT` and `git.exe` give `git`."""
+    name = word.rsplit("/", 1)[-1].lower()
+    return name[:-4] if name.endswith(".exe") else name
 
 
 def starts_command(word: str) -> bool:
-    """True for a word the git and gh checks start from: its last path part is `git`, `gh`
+    """True for a word the git and gh checks start from: its command_name() is `git`, `gh`
     or `git-<sub>`, git's dashed program for `git <sub>` (#281 C1)."""
     name = command_name(word)
     return name in ("git", "gh") or name.startswith(GIT_DASHED)
@@ -1023,6 +1091,21 @@ def config_long_options() -> dict:
 CONFIG_LONG = config_long_options()
 
 
+def section_actions() -> frozenset:
+    """The words that make `git config` rename or remove a section (#283 C10): the two
+    options, each unique prefix of them, and the subcommands of git 2.46 and later."""
+    words = set()
+    for name in ("rename-section", "remove-section"):
+        words.add(name)
+        option = "--" + name
+        words.update(option[:end] for end in range(3, len(option) + 1)
+                     if [o for o in CONFIG_LONG if o.startswith(option[:end])] == [option])
+    return frozenset(words)
+
+
+SECTION_ACTIONS = section_actions()
+
+
 def config_option_step(word: str):
     """Read `word` where `git config` reads an option: (kind, step), where `kind` is
     CONFIG_READ, CONFIG_PLAIN, CONFIG_NOT_READ or CONFIG_END and the options go on `step`
@@ -1151,6 +1234,9 @@ class CommandTails:
       config_read[k]: the `git config` options from k make it a read (True), don't (None),
       or hold one that means it isn't, whatever the order (False; config_option_step()).
       `git config` naming the key is refused unless its options make it a read (#280).
+    - push_word[k]: a word at k or later is `push`, refused after `git subtree` (#283 C1).
+    - core_section[k]: a word in SECTION_ACTIONS at k or later has a later word `core`, in
+      any case, refused after `git config` (#283 C10).
     A start at a `git-<sub>` word (git's dashed program) is read as `git <sub>`: its
     subcommand is `<sub>` and its flags start at the next word (#281 C1).
     The checks see only the words they are given: check_text also passes the words with
@@ -1172,6 +1258,9 @@ class CommandTails:
         self.flags = [0] * (n + 2)
         self.hooks_key = [False] * (n + 2)
         self.config_read = [None] * (n + 2)
+        self.push_word = [False] * (n + 2)
+        core_word = [False] * (n + 2)  # a word at k or later is `core`, in any case
+        self.core_section = [False] * (n + 2)
         for k in range(n - 1, -1, -1):
             word = tokens[k]
             if word.startswith("-"):
@@ -1195,6 +1284,10 @@ class CommandTails:
                 self.subcommand[k] = k
             self.flags[k] = flag_bits(word) | self.flags[k + 2 if word in MESSAGE_OPTS else k + 1]
             self.hooks_key[k] = word.lower() == "core.hookspath" or self.hooks_key[k + 1]
+            self.push_word[k] = word == "push" or self.push_word[k + 1]
+            core_word[k] = word.lower() == "core" or core_word[k + 1]
+            self.core_section[k] = ((word in SECTION_ACTIONS and core_word[k + 1])
+                                    or self.core_section[k + 1])
             kind, step = config_option_step(word)
             if kind == CONFIG_NOT_READ:
                 self.config_read[k] = False
@@ -1204,7 +1297,17 @@ class CommandTails:
                 self.config_read[k] = self.config_read[k + step]
 
     def check_from(self, sub: str, k: int) -> str | None:
-        """The reason to refuse `git <sub>` whose words after the subcommand start at k."""
+        """The reason to refuse `git <sub>` whose words after the subcommand start at k.
+
+        `sub` is read in any case: git-subtree, git-http-push and the remote helpers are
+        programs of their own, which a case-insensitive disk finds under any case (#283)."""
+        sub = sub.lower()
+        if sub.startswith("remote-"):
+            return REMOTE_HELPER_REFUSED
+        if sub == "subtree" and self.push_word[k]:
+            return push_refused_reason()
+        if sub == "config" and self.core_section[k]:
+            return CORE_SECTION_REFUSED
         if sub == "config" and self.hooks_key[k]:
             # FLAG_GET, the only test before #280, also skips a word after `-m`, `-F` or
             # `--file`. Keeping it means nothing refused before #280 is allowed now.
@@ -1268,9 +1371,12 @@ def raw_scan(command: str) -> None:
     # also reads the text with every backslash-newline removed (F-266-1). It only refuses.
     stripped = command.replace("\\\n", "")
     texts = [command, stripped]
-    for text in (raw_simplified(command), raw_simplified(stripped)):
-        if text not in texts:
-            texts.append(text)
+    for original in (command, stripped):
+        # The names in lower case are one more text, not a change to the last one, so the
+        # scan still refuses all it refused before (#283).
+        for text in (raw_simplified(original), raw_simplified(raw_named(original))):
+            if text not in texts:
+                texts.append(text)
     for pattern, reason in RAW_RISK:
         if any(pattern.search(text) for text in texts):
             block(reason, raw=True)

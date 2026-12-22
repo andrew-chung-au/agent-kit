@@ -1,0 +1,71 @@
+{
+  "issue": 283,
+  "logged": "2026-12-22T00:00Z",
+  "findings": [
+    {
+      "id": "F-283-1",
+      "impact": "L",
+      "effort": "S",
+      "scope": "out",
+      "criterion": "none",
+      "category": "defect",
+      "group": "guard-docs-stale",
+      "related": "none",
+      "recommendation": "Do not just drop `xargs`. Say in agent-kit/claude-code/START.md line 46 that words `xargs` reads from its input get past, and name that form (`echo push origin main | xargs git`) in the Known gaps of guard_git.py.",
+      "what": "Corrects the Engineer's finding of this id. agent-kit/claude-code/START.md line 46 says a push run through `xargs` can get past the guard. For `xargs git push` that is stale: the guard refuses it. But `echo push origin main | xargs git` and `echo merge 5 | xargs gh pr` do get past, before and after this change, so the sentence is partly true. The gap is missing from the docstring, which says its Known gaps are the full list and names `xargs` only among the wrappers that hide nothing. Impact L: an imprecise line in a setup doc and one unnamed contrived form; the plain form is refused. Effort S: two short wording edits.",
+      "how_found": ".scratch/qa283_lfs.py and .scratch/qa283_criteria.py gave the texts to run_checks() of the guard at 0088c7e and 5beb644; .scratch/qa283_real.py showed with `xargs printf` that the words reach the command."
+    },
+    {
+      "id": "F-283-2",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "C10",
+      "category": "defect",
+      "group": "guard-known-gaps-pointer",
+      "related": "F-264-17",
+      "recommendation": "Name both forms in the docstring's Known gaps with F-264-3: an unquoted `$(...)` ends the words the parsed check ties to `git` or `gh`, and a redirection between the words hides a command from the raw scan.",
+      "what": "Two forms of the same simple command get past the rules and Known gaps (agent-kit/claude-code/hooks/guard_git.py, segments() and InOneCommand) does not name them. (1) `git config --rename-section $(echo foo) core` exits 0 in the parsed check, because the parser splits at the unquoted parentheses, so `core` is in another part. Known gaps names a substitution that supplies the command word, subcommand, option or option value, not one that supplies another argument. `git add $(echo f) -A` passes the same way. (2) In the raw scan, `git config 2>&1 --remove-section core`, `git subtree 2>&1 push -P d o main` and `git >x remote-https o u` exit 0; the parsed check refuses all three. Both causes predate this change: `git add` with a substitution, `git 2>&1 push` and `git commit 2>&1 -n` pass the same way at 0088c7e, and C8 asks for the raw pattern to read one command as the commit pattern does. Every form C1, C2, C3 and C10 list is refused. Impact L: contrived spellings, graded as F-264-3 and F-264-17. Effort S: a docstring line.",
+      "how_found": ".scratch/qa283_criteria.py, .scratch/qa283_real.py and .scratch/qa283_lfs.py: the texts given to both guards; bash passed the words after the substitution to a stand-in shell function."
+    },
+    {
+      "id": "F-283-3",
+      "impact": "L",
+      "effort": "S",
+      "scope": "out",
+      "criterion": "none",
+      "category": "defect",
+      "group": "guard-git-other-names",
+      "related": "none",
+      "recommendation": "Decide with the next guard issue whether `git lfs push` is named in Known gaps or refused as a push.",
+      "what": "git-lfs is installed here in /usr/bin, outside the /usr/lib/git-core folder that C5's search covers. Its own `push` (\"Push queued large files to the Git LFS endpoint\", from its help text) uploads to the remote. The guard allows `git lfs push origin main` and `git-lfs push --all origin`, before and after this change, and the docstring names neither (agent-kit/claude-code/hooks/guard_git.py, PUSH_SUBCOMMANDS). It uploads file contents and moves no branch, so it is not a push of commits. Impact L: no ref changes and nothing in the kit uses git-lfs. Effort S: one name or one docstring line.",
+      "how_found": ".scratch/qa283_real.py listed the git programs on PATH; .scratch/qa283_lfs.py gave both texts to both guards. git-lfs was not run."
+    },
+    {
+      "id": "F-283-4",
+      "impact": "M",
+      "effort": "S",
+      "scope": "out",
+      "criterion": "none",
+      "category": "defect",
+      "group": "guard-git-other-names",
+      "related": "F-281-2",
+      "recommendation": "In a follow-up, either check the words after `git for-each-repo` and its options as a git command of their own, or refuse the subcommand; until then name it in the Known gaps of guard_git.py.",
+      "what": "`git for-each-repo --config=<key> <arguments>` runs `git <arguments>` in each folder the key lists, so `git -c foo.r=. for-each-repo --config=foo.r push origin main` would push with one command and no second `git` word. The guard reads the subcommand as `for-each-repo` and allows it (agent-kit/claude-code/hooks/guard_git.py, CommandTails.check_from()), before and after this change. By reading, the other rules tied to the subcommand (`add -A`, `commit -a`) are missed the same way; `--no-verify` is still caught. The docstring calls its Known gaps the full list and doesn't name it. It is git itself, so C5's search, which covers the scripts and the programs that aren't git, passed over it; it takes its command as plain words, so the gap for strings a shell runs later doesn't cover it either. Impact M: the grade of F-281-2, a one-command push the guard allows. Effort S: one more subcommand or one docstring line.",
+      "how_found": ".scratch/qa283b_probe.py gave the text to run_checks() of both guards (exit 0 in each); real git 2.43 ran `for-each-repo` with `rev-parse --show-toplevel` in a throwaway repository, using a neutral key, and printed that repository's path. No push was run."
+    },
+    {
+      "id": "F-283-5",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "C6",
+      "category": "defect",
+      "group": "guard-over-refusal-list",
+      "related": "none",
+      "recommendation": "Name it in the over-refused paragraph: in the raw scan, the words `subtree` then `push`, or `config`, a section action, then `core`, anywhere after a `git` word in one command, even in quotes.",
+      "what": "The new raw patterns don't need `subtree` or `config` to be git's subcommand (guard_git.py, RAW_SUBTREE_PUSH and RAW_CORE_SECTION). So where the raw scan reads the text, `git commit -m 'Move the subtree docs before the push' # see \"notes\"` is refused as a push; the old guard allowed it. The over-refused paragraph names a `push` word after `git subtree` and messages naming a forbidden command, but this message names none. The commit pattern has always worked this way, and without a quote in a comment the message is allowed. Impact L: rare, fails closed, and the message says to simplify the command. Effort S: one docstring line.",
+      "how_found": ".scratch/qa283b_probe.py, the texts for the raw scan, given to both guards."
+    }
+  ]
+}
