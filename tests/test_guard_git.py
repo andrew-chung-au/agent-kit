@@ -1242,6 +1242,8 @@ class GuardGitTest(unittest.TestCase):
         ("/usr/lib/git-core/git-status " * 8000 + "git-commit -n", NO_VERIFY),
         ("git --attr-source x " * 8000 + "git status", None),
         ("git --config-env x " * 8000 + "git -c alias.p=push p", "Don't define a git alias"),
+        # #280 C8: the reading of `git config` options.
+        ("git config --get " * 8000 + "git config core.hooksPath /x", HOOKS_PATH),
     ]
 
     def test_the_parsed_checks_run_in_linear_time(self):
@@ -1464,6 +1466,93 @@ class GuardGitTest(unittest.TestCase):
         # C3: the value-taking options the subcommand lookup reads.
         for option in ("`--attr-source`", "`--config-env`", "`--shallow-file`"):
             self.assertIn(option, doc[doc.index("Finding the command"):doc.index("Over-refused")])
+
+    # Issue #280: `--get` marks a `git config` read of core.hooksPath only where git reads it
+    # as an option. No form below runs in git here; each is only text given to the guard.
+
+    HOOKS_PATH_REFUSAL = "Don't change core.hooksPath"
+
+    CONFIG_WRITE_REFUSED = [
+        # C1: `--get` after the key is a value.
+        "git config core.hooksPath /x --get", "git config core.hooksPath --get",
+        "git config core.hooksPath --get-all", "git config core.hooksPath /x --get-regexp",
+        "git config -- core.hooksPath --getx", "git config --local core.hooksPath /x --get",
+        "git config core.hooksPath --get /x", "git config CORE.HOOKSPATH /x --get",
+        # C2: `--get` as the value of an option, for each option that takes one.
+        "git config --file --get core.hooksPath /x", "git config -f --get core.hooksPath /x",
+        "git config --blob --get core.hooksPath /x", "git config --default --get core.hooksPath /x",
+        "git config -zf --get core.hooksPath /x", "git config --type --get core.hooksPath /x",
+        "git config -t --get core.hooksPath /x", "git config -zt --get core.hooksPath /x",
+        "git config --comment --get core.hooksPath /x",
+        # The Goal: a message option's name as the file doesn't hide the key either.
+        "git config -f --file core.hooksPath /x", "git config --fil --file core.hooksPath /x",
+        "git config -f -m core.hooksPath /x",
+        # C3: after `--`, and subcommand-style writes.
+        "git config -- --get core.hooksPath", "git config --end-of-options core.hooksPath --get",
+        "git config set core.hooksPath /x", "git config set core.hooksPath /x --get",
+        "git config unset core.hooksPath",
+        # C4, C5: refused before #280 too.
+        "git config get core.hooksPath", "git config core.hooksPath",
+        "git config -f --file --get core.hooksPath",
+        # C7: options the guard can't place, and words that only start like a read option.
+        "git config --fil --get core.hooksPath /x", "git config --defa --get core.hooksPath /x",
+        "git config --some-future-option --get core.hooksPath /x",
+        "git config --fil=x --get core.hooksPath /x", "git config --getx core.hooksPath /x",
+        "git config --get- core.hooksPath /x", "git config --get=x core.hooksPath /x",
+        "git config -x --get core.hooksPath /x", "git config --get --add core.hooksPath /x",
+        # C9: a negated read option, in any order.
+        "git config --get --no-get core.hooksPath /x",
+        "git config --get-all --no-get-all core.hooksPath /x",
+        "git config --get-regexp --no-get-regexp core.hooksPath /x",
+        "git config --get-urlmatch --no-get-urlmatch core.hooksPath /x",
+        "git config --get-color --no-get-color core.hooksPath /x",
+        "git config --get-colorbool --no-get-colorbool core.hooksPath /x",
+        "git config --get --local --no-get core.hooksPath /x",
+        "git config --get-urlmatch --no-get-u core.hooksPath /x",
+        "git config --no-get --get core.hooksPath /x",
+        "git config --get 2>/dev/null --no-get core.hooksPath /x",
+        # C10: git's dashed program.
+        "/usr/lib/git-core/git-config core.hooksPath /x --get", "git-config core.hooksPath /x --get",
+        "git-config --get --no-get core.hooksPath /x",
+        "time git -C . config core.hooksPath /x --get",
+    ]
+    CONFIG_READ_ALLOWED = [
+        # C4
+        "git config --get core.hooksPath", "git config --get-all core.hooksPath",
+        "git config --get-regexp hookspath", "git config --local --get core.hooksPath",
+        "git config --show-origin --get core.hooksPath", "git config -f some.cfg --get core.hooksPath",
+        "git config --file some.cfg --get core.hooksPath",
+        "git config --type=path --get core.hooksPath", "git config --default /x --get core.hooksPath",
+        # The other read options, a unique prefix, the order, clusters and attached values.
+        "git config --get-regexp core.hooksPath", "git config --get-urlmatch core.hooksPath x",
+        "git config --get-color core.hooksPath", "git config --get-colorbool core.hooksPath",
+        "git config --get-a core.hooksPath", "git config --loc --get core.hooksPath",
+        "git config --get --local core.hooksPath", "git config --get --no-local core.hooksPath",
+        "git config --get --default /x core.hooksPath", "git config -zfsome.cfg --get core.hooksPath",
+        "git config -zf some.cfg --get core.hooksPath", "git config --get -- core.hooksPath",
+        "git config --path --get core.hooksPath 2>/dev/null",
+        # C10
+        "git-config --get core.hooksPath",
+        # Commands that don't name the key are not this rule's.
+        "git config user.name x --get", "git config --list",
+    ]
+
+    def test_a_config_get_is_a_read_only_where_git_reads_an_option(self):
+        self.checkout("issue-12-x")
+        for command in self.CONFIG_WRITE_REFUSED:
+            with self.subTest(command=command):
+                result = self.assert_refused(command, message=self.HOOKS_PATH_REFUSAL)
+                self.assertNotIn("could not be parsed", result.stderr)
+        for command in self.CONFIG_READ_ALLOWED:
+            with self.subTest(command=command):
+                self.assert_allowed(command)
+
+    def test_hook_docstring_describes_the_config_reads(self):  # C6
+        doc = " ".join(GUARD.read_text(encoding="utf-8").split('"""')[1].split())
+        blocked = doc[:doc.index("Finding the command")]
+        for text in ("`git config` writes to core.hooksPath are refused", "before the key",
+                     "no negated form (`--no-get`) turns it off"):
+            self.assertIn(text, blocked)
 
 
 if __name__ == "__main__":
