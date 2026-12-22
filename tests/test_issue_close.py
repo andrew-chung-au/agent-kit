@@ -636,7 +636,11 @@ class CannotTellTierTest(CloseBase):
     STALE = "b" * 64
 
     def test_a_malformed_proposal_refuses(self):
-        for value in ("Heavy", "heavy.", ""):
+        # The exact-line rule (pm.md, Tier line; D-287-2 q1=A): the value is exactly light,
+        # standard or heavy, alone on its line. A wrong value, an empty one, or anything after
+        # the word on the same line (a period or a reason) refuses.
+        for value in ("Heavy", "heavily", "standardx", "heavy.", "",
+                      "heavy. It changes the closing gate.", "standard. It changes the closing gate."):
             with self.subTest(value=value):
                 self.refuse_view([pm_record(value), engineer(2), qa_pass(3), close_comment(4)],
                                  "Proposed tier")
@@ -1222,7 +1226,8 @@ class DocsTest(unittest.TestCase):
         self.assertIn("`QA PASS commit: <7 to 40 hex>` (its text appears in the latest owner `QA:` PASS; not for "
                       "Light) and `Merge commit: <7 to 40 hex>` (the work's pull request's merge commit on the default "
                       "branch) each hold exactly one lowercase hash with nothing after it on the line", close)
-        script = SCRIPT.read_text(encoding="utf-8")
+        # #294 C7 (D-294-3 q2=A): the rule's code moved to the shared module issue-close.sh imports.
+        script = (KIT / "scripts" / "issue_record.py").read_text(encoding="utf-8")
         self.assertIn('HEX = r"[0-9a-f]{7,40}"', script)
         self.assertIn('r")[ \\t]*$", body, re.M)', script)
 

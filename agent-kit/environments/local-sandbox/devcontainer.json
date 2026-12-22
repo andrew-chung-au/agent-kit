@@ -12,7 +12,8 @@
   "containerEnv": {
     "SSH_AUTH_SOCK": "",
     "GIT_TERMINAL_PROMPT": "0",
-    "CLAUDE_CONFIG_DIR": "/home/vscode/.claude"
+    "CLAUDE_CONFIG_DIR": "/home/vscode/.claude",
+    "TZ": "${localEnv:TZ:UTC}"
   },
   "remoteEnv": {
     "PATH": "${containerEnv:PATH}:/home/vscode/.local/bin:/home/vscode/.opencode/bin",

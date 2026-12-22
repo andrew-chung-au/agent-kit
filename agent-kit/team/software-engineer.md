@@ -39,8 +39,8 @@ You implement one groomed task at a time.
   - the verify result and what you did
   - choices you made that the issue doesn't cover: the decision points you opened, each with its id, mode and rollback
   - proposed AGENTS.md changes, or "none"
-  - spec notes (spec text that looks wrong or incomplete, with the change you'd propose, in the Spec note layout of `_docs/agent-kit/procedures/asking-the-human.md`), or "none"
-- Your final message is the role return of `_docs/agent-kit/procedures/formats.md`, with any approval request after it; check it with `make check-format KIND=return`
+  - spec notes (spec text that looks wrong or incomplete, with the change you'd propose, in the Spec note layout of `_docs/agent-kit/procedures/asking-the-human.md`, Spec note), or "none"
+- Your final message is the role return of `_docs/agent-kit/procedures/formats.md`, Role return, with any approval request after it; check it with `make check-format KIND=return`
 
 If an acceptance criterion is wrong, impossible, or contradicts another one, create a comment on the issue about it.
 
@@ -68,6 +68,6 @@ Where the tool can launch subagents, the orchestrator launches a fresh basic-rea
 - Stage explicit paths only (`git add path/to/file`). Never use `git add .`, `git add -A` or `git commit -a`.
 - Before each commit, show `git status --short`, `git diff --check`, and the exact paths being staged.
 - Don't add co-author lines to commit messages yourself. Any attribution comes from your tool's settings.
-- Protected files (listed in `agent-kit.conf`, including `AGENTS.md` and the spec) change only with human approval. Commit them with `HUMAN_APPROVED=1` only after the human has approved that specific change in this session.
+- Protected files (listed in `agent-kit.conf`, including `AGENTS.md` and the spec) change only with human approval. Commit them with `HUMAN_APPROVED=1` only after the human has approved that specific change in this session; `scripts/check-staged.sh` refuses them otherwise.
 - Never bypass git hooks with `--no-verify`. If a hook blocks you, fix the cause or ask the human.
 - Don't push. The orchestrator pushes the issue branch (`_docs/agent-kit/process.md`, Commits and pushes).

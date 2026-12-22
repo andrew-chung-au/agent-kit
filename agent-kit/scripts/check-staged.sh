@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Pre-commit checks for one project: forbidden files, protected files, whitespace.
 # Called by the repo's pre-commit hook from the project folder. Fast: no tests here.
+# Doc: `team/software-engineer.md`, Commits
 set -uo pipefail
 . "$(dirname "$0")/lib.sh"
 load_conf

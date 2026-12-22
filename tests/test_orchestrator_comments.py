@@ -19,8 +19,11 @@ HEADINGS = ("## Claim", "## Release", "## Confirm", "## Ruling", "## Close")
 # by issue #218 for the `Waived:` line in the Close layout and what `make issue-close` does
 # with a waiver (the human approved the raised cap with #218's commit), and from 480 by issue
 # #287 (C6) by the 158 words of the list of every rule `make issue-close` applies to the Close
-# comment, with the records-only pull request rule of C7.
-WORD_CAP = 638
+# comment, with the records-only pull request rule of C7, and from 638 by issue #298 (C5,
+# F-298-1, D-298-1 q1=A) for the Second QA launch message section, to match its cap-table row,
+# and from 700 by issue #294 (C3, D-294-3 q1=A) for the Assert clean record section, to match
+# its reset cap-table row.
+WORD_CAP = 800
 LINE_RULE = ("Lines scripts read: each is `<Label>: <value>` alone on its line from column 1, the label worded "
              "exactly, in an owner comment with the named first line.")
 PREFIX_RULE = "start with `Orchestrator:`"

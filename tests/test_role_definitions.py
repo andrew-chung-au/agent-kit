@@ -70,7 +70,7 @@ class LayersInStepTest(unittest.TestCase):
         for role in ROLES:
             text = " ".join((AGENTS / "team" / f"{role}.md").read_text(encoding="utf-8").split())
             with self.subTest(role=role):
-                self.assertIn("the role return of `_docs/agent-kit/procedures/formats.md`", text)
+                self.assertIn("the role return of `_docs/agent-kit/procedures/formats.md`, Role return", text)
 
 
 if __name__ == "__main__":

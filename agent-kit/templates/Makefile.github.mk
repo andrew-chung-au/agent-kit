@@ -36,6 +36,12 @@ issue-close: ## Close one issue when its recorded history shows the process was 
 	$(if $(value REASON),$(if $(call issue-reason-ok,$(value REASON)),,$(error Usage: make issue-close N=<issue number> [REASON=completed|not-planned])))
 	@bash _docs/agent-kit/scripts/issue-close.sh "$(N)" $(if $(value REASON),"$$REASON")
 
+# next prints one issue's next allowed step from its recorded history and changes nothing: no
+# comment, label, close, commit or file (scripts/next.py; process.md, Second QA launch).
+next: ## Print an issue's next allowed step, what is missing and the human's judgment points (read-only): make next N=<issue number>
+	$(if $(call issue-number-ok,$(value N)),,$(error Usage: make next N=<issue number>))
+	@python3 -B _docs/agent-kit/scripts/next.py "$(N)"
+
 # pr-open opens one draft pull request from the current, pushed branch to the default
 # branch, and nothing else: it refuses a closing keyword, a body without `Refs #<N>`, a
 # secret, the default branch, a detached HEAD and an unpushed branch. It never readies,

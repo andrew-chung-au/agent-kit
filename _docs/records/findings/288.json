@@ -1,0 +1,19 @@
+{
+  "issue": 288,
+  "logged": "2026-12-22T00:00Z",
+  "findings": [
+    {
+      "id": "F-288-2",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "C6",
+      "category": "defect",
+      "group": "refusal-traceback",
+      "related": "none",
+      "recommendation": "Catch RecursionError with ValueError in load_close_dump.",
+      "what": "A dump nested about 200000 levels deep ends KIND=close with a RecursionError traceback instead of a one-line reason (agent-kit/scripts/check-format.py, load_close_dump). It still exits 1 and never prints `ok`. Impact L: `make issue-dump` doesn't write such a file, and the outcome is still a refusal. Effort S: one line in one file.",
+      "how_found": ".scratch/qa288_probe.py, dump case \"deep\"."
+    }
+  ]
+}

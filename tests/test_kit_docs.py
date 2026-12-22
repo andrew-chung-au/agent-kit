@@ -113,7 +113,8 @@ def tier_line_ok(line: str) -> bool:
 
 def close_script_tier_rule():
     """The PROPOSED pattern and TIERS of scripts/issue-close.sh, read from its source."""
-    source = read(SCRIPTS / "issue-close.sh")
+    # #294 C7 (D-294-5 q1=A): the rule's code moved to the shared module issue-close.sh imports.
+    source = read(SCRIPTS / "issue_record.py")
     pattern = re.search(r'^PROPOSED = re\.compile\((r"[^"]*")\)$', source, re.M).group(1)
     tiers = re.search(r"^TIERS = (\([^)]*\))$", source, re.M).group(1)
     return re.compile(ast.literal_eval(pattern)), ast.literal_eval(tiers)
@@ -682,6 +683,43 @@ class RegisterTest(FixtureKit):
         self.write("procedures/duplication-register.md",
                    self.REGISTER_HEAD + "| `process.md`, Tiers | `process.md`, Other | pm | reminder: x |\n")
         self.assertEqual(dw.check_register(self.kit), [])
+
+    SITUATION = "## Situation 1: new project, local sandbox\n\nSteps.\n"
+
+    def test_an_opening_and_a_section_with_a_comma_or_colon_pass(self):  # #298 C4
+        self.write("process.md", "# Process\n\n## Tiers\n\nTiers text.\n\n" + self.SITUATION)
+        self.write("procedures/duplication-register.md", self.REGISTER_HEAD
+                   + "| `team/software-engineer.md`, (opening) | `team/qa-engineer.md`, (opening) | engineer, qa "
+                     "| across paths: x |\n"
+                   + "| `process.md`, Situation 1: new project, local sandbox | `process.md`, Tiers | human "
+                     "| across paths: x |\n")
+        self.assertEqual(dw.check_register(self.kit), [])
+        rows, _ = dw.register_rows(self.kit)
+        self.assertEqual([u.text() for u in rows[0]["units"]], ["Engineer.\n", "QA.\n"])
+        self.assertTrue(rows[1]["units"][0].text().startswith("## Situation 1: new project, local sandbox"))
+
+    def test_the_new_forms_refuse_a_missing_file_opening_or_section(self):  # #298 C4
+        self.write("process.md", "# Process\n\n## Tiers\n\nTiers text.\n\n" + self.SITUATION)
+        self.write("procedures/headed.md", "# Headed\n\nText under the title.\n")
+        for cell, needle in (("`team/missing.md`, (opening)", "no such kit file"),
+                             ("`procedures/headed.md`, (opening)", "no text above the first section"),
+                             ("`process.md`, Situation 9: none, here", "no heading"),
+                             ("`process.md`,", "must be `<file>.md`, <Section>")):
+            with self.subTest(cell=cell):
+                self.assert_refused(f"| {cell} | `process.md`, Tiers | human | across paths: x |\n",
+                                    f"duplication-register.md:5: Source")
+                self.assertIn(needle, dw.check_register(self.kit)[0])
+
+    def test_the_register_holds_the_opening_sentence_rows(self):  # #298 C4, D-289-1 q3
+        text = read(REGISTER)
+        for pair in ("| `team/software-engineer.md`, (opening) | `team/qa-engineer.md`, (opening) | engineer, qa |",
+                     "| `team/pm.md`, (opening) | `team/software-engineer.md`, (opening) | pm, engineer |",
+                     "| `team/pm.md`, (opening) | `team/qa-engineer.md`, (opening) | pm, qa |"):
+            with self.subTest(pair=pair):
+                self.assertIn(pair, text)
+        for role in ("pm", "software-engineer", "qa-engineer"):
+            self.assertIn("Its Non-negotiables apply to you, including when you run as a subagent.",
+                          read(KIT / "team" / f"{role}.md").split("**Reads**")[0])
 
 
 class RepeatTest(FixtureKit):

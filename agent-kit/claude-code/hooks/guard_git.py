@@ -19,7 +19,15 @@ Blocks, with the reason and the allowed alternative:
   `mergePullRequest`, `enablePullRequestAutoMerge` or `enqueuePullRequest` (a merge
   queue merges what it holds), at any setting (only the human merges into the default branch)
 - changing `core.hooksPath`, including `git -c core.hooksPath=...`,
-  `git -c core.hooksPath ...` and `git --config-env=core.hooksPath=...`, in any case
+  `git -c core.hooksPath ...` and `git --config-env=core.hooksPath=...`, in any case.
+  `git config` writes to core.hooksPath are refused; a read (`--get` and the other git
+  config read options: `--get-all`, `--get-regexp`, `--get-urlmatch`, `--get-color`,
+  `--get-colorbool`) is let through only where git reads it as an option, before the key,
+  and no negated form (`--no-get`) turns it off (#280). So `git config core.hooksPath /x
+  --get` and `git config -f --get core.hooksPath /x` are refused. It fails closed: an
+  option before the key that the guard can't place (unknown, or an abbreviation of one that
+  takes a value), another action (`--unset`, `--list`), or a redirection before `--get`
+  means the command isn't read as a read
 - a git alias defined in the command, whatever it runs (#281, D-281-1): `git -c alias.<name>=...`,
   `git -calias.<name>=...`, `git --config-env alias.<name>=...` and
   `git --config-env=alias.<name>=...`, in any case, also after other global options
@@ -980,6 +988,71 @@ def global_config_step(tokens, i: int):
     return None, i + 1
 
 
+# The options `git config -h` of git 2.43.0 prints (#280), the source for the lists below.
+CONFIG_READ_OPTS = ("--get", "--get-all", "--get-regexp", "--get-urlmatch", "--get-color",
+                    "--get-colorbool")
+CONFIG_VALUE_OPTS = ("--file", "--blob", "--type", "--default")  # the next word is the value
+CONFIG_VALUE_LETTERS = "ft"  # `-f <file>`, `-t <type>`
+CONFIG_FLAG_OPTS = ("--global", "--system", "--local", "--worktree", "--fixed-value", "--null",
+                    "--name-only", "--includes", "--show-origin", "--show-scope")
+CONFIG_TYPE_OPTS = ("--bool", "--int", "--bool-or-int", "--bool-or-str", "--path",
+                    "--expiry-date")  # no `--no-` form
+CONFIG_ACTION_OPTS = ("--replace-all", "--add", "--unset", "--unset-all", "--rename-section",
+                      "--remove-section", "--list", "--edit")
+# What a word after `git config` is: a read option, an option that takes the next word, an
+# option that changes nothing here, one that means the command isn't a read, or the end of
+# the options.
+CONFIG_READ, CONFIG_VALUE, CONFIG_PLAIN, CONFIG_NOT_READ, CONFIG_END = range(5)
+
+
+def config_long_options() -> dict:
+    """Each long option of `git config`, its `--no-` form included, with its CONFIG_ kind."""
+    options = {}
+    for names, kind, negated in ((CONFIG_READ_OPTS, CONFIG_READ, CONFIG_NOT_READ),
+                                 (CONFIG_VALUE_OPTS, CONFIG_VALUE, CONFIG_PLAIN),
+                                 (CONFIG_FLAG_OPTS, CONFIG_PLAIN, CONFIG_PLAIN),
+                                 (CONFIG_TYPE_OPTS, CONFIG_PLAIN, None),
+                                 (CONFIG_ACTION_OPTS, CONFIG_NOT_READ, CONFIG_NOT_READ)):
+        for name in names:
+            options[name] = kind
+            if negated is not None:
+                options["--no-" + name[2:]] = negated
+    return options
+
+
+CONFIG_LONG = config_long_options()
+
+
+def config_option_step(word: str):
+    """Read `word` where `git config` reads an option: (kind, step), where `kind` is
+    CONFIG_READ, CONFIG_PLAIN, CONFIG_NOT_READ or CONFIG_END and the options go on `step`
+    words later (#280).
+
+    git stops at the first word that isn't an option, at `--` and at `--end-of-options`. It
+    takes a unique prefix of a long option. What the guard can't place is CONFIG_NOT_READ,
+    failing closed: an unknown or ambiguous option, an abbreviation of one that takes a
+    value, `=` on one that takes none, and git's other actions (`--unset`, `--list`)."""
+    if not word.startswith("-") or word in ("-", "--", "--end-of-options"):
+        return CONFIG_END, 1
+    if not word.startswith("--"):
+        for i in range(1, len(word)):
+            if word[i] in CONFIG_VALUE_LETTERS:
+                return CONFIG_PLAIN, 1 if i + 1 < len(word) else 2
+            if word[i] != "z":
+                return CONFIG_NOT_READ, 1
+        return CONFIG_PLAIN, 1
+    name, equals, _ = word.partition("=")
+    matches = [name] if name in CONFIG_LONG else [o for o in CONFIG_LONG if o.startswith(name)]
+    if len(matches) != 1:
+        return CONFIG_NOT_READ, 1
+    kind = CONFIG_LONG[matches[0]]
+    if kind == CONFIG_VALUE:
+        if name != matches[0]:
+            return CONFIG_NOT_READ, 1
+        return CONFIG_PLAIN, 1 if equals else 2
+    return CONFIG_NOT_READ if equals else kind, 1
+
+
 def hooks_path_step(tokens, i: int):
     """Read the git global option at `tokens[i]` for hooks_path_override(): (True, None)
     when it sets core.hooksPath, (False, j) to go on at `tokens[j]`, or (False, None) when
@@ -1006,8 +1079,7 @@ def hooks_path_override(tokens) -> bool:
 
 
 # What a word after the git subcommand is, read as a flag (canonical_long): one bit each.
-FLAG_NO_VERIFY, FLAG_BROAD_ADD, FLAG_COMMIT_ALL, FLAG_COMMIT_N, FLAG_HOOKS_PATH, FLAG_GET = (
-    1, 2, 4, 8, 16, 32)
+FLAG_NO_VERIFY, FLAG_BROAD_ADD, FLAG_COMMIT_ALL, FLAG_COMMIT_N, FLAG_GET = 1, 2, 4, 8, 16
 
 
 def flag_bits(arg: str) -> int:
@@ -1022,8 +1094,6 @@ def flag_bits(arg: str) -> int:
         bits |= FLAG_COMMIT_ALL
     if short_cluster(flag, "n"):
         bits |= FLAG_COMMIT_N
-    if flag.lower() == "core.hookspath":
-        bits |= FLAG_HOOKS_PATH
     if flag.startswith("--get"):
         bits |= FLAG_GET
     return bits
@@ -1042,8 +1112,6 @@ def check(sub: str, flags: int) -> str | None:
             return COMMIT_N_REFUSED
     if sub in PUSH_SUBCOMMANDS:
         return push_refused_reason()
-    if sub == "config" and flags & FLAG_HOOKS_PATH and not flags & FLAG_GET:
-        return HOOKS_PATH_REFUSED
     return None
 
 
@@ -1079,6 +1147,10 @@ class CommandTails:
       (MESSAGE_OPTS) is its value, not a flag: `git commit -m "--no-verify"` mentions the
       flag in its message and isn't read as it. An attached value (`-mtext`,
       `--message=text`) is one word.
+    - hooks_key[k]: a word at k or later is `core.hooksPath` in any case, and
+      config_read[k]: the `git config` options from k make it a read (True), don't (None),
+      or hold one that means it isn't, whatever the order (False; config_option_step()).
+      `git config` naming the key is refused unless its options make it a read (#280).
     A start at a `git-<sub>` word (git's dashed program) is read as `git <sub>`: its
     subcommand is `<sub>` and its flags start at the next word (#281 C1).
     The checks see only the words they are given: check_text also passes the words with
@@ -1098,6 +1170,8 @@ class CommandTails:
         self.alias = [False] * (n + 2)
         self.subcommand = [n] * (n + 2)
         self.flags = [0] * (n + 2)
+        self.hooks_key = [False] * (n + 2)
+        self.config_read = [None] * (n + 2)
         for k in range(n - 1, -1, -1):
             word = tokens[k]
             if word.startswith("-"):
@@ -1120,6 +1194,23 @@ class CommandTails:
             else:
                 self.subcommand[k] = k
             self.flags[k] = flag_bits(word) | self.flags[k + 2 if word in MESSAGE_OPTS else k + 1]
+            self.hooks_key[k] = word.lower() == "core.hookspath" or self.hooks_key[k + 1]
+            kind, step = config_option_step(word)
+            if kind == CONFIG_NOT_READ:
+                self.config_read[k] = False
+            elif kind == CONFIG_READ:
+                self.config_read[k] = self.config_read[k + step] is not False
+            elif kind == CONFIG_PLAIN:
+                self.config_read[k] = self.config_read[k + step]
+
+    def check_from(self, sub: str, k: int) -> str | None:
+        """The reason to refuse `git <sub>` whose words after the subcommand start at k."""
+        if sub == "config" and self.hooks_key[k]:
+            # FLAG_GET, the only test before #280, also skips a word after `-m`, `-F` or
+            # `--file`. Keeping it means nothing refused before #280 is allowed now.
+            if not (self.config_read[k] and self.flags[k] & FLAG_GET):
+                return HOOKS_PATH_REFUSED
+        return check(sub, self.flags[k])
 
     def refusal(self, start: int, push_ok: bool) -> str | None:
         """The reason to refuse the command that starts at `tokens[start]` (a starts_command()
@@ -1135,7 +1226,7 @@ class CommandTails:
         if name.startswith(GIT_DASHED):
             # git's dashed program (`git-push`) runs `git <sub>`; the push opt-in reads only
             # the plain `git push` (#281 C1).
-            return check(name[len(GIT_DASHED):], self.flags[start + 1])
+            return self.check_from(name[len(GIT_DASHED):], start + 1)
         if name != "git":
             return None
         if self.alias[start + 1]:
@@ -1145,7 +1236,7 @@ class CommandTails:
             return None
         if tokens[sub] == "push" and push_ok:
             return None
-        return check(tokens[sub], self.flags[sub + 1])
+        return self.check_from(tokens[sub], sub + 1)
 
 
 def first_refusal(tokens, push_ok: bool) -> str | None:

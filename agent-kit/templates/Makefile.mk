@@ -63,16 +63,17 @@ issue-hash: ## Print an issue body's sha256, author and owner check: make issue-
 	$(if $(call issue-number-ok,$(value N)),,$(error Usage: make issue-hash N=<issue number>))
 	@python3 -B _docs/agent-kit/scripts/issue-hash.py "$$N"
 
-# check-format checks the fixed fields of a role return, a finding, a QA comment or a
-# message to the human (procedures/formats.md). It reads FILE as data; for qa it also reads
-# agent-kit.conf and the dump .scratch/issue-<N>.json, so run `make settings N=<n>` first.
-# KIND is one word from the list; N, the issue number, is required for finding and qa and
-# not passed for the others.
-check-format: ## Check a report's fixed fields (see _docs/agent-kit/procedures/formats.md): make check-format KIND=<return|finding|qa|message> FILE=.scratch/<name> [N=<issue number>]
-	$(if $(and $(filter 1,$(words $(value KIND))),$(filter return finding qa message,$(value KIND))),,$(error Usage: make check-format KIND=<return|finding|qa|message> FILE=.scratch/<name> [N=<issue number>]))
-	$(if $(filter finding qa,$(value KIND)),$(if $(call issue-number-ok,$(value N)),,$(error Usage: make check-format KIND=<finding|qa> N=<issue number> FILE=.scratch/<name> - N is required for finding and qa)))
-	$(if $(call issue-file-ok,$(value FILE)),,$(error Usage: make check-format KIND=<return|finding|qa|message> FILE=.scratch/<name> [N=<issue number>] - FILE: one word under .scratch/ with letters digits . _ / - only))
-	@python3 -B _docs/agent-kit/scripts/check-format.py "$$KIND" "$$FILE" $(if $(filter finding qa,$(value KIND)),"$$N")
+# check-format checks the fixed fields of a role return, a finding, a QA comment, a
+# message to the human or a Close comment draft (procedures/formats.md). It reads FILE as
+# data; for qa it also reads agent-kit.conf and the dump .scratch/issue-<N>.json, so run
+# `make settings N=<n>` first, and for close the same two, so run `make issue-dump N=<n>`.
+# KIND is one word from the list; N, the issue number, is required for finding, qa and
+# close and not passed for the others.
+check-format: ## Check a report's fixed fields (see _docs/agent-kit/procedures/formats.md): make check-format KIND=<return|finding|qa|message|close> FILE=.scratch/<name> [N=<issue number>]
+	$(if $(and $(filter 1,$(words $(value KIND))),$(filter return finding qa message close,$(value KIND))),,$(error Usage: make check-format KIND=<return|finding|qa|message|close> FILE=.scratch/<name> [N=<issue number>]))
+	$(if $(filter finding qa close,$(value KIND)),$(if $(call issue-number-ok,$(value N)),,$(error Usage: make check-format KIND=<finding|qa|close> N=<issue number> FILE=.scratch/<name> - N is required for finding, qa and close)))
+	$(if $(call issue-file-ok,$(value FILE)),,$(error Usage: make check-format KIND=<return|finding|qa|message|close> FILE=.scratch/<name> [N=<issue number>] - FILE: one word under .scratch/ with letters digits . _ / - only))
+	@python3 -B _docs/agent-kit/scripts/check-format.py "$$KIND" "$$FILE" $(if $(filter finding qa close,$(value KIND)),"$$N")
 
 # route-findings is read-only. It checks N as issue-hash does, writes the issue's dump as
 # settings does (needs gh), then prints one line per failing finding of the latest owner

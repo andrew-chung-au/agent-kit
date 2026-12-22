@@ -8,7 +8,7 @@ Every field is `<Label>: <value>` alone on its line from column 1, as in "Lines 
 
 A recommendation is never empty. `none` is allowed only as `none, because <reason>`.
 
-Check a file before you send or post it: `make check-format KIND=<return|finding|qa|message> FILE=.scratch/<name> [N=<issue number>]` (N for `finding` and `qa`). It prints `ok`, or one line per problem. It checks shape, not truth. For `qa` it also reads the issue's settings (`agent-kit.conf` and the dump `.scratch/issue-<n>.json`), so run `make settings N=<n>` first; it then checks that the verdict and the `Findings:` counts follow from the findings (`team/qa-engineer.md`).
+Check a file before you send or post it: `make check-format KIND=<return|finding|qa|message|close> FILE=.scratch/<name> [N=<issue number>]` (N for `finding`, `qa` and `close`). It prints `ok`, or one line per problem. It checks shape, not truth. For `qa` it also reads the issue's settings (`agent-kit.conf` and the dump `.scratch/issue-<n>.json`), so run `make settings N=<n>` first; it then checks that the verdict and the `Findings:` counts follow from the findings (`team/qa-engineer.md`). `close` checks a Close comment draft as posted, CRLF refused, against the dump of `make issue-dump N=<n>` (`procedures/orchestrator-comments.md`, Close).
 
 ## Role return
 

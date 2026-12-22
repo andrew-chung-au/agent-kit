@@ -1,0 +1,45 @@
+{
+  "issue": 294,
+  "logged": "2026-12-20T00:00Z",
+  "findings": [
+    {
+      "id": "F-294-2",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "none",
+      "category": "debt",
+      "group": "next-settings-copy",
+      "related": "none",
+      "recommendation": "Give settings.py one function that applies an issue's overrides and rulings to the project values from an issue dict in memory, and have read_settings and next.py's issue_values both call it.",
+      "what": "next.py issue_values copies the issue-level part of settings.read_settings: the overrides, the WAIVABLE_GATES split and the rulings loop. It does this because read_settings takes only a dump file path. The two agree today, but this is the kind of second reader of one record that the issue's Decision record argues against, and a change to how rulings apply would have to be made twice. The source labels already differ (\"issue #N ruling\" against \"issue #N ruling <createdAt> line <n>\"). Impact L: values and outcome are correct today. Effort S: a small refactor in two files.",
+      "how_found": "Read the diff against settings.py."
+    },
+    {
+      "id": "F-294-3",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "C1",
+      "category": "defect",
+      "group": "refusal-traceback",
+      "related": "F-294-2",
+      "recommendation": "Have issue_values (or the shared settings function F-294-2 recommends) check the dump's labels, body and comments as settings.load_issue does, or catch any exception from the settings reads in gather() as `State: unknown`, and add a malformed-labels case to tests/test_next.py.",
+      "what": "When the issue's labels come back as strings rather than objects, make next crashes with an AttributeError traceback (settings.py `label.get(\"name\")`, reached from next.py issue_values, called in gather(), which catches only SettingsError, KeyError and TypeError). It does not print `State: unknown` with a reason. `make settings N=` refuses the same dump by name, because read_settings checks the dump through load_issue first, and issue_values skips that check. Impact L: GitHub's REST API always returns label objects, and the run still exits non-zero with no step offered, so the outcome stays correct. Effort S: a few lines in one function, plus one test.",
+      "how_found": ".scratch/qa-294-2nd-probe.py case labels-strings (CRASH AttributeError); twelve other malformed cases give `State: unknown` with exit 1, or a correct state."
+    },
+    {
+      "id": "F-294-4",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "C7",
+      "category": "debt",
+      "group": "next-comments-copy",
+      "related": "none",
+      "recommendation": "When an issue may next change agent-kit/scripts/github_api.py, give comments() an option to keep each comment's html_url, and have next.py gather() call it in place of its own loop.",
+      "what": "next.py gather() maps the REST comment pages itself: the user to author, created_at to createdAt, and html_url to url. That is a copy of github_api.comments(), which issue-close.sh reads through `github_api.py issue`. A later change to comments(), for example how a missing user is handled, would reach make issue-close and not make next. The Files list kept github_api.py out of this issue. Impact L: the two maps agree today, and the outcome is correct. Effort S: a few lines in two files.",
+      "how_found": "Read next.py gather() beside github_api.py comments() and issue()."
+    }
+  ]
+}

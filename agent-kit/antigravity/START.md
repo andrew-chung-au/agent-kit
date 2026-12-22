@@ -16,7 +16,7 @@ The guard is the shared git guard from `claude-code/hooks/guard_git.py`, run thr
 
 ## Install
 
-Setup does this when you say you use Antigravity CLI (`setup.md`, step 4). To do it by hand, from the project folder:
+Setup does this when you say you use Antigravity CLI (`setup.md`, Tool layers). To do it by hand, from the project folder:
 
 1. **Start Antigravity in the project folder.** Antigravity loads `AGENTS.md` from the current working directory and walks parent folders up to the repository root.
 2. **Role definitions:** copy the three files in `antigravity/agents/` into `.agents/agents/`.
