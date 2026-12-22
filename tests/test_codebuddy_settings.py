@@ -85,7 +85,7 @@ class SettingsShapeTest(unittest.TestCase):
                          ["Bash(git push -u origin issue-:*)", "Bash(git push -u origin claude/:*)"])
         for rule in allow:
             with self.subTest(rule=rule):
-                self.assertTrue(rule.startswith("Bash("), rule)
+                self.assertTrue(rule.startswith(("Bash(", "Edit(")), rule)
                 self.assertNotIn("gh api", rule)
 
     def test_ask_rules_are_relative_to_the_project_folder(self):

@@ -74,6 +74,7 @@ What a project using this kit should have, when each piece applies, and how to c
 | Permission log (OpenCode) | The human uses OpenCode and wants a record of what it asked to approve | `.opencode/plugins/permission-log.js`; the log in `.agent-kit/logs/permissions/`, git-ignored | `opencode/plugins/permission-log.js`; the record format in `procedures/permission-log.md`; it reads `scripts/secret-patterns.txt` |
 | Tool-native enforcement for other tools | The human wants hard enforcement in a tool without a layer | That tool's own config folder | Not in the kit; see README |
 | Tool permission allow-list | The human's tool asks for approval on routine commands | That tool's own settings file | See Tool permissions below |
+| Edit class list | The human reviews a permission proposal or changes a layer's edit rules | `_docs/agent-kit/permissions.md` in the project's kit folder | `permissions.md`, Classes; the rules per layer in each layer's own file |
 | Role definitions | The human's tool can define named subagents, and the orchestrator launches roles as subagents | That tool's agents folder, for example `.claude/agents/` | See Role definitions below |
 | Commit attribution | The human's tool adds attribution to commits or pull requests | That tool's own settings file | See Commit attribution below |
 | Known environment issues | An environment problem (firewall, disk, Docker, ports) needed the human's fix in an earlier issue | A "Known environment issues" section in the project README | See below |
@@ -141,7 +142,7 @@ Create pointer files only for tools the human actually uses.
 
 ## Tool permissions
 
-Tools that ask before running commands can usually pre-approve safe ones. Allowing the project's `make` targets, read-only git commands (`git status`, `git diff`, `git log`) and scripts in `.scratch/` (`python3 .scratch/…`, `bash .scratch/…`) removes most routine prompts, while pushes and edits to protected files still ask. Only propose this for a tool the human uses, and show the settings change for approval. For Claude Code, the layer's `claude-code/settings.json` already holds these rules.
+Tools that ask before running commands can usually pre-approve safe ones. Allowing the project's `make` targets, read-only git commands (`git status`, `git diff`, `git log`) and scripts in `.scratch/` (`python3 .scratch/…`, `bash .scratch/…`) removes most routine prompts, while pushes and edits outside the prompt-free classes (scratch, records, tests and the kit's release prose) still ask. Only propose this for a tool the human uses, and show the settings change for approval. For Claude Code, the layer's `claude-code/settings.json` already holds these rules.
 
 Never allow-list `git push` or commits with `HUMAN_APPROVED=1`. The prompt before an approved commit is the human's last check that what's staged is what they approved.
 

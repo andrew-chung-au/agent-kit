@@ -82,6 +82,8 @@ Not released yet. Each entry says what was added or changed, and any behaviour c
 
 - **Ad hoc permission review** (`procedures/permission-review.md`, a pointer in `procedures/permission-log.md`; #18): the orchestrator's procedure when the human asks: take a start, run `make permission-report`, group the rows, and propose an exact permission diff the human approves before any change. `PERMISSION_REVIEW` (#291) adds a regular run. Existing projects: no action needed.
 
+- **One edit class list for every layer** (`permissions.md` and settings files; #226): layers share prompt-free and ask edit classes; merge settings and Antigravity block, copy `permissions.md`.
+
 **Environments**
 - **The dev container takes the host's time zone** (`environments/local-sandbox/devcontainer.json`, `environments/local-sandbox/compose/devcontainer.json`, `environments/local-sandbox/README.md`; #300): both recipes set `TZ` from the host's `TZ`, falling back to UTC. Kit records stay in UTC. Existing projects: add `"TZ": "${localEnv:TZ:UTC}"` (or your own fallback zone) to `containerEnv` in `.devcontainer/devcontainer.json` from the clean clone, set `TZ` on the host if it isn't exported (macOS), and rebuild; no action needed to stay in UTC. Expected word change (`wc -w`, before to after): `environments/local-sandbox/README.md` 1677 to 1789 (+112).
 
