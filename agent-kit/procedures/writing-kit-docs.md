@@ -54,7 +54,7 @@ At the end of the issue, each row the grade names is set to its file's size then
 
 | File | Cap |
 |---|---|
-| `CHANGELOG.md` | 10800 |
+| `CHANGELOG.md` | 10900 |
 | `README.md` | 2700 |
 | `antigravity/START.md` | 1800 |
 | `antigravity/agents/pm.md` | 100 |
