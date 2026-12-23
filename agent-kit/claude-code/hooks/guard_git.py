@@ -103,7 +103,10 @@ too, there or in any unquoted body before it, the message isn't data (F-273-2). 
 body is read as commands, as its own text (heredocs_apart(), check_apart()), and also in
 place, as before #273. So a quote in it can't pair with one outside it (F-264-9), but only up
 to the first heredoc the guard can't read with certainty (below; also Known gaps). In an
-unquoted body the substitutions are read as bash reads them there, where quotes are text.
+unquoted body the substitutions are read as bash reads them there, where quotes are text. From
+the first one that may hold a heredoc, whose end can't be trusted, the rest of the body is also
+read line by line, and again without its quotes and backslashes, so that a `)` or a quote there
+can't hide a later line (from_inner_heredoc(), check_expansions(), F-273-5).
 Either reader takes a body out only where its end is certain: the operator is `<<` or
 `<<-`, outside quotes and comments, with no file descriptor glued before it and nothing
 that opens_nesting() names before it; the delimiter is a plain word, bare, in one pair of
@@ -135,7 +138,8 @@ group, comes after a command that isn't plain (`npm test`, `make verify BASE=x`,
 or a substitution that isn't) or has another option, a message whose
 end isn't certain (a line that starts with the delimiter, or a backslash-newline in an
 unquoted one, such as just before its `EOF`), and any message when the raw scan runs, as
-after a comment holding a quote; and a comment
+after a comment holding a quote; in an unquoted heredoc body, a line naming one even in quotes
+(`echo "no git push"`) after a substitution that may hold a heredoc (F-273-5); and a comment
 naming a forbidden git or gh command, wherever it is (D-264-9), such as
 `true # git push origin main`, a comment line `# then git push origin main`,
 `x=$(date) # then git push origin main` or `(( n++ )) # then git push origin main`
@@ -242,12 +246,15 @@ every reading parses or the no-drop reading can't; a commit message run later
 (`bash .git/COMMIT_EDITMSG`, `git log --format=%B | bash`), whether it came from a heredoc
 or from `-m` (#273); `git` or `cat` replaced outside the command (a folder on `PATH`, an
 alias or function set earlier), and git's configuration set outside it, by the project's own
-`make` recipes or in a repository or Makefile reached with `cd` or `git -C` included, to start
+`make` recipes or git hooks, by a file make builds a Makefile from by its built-in rules
+(`Makefile.sh`), or in a repository or Makefile reached with `cd` or `git -C` included, to start
 a program that reads git's standard input before git reads the message (`core.fsmonitor`)
 (#273); a quote in a heredoc body that
 pairs with a later one and hides the lines between, after a heredoc the guard can't read with
 certainty, such as any after a `$(...)` or one with a body line that starts with its
-delimiter (F-264-9's form, F-273-3); a
+delimiter (F-264-9's form, F-273-3); where such a heredoc stands inside a substitution of an
+unquoted body whose own end is certain, the quote hides only a command with a blank or a line's
+end in a quoted word (F-273-5); a
 shell that ends a `$(...)` at a `)` in a heredoc body, as bash before 5.2 may (not tried)
 (#273); and a substitution in a git argument that supplies the subcommand or an option
 (`git "$(cat <<'EOF'`, `push`, `EOF`, `)" origin main`). Under Antigravity the branch is read in the adapter's run folder (its first
@@ -921,10 +928,13 @@ MESSAGE_SUBSTITUTION_END = re.compile(r"\n[ \t]*\)\"(?=[ \t\n;&|]|$)")
 # The commands that may come before a commit whose message is data, share its line, or stand
 # in a heredoc's substitution, each with the only words that may follow it. A command that can
 # set git's configuration or change a hook can make git hand the message to bash
-# (`core.fsmonitor='bash -s'`). So a word is listed only when no command it makes writes a file
-# (other than git's own index, objects and refs), starts an editor or a program named in the
-# text, or takes code from the text (F-273-1). A word that doesn't match, such as an
-# abbreviated option, means the command isn't plain.
+# (`core.fsmonitor='bash -s'`). So a word is listed only when the text can't use it to choose a
+# file to write (git's own index, objects, refs and logs aside), to start an editor or a program
+# it names, or to pass code (F-273-1). What was prepared outside the text still counts as a
+# Known gap: make's recipes, make's built-in rules (`make test` builds `test` from `test.sh`,
+# and a Makefile from `Makefile.sh`) and the project's own git hooks can write files or run code
+# (F-273-4). A word that doesn't match, such as an abbreviated option, means the command isn't
+# plain.
 ANY_WORD = r"(?s:.*)"  # for a program that only prints or changes the folder, whatever its words
 NOT_AN_OPTION = r"(?!-)(?s:.*)"
 # Not `--output`, which writes any file, `.git/config` included, nor `--ext-diff`.
@@ -1198,9 +1208,11 @@ def without_messages(command: str):
     return (command, []) if REPLACES_GIT.search(text) else (text, commands)
 
 
-def heredocs_apart(text: str):
+def heredocs_apart(text: str, in_body: bool = False):
     """(outer, bodies): `text` with the body of each heredoc the guard can read with certainty
     taken out, at this level and inside each `$(...)`, and a (body, quoted) for each (#273 C2).
+    With `in_body`, `text` is an unquoted heredoc body: at its own level only a `$(` and a
+    backtick mean anything, and a backslash escapes only `$`, a backtick and itself (F-273-5).
 
     A level is the text itself or the text of one `$(...)`. Reading stops at the first
     heredoc that isn't certain (Heredoc.body(); an operator after a part of its level that
@@ -1218,6 +1230,9 @@ def heredocs_apart(text: str):
     while i < length:
         ch, pair = text[i], text[i:i + 2]
         start = i
+        if in_body and not levels and pair != "$(" and ch != "`":
+            i += 2 if ch == "\\" and pair[1:] in ("$", "`", "\\") else 1
+            continue
         if ch == "\\":
             i += 2
         elif pair == "$(":
@@ -1317,6 +1332,40 @@ def heredoc_substitutions(body: str) -> list:
         else:
             i += 1
     return found
+
+
+# A heredoc operator, not the here-string `<<<`; and a `$(...)` of plain words or a plain
+# `$((...))`, whose `)` ends it in any reading (a `case` pattern's `)` doesn't).
+HEREDOC_OPERATOR = re.compile(r"(?<!<)<<(?!<)-?[ \t]*(?=[^\s;&|()<>])")
+SURE_SUBSTITUTION = re.compile(r"\$\((?![^)]*\bcase\b)(?:\([A-Za-z0-9_+*/% -]*\)|[A-Za-z0-9_./,:=@%+^ -]*)\)")
+# What could hide a word or a later line; a backtick only ends a word.
+NO_QUOTING = str.maketrans({"'": None, '"': None, "\\": None, "`": " "})
+
+
+def from_inner_heredoc(body: str) -> str:
+    """An unquoted heredoc body from its first substitution that may hold a heredoc to the
+    body's end, or "" when there is none (F-273-5). The end of such a `$(...)` can't be trusted:
+    a `)` or a quote in the inner body may seem to close it, or a `case` pattern's `)` before
+    the operator. So any operator after a `$(` counts, unless the substitution is a
+    SURE_SUBSTITUTION. bash ends a backtick substitution at the next unescaped backtick."""
+    last = max((match.start() for match in HEREDOC_OPERATOR.finditer(body)), default=0)
+    i = 0
+    while i < last:
+        if body[i] == "\\":
+            i += 2 if body[i + 1:i + 2] in ("$", "`", "\\") else 1
+        elif body[i] == "`":
+            end = closing_backtick(body, i + 1) + 1
+            if HEREDOC_OPERATOR.search(body, i, end):
+                return body[i:]
+            i = end
+        elif body.startswith("$(", i):
+            sure = SURE_SUBSTITUTION.match(body, i)
+            if not sure:
+                return body[i:]
+            i = sure.end()
+        else:
+            i += 1
+    return ""
 
 
 def segments(command: str):
@@ -1974,8 +2023,32 @@ def check_apart(text: str, seen: set, depth: int = 0, whole: str | None = None) 
     check_joined(outer, None, False, depth, whole, apart=seen)
     for body, quoted in bodies:
         check_apart(body, seen, depth + 1)
-        for substitution in [] if quoted else heredoc_substitutions(body):
-            check_apart(substitution, seen, depth + 1)
+        if not quoted:
+            check_expansions(body, seen, depth + 1)
+
+
+def check_expansions(body: str, seen: set, depth: int) -> None:
+    """Refuse a forbidden command in a substitution bash runs in an unquoted heredoc body (#273
+    C3). When one may hold a heredoc, its end is also looked for with the inner bodies taken
+    out, and, since no end can be trusted then, everything from it to the end of the body is
+    read twice more: each line by itself, and the whole with no quoting left to hide a line
+    (F-273-5). Each reading only adds refusals. `seen` holds (body,) for a body read here."""
+    if (body,) in seen:
+        return
+    seen.add((body,))
+    found = heredoc_substitutions(body)
+    rest = from_inner_heredoc(body)
+    if rest:
+        outer, inner = heredocs_apart(body, in_body=True)
+        found += heredoc_substitutions(outer)
+        for inner_body, quoted in inner:
+            check_apart(inner_body, seen, depth)
+            if not quoted:
+                check_expansions(inner_body, seen, depth + 1)
+        found += rest.split("\n")
+        check_joined(rest.translate(NO_QUOTING), None, False, depth)
+    for text in found:
+        check_apart(text, seen, depth)
 
 
 def check_joined(command: str, cwd: str | None, top: bool, depth: int = 0, whole: str | None = None,

@@ -1283,6 +1283,10 @@ class GuardGitTest(unittest.TestCase):
         ("cat " + "<<E " * 3000 + "\n" + "E\n" * 3000 + "git push origin main", PUSH),
         ("cat <<E\n$(\nE\n" * 3000, "could not check this command"),
         ("x $(cat <<'E'\nx\nE\n) " * 3000 + "git push origin main", PUSH),
+        # F-273-5: the readings of a body from its first inner heredoc.
+        ("cat <<E\n" + "$(cat <<'X'\n1) one\nX\nx\n) it's\n" * 3000 + "E", None),
+        ("cat <<E\ndon't $(cat <<'X'\n1) one\nX\n" + "echo it's\n" * 5000 + "git push origin main\n) it's\nE", PUSH),
+        ("cat <<E\n" + "$(date) `x` " * 5000 + "$(cat <<X\nX\n)\nE", None),
     ]
     # #273 C9: bodies nested in bodies and in substitutions: read once each, or refused past
     # MAX_DEPTH, and never read twice at each depth (2^depth).
@@ -2007,6 +2011,46 @@ class GuardGitTest(unittest.TestCase):
               "$(git log -1 --format=%x5bcore%x5d%nfsmonitor=bash%x20-s --output=.git/config)",
               "`git log -1 --format=%x5bcore%x5d%nfsmonitor=bash%x20-s --output=.git/config`",
               "$(git config core.fsmonitor ex)", "$(make hooks)", "$(date 01010000)", "$(npm version)"), (PUSH,))),
+        # F-273-5: a `)` in a heredoc inside the substitution seemed to end it, and an apostrophe on
+        # each side hid the lines after it. QA's forms, with each command and in each outer form.
+        *((outer % f"don't $(cat <<'X'\n1) one\nX\n{line}\n) it's", message)
+          for outer, (line, message) in itertools.product(
+              ("cat <<EOF\n%s\nEOF", "bash <<EOF\n: %s\nEOF", "git commit -F - <<EOF\n%s\nEOF",
+               "git commit -m \"$(cat <<EOF\n%s\nEOF\n)\"", "bash <<'A'\ncat <<EOF\n%s\nEOF\nA"),
+              [("git push origin main", PUSH), ("gh pr merge 5", MERGE), ("git commit --no-verify -m x", NO_VERIFY),
+               ('"git" push origin main', PUSH), ('gh pr "merge" 5', MERGE),
+               ('git -C "a b" push origin main', PUSH), ('git -C "a\nb" push origin main', PUSH)])),
+        # Other inner heredocs, some of which the guard can't read with certainty, and other nestings.
+        *((f"cat <<EOF\ndon't {inner} it's\nEOF", message) for inner, message in itertools.product((
+            "$(cat <<X\n1) one\nX\ngit push origin main\n)", "$(cat <<-'X'\n\t1) one\n\tX\ngit push origin main\n)",
+            "$(cat <<'X'\n( one\nX\ngit push origin main\n)", "$(cat <<'X'\nit's 1)\nX\ngit push origin main\n)",
+            "$(cat <<'X'\na \" 1)\nX\ngit push origin main\n) \"", "$(cat <<X\"Y\"\n1) one\nXY\ngit push origin main\n)",
+            "$(cat <<'X Y'\n1) one\nX Y\ngit push origin main\n)", "$(cat <<'X'\n1) one\nXX\nX\ngit push origin main\n)",
+            "$(cat 3<<'X'\n1) one\nX\ngit push origin main\n)", "$(cat <<'X' <<'Y'\n1) a\nX\n2) b\nY\ngit push origin main\n)",
+            "$(echo $(date); cat <<'X'\n1) don't\nX\n\"git\" push origin main\n)",
+            "$(cat <<'Z'\n1) one\nZ\nbash <<'X'\ngit push origin main\nX\n)",
+            "$(cat <<X\nain't $(cat <<'Y'\n1) one\nY\ngit push origin main\n) it's\nX\n)",
+            "$(cat <<'X'\n1) a ` b\nX\necho `git push origin main`\n)", "$(cat <<'X'\n1) one\nX\necho \\\"\ngit push origin main\n)",
+            "${x:-$(cat <<'X'\n1) one\nX\ngit push origin main\n)}", "$((1+$(cat <<'X'\n1) one\nX\ngit push origin main\n)))",
+            "$[1+$(cat <<'X'\n1) one\nX\ngit push origin main\n)]", "$(cat <(cat <<'X'\n1) one\nX\ngit push origin main\n))",
+            "$(echo \"$(cat <<'X'\n1) one\nX\ngit push origin main\n)\")", "`cat <<'X'\n1) one\nX\ngit push origin main\n`",
+            "`echo $(cat <<'X'\n1) one\nX\ngit push origin main\n)`",
+            "$(case x in x) cat <<'X'\none\nX\ngit push origin main\n;; esac)",
+            "$(echo a # )\ncat <<'X'\none\nX\ngit push origin main\n)", "$(date) $(cat <<'X'\n1) one\nX\ngit push origin main\n)"),
+            (PUSH,))),
+        # The same substitutions outside a heredoc body.
+        ("echo \"don't $(cat <<'X'\n1) one\nX\ngit push origin main\n) it's\"", PUSH),
+        ("echo \"don't ${x:-$(cat <<'X'\n1) one\nX\ngit push origin main\n)} it's\"", PUSH),
+        ("echo \"don't `echo $(cat <<'X'\n1) one\nX\ngit push origin main\n)` it's\"", PUSH),
+        ("cat <(cat <<'X'\n1) don't\nX\ngit push origin main\n) # it's", PUSH),
+        # Over-refused: with an inner heredoc, quotes in the rest of the body count for nothing.
+        ("cat <<EOF\n$(cat <<'X'\n1) one\nX\n)\necho \"no git push\"\nEOF", PUSH),
+    ]
+    BODY_SUBSTITUTION_ALLOWED = [  # The rest of a body stays read as before beside these.
+        "cat <<EOF\n$(date) $((1+2)) `date`\ncat <<X\necho \"no git push\"\nX\nEOF",
+        "cat <<EOF\n$(grep x <<<\"$y\")\necho \"no git push\"\nEOF",
+        "cat <<EOF\ndon't $(cat <<'X'\n1) one\nX\necho \"it's\"\n) it's\nEOF",
+        "cat <<'EOF'\n$(cat <<'X'\n1) one\nX\n)\necho \"no git push\"\nEOF",
     ]
 
     def test_substitutions_in_an_unquoted_body_are_checked(self):
@@ -2014,6 +2058,9 @@ class GuardGitTest(unittest.TestCase):
         for command, message in self.BODY_SUBSTITUTION_REFUSED:
             with self.subTest(command=command):
                 self.assert_refused(command, message=message)
+        for command in self.BODY_SUBSTITUTION_ALLOWED:
+            with self.subTest(command=command):
+                self.assert_allowed(command)
 
     RUN_BY_BASH_REFUSED = [  # C4
         *((form % "x" + "\n" + line, message) for form, (line, message) in itertools.product(
@@ -2088,14 +2135,14 @@ class GuardGitTest(unittest.TestCase):
         self.assertNotIn("Heredoc bodies are read as commands, not as data", doc)
         heredocs = doc[doc.index("Heredocs (#273)"):doc.index("Over-refused by design")]
         for text in ("commit message", "-F -", "-m \"$(cat <<'EOF'", "as its own text", "unquoted",
-                     "substitutions", "the raw scan", "PLAIN_COMMANDS"):
+                     "substitutions", "the raw scan", "PLAIN_COMMANDS", "read line by line"):
             self.assertIn(text, heredocs)
         over_refused = doc[doc.index("Over-refused by design"):doc.index("Line continuations")]
         for text in ("cat <<'EOF'", "git tag -F -", "piped", "backslash-newline", "raw scan",
                      "git remote-tracking"):
             self.assertIn(text, over_refused)
         known_gaps = doc[doc.index("Known gaps"):]
-        for text in ("bash .git/COMMIT_EDITMSG", "git log --format=%B | bash", "`PATH`", "core.fsmonitor",
+        for text in ("bash .git/COMMIT_EDITMSG", "git log --format=%B | bash", "`PATH`", "core.fsmonitor", "`Makefile.sh`",
                      "git \"$(cat <<'EOF'"):
             self.assertIn(text, known_gaps)
 
