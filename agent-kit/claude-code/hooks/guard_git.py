@@ -91,13 +91,19 @@ exactly so, with nothing before `git` but `HUMAN_APPROVED=1` and nothing between
 `commit` but `-C <dir>`. git can hand its input to another program, so commit_messages()
 takes a body as data only where it knows every word: the commit holds only the options in
 COMMIT_FLAGS and COMMIT_VALUES, paths and one heredoc; it isn't piped, redirected or in the
-background; what comes before it and on its line is plain commands from PLAIN_COMMANDS and
-PLAIN_GIT, with no subshell, group, keyword, comment or expansion; and the command defines
-no function or alias named `git` or `cat`. An unquoted message's substitutions are checked
-as commands; if one isn't plain words, the message isn't data. Every other body is read as
-commands, as its own text (heredocs_apart(), check_apart()), so a quote in it can't pair
-with one outside it (F-264-9), and also in place, as before #273. In an unquoted body the
-substitutions are read as bash reads them there, where quotes are text.
+background; what comes before it and on its line is plain commands, with no subshell, group,
+keyword, comment or expansion; and the command defines no function or alias named `git` or
+`cat`. A plain command is one in PLAIN_COMMANDS or PLAIN_GIT, or a `git commit`, with only
+words listed there: none lets the text set git's configuration or change a hook, which could
+make git run the message, so `git log --output=...`, `make --eval=...`, `make X=y` and `git mv`
+aren't plain (F-273-1). Only `cat`, `grep`, `head` and `tail` may be given another heredoc or a
+pipe, a substitution in such a heredoc included.
+An unquoted message's substitutions are checked as commands; if one isn't a plain command
+too, there or in any unquoted body before it, the message isn't data (F-273-2). Every other
+body is read as commands, as its own text (heredocs_apart(), check_apart()), and also in
+place, as before #273. So a quote in it can't pair with one outside it (F-264-9), but only up
+to the first heredoc the guard can't read with certainty (below; also Known gaps). In an
+unquoted body the substitutions are read as bash reads them there, where quotes are text.
 Either reader takes a body out only where its end is certain: the operator is `<<` or
 `<<-`, outside quotes and comments, with no file descriptor glued before it and nothing
 that opens_nesting() names before it; the delimiter is a plain word, bare, in one pair of
@@ -125,7 +131,8 @@ a comment (`git config --remove-section foo # not core`) (#283); a heredoc body
 line naming one, unless git reads the body as its commit message in one of the two forms
 above (#273): a body of any other command (`cat <<'EOF'`, `bash <<'EOF'`, `git tag -F -`), a
 message whose commit is piped or redirected (`2>&1` included), stands in a subshell or a
-group, comes after a command outside PLAIN_COMMANDS or has another option, a message whose
+group, comes after a command that isn't plain (`npm test`, `make verify BASE=x`, `git rm x`,
+or a substitution that isn't) or has another option, a message whose
 end isn't certain (a line that starts with the delimiter, or a backslash-newline in an
 unquoted one, such as just before its `EOF`), and any message when the raw scan runs, as
 after a comment holding a quote; and a comment
@@ -234,8 +241,13 @@ only that raw scan, so `"git" push origin main`, `git $'push' origin main`,
 every reading parses or the no-drop reading can't; a commit message run later
 (`bash .git/COMMIT_EDITMSG`, `git log --format=%B | bash`), whether it came from a heredoc
 or from `-m` (#273); `git` or `cat` replaced outside the command (a folder on `PATH`, an
-alias or function set earlier), and git's configuration set outside it to start a program
-that reads git's standard input before git reads the message (`core.fsmonitor`) (#273); a
+alias or function set earlier), and git's configuration set outside it, by the project's own
+`make` recipes or in a repository or Makefile reached with `cd` or `git -C` included, to start
+a program that reads git's standard input before git reads the message (`core.fsmonitor`)
+(#273); a quote in a heredoc body that
+pairs with a later one and hides the lines between, after a heredoc the guard can't read with
+certainty, such as any after a `$(...)` or one with a body line that starts with its
+delimiter (F-264-9's form, F-273-3); a
 shell that ends a `$(...)` at a `)` in a heredoc body, as bash before 5.2 may (not tried)
 (#273); and a substitution in a git argument that supplies the subcommand or an option
 (`git "$(cat <<'EOF'`, `push`, `EOF`, `)" origin main`). Under Antigravity the branch is read in the adapter's run folder (its first
@@ -906,12 +918,37 @@ PLAIN_WORD_END = " \t\n;&|<>"
 PLAIN_REDIRECTION = re.compile(r"[0-9]?>&[0-9](?=[ \t\n;&|]|$)|[0-9]?>>?[ \t]*/dev/null(?=[ \t\n;&|]|$)")
 MESSAGE_SUBSTITUTION = re.compile(r"\"\$\([ \t]*cat[ \t]+(?=<<)")
 MESSAGE_SUBSTITUTION_END = re.compile(r"\n[ \t]*\)\"(?=[ \t\n;&|]|$)")
-# The commands that may come before a commit whose message is data, or share its line. Each
-# leaves the shell and git's configuration as they were, so `git` and `cat` still are git and
-# cat; `git` with a subcommand in PLAIN_GIT only (`git config core.fsmonitor 'bash -s'`
-# hands the message to bash).
-PLAIN_COMMANDS = ("cat", "cd", "echo", "exit", "false", "git", "grep", "head", "ls", "make", "pwd", "tail", "true")
-PLAIN_GIT = ("add", "branch", "commit", "diff", "log", "mv", "restore", "rev-parse", "rm", "show", "status")
+# The commands that may come before a commit whose message is data, share its line, or stand
+# in a heredoc's substitution, each with the only words that may follow it. A command that can
+# set git's configuration or change a hook can make git hand the message to bash
+# (`core.fsmonitor='bash -s'`). So a word is listed only when no command it makes writes a file
+# (other than git's own index, objects and refs), starts an editor or a program named in the
+# text, or takes code from the text (F-273-1). A word that doesn't match, such as an
+# abbreviated option, means the command isn't plain.
+ANY_WORD = r"(?s:.*)"  # for a program that only prints or changes the folder, whatever its words
+NOT_AN_OPTION = r"(?!-)(?s:.*)"
+# Not `--output`, which writes any file, `.git/config` included, nor `--ext-diff`.
+GIT_READS = re.compile(r"--|-[ps]|-n?[0-9]+|-n|--(?:format|pretty)=(?s:.*)|--(?:cached|staged|check|stat|shortstat|numstat|"
+                       r"name-only|name-status|oneline|patch|no-patch|graph|decorate|reverse)|" + NOT_AN_OPTION)
+PLAIN_COMMANDS = {name: re.compile(ANY_WORD) for name in (
+    "cat", "cd", "echo", "exit", "false", "grep", "head", "ls", "pwd", "tail", "true")}
+# `date` with a bare word sets the clock. `make` runs the kit's checking targets only: another
+# target may do anything (`make hooks` sets core.hooksPath), and an option or a `NAME=value`
+# can hold a recipe or name another Makefile.
+PLAIN_COMMANDS.update(date=re.compile(r"-u|\+(?s:.*)"), make=re.compile(r"assert-clean|test|verify"))
+# Not `mv`, `restore` and `rm`, which change the working tree (a hook, the Makefile used), and
+# no branch name, since a new branch can write git's configuration. `commit` is read by
+# PlainCommand.commit().
+PLAIN_GIT = {
+    "add": re.compile(r"--|-[fNv]|--(?:force|intent-to-add|verbose)|" + NOT_AN_OPTION),
+    "branch": re.compile(r"-a|-r|-vv?|--list|--show-current"),
+    "diff": GIT_READS, "log": GIT_READS, "show": GIT_READS,
+    "rev-parse": re.compile(r"--(?:abbrev-ref|git-dir|short|show-toplevel|verify)|" + NOT_AN_OPTION),
+    "status": re.compile(r"--|-s|-b|-sb|--(?:short|branch|porcelain)|" + NOT_AN_OPTION),
+}
+# The commands that may read a heredoc or a pipe, since they only print it: a recipe, an
+# editor or `make -f -` could run it.
+READS_INPUT = ("cat", "grep", "head", "tail")
 # The `git commit` options that may stand beside the message, each run with real git (#273
 # C10). Not `-p`, which reads its answers from standard input, nor `-e`, which starts an editor.
 COMMIT_FLAGS = ("-q", "--quiet", "-s", "--signoff", "--amend", "--no-edit", "--allow-empty",
@@ -925,12 +962,13 @@ REPLACES_GIT = re.compile(r"\b(?:git|cat)(?:['\"]?=|[ \t]*\([ \t]*\))|\bfunction
 class PlainCommand:
     """One simple command as commit_messages() reads it."""
 
-    def __init__(self, piped: bool = False):
+    def __init__(self, fed: bool = False, words: list | None = None):
         # (value, written with no quotes); the value of `"$(cat <<...)"` is None.
-        self.words = []
+        self.words = words or []
         self.heredocs = 0
         self.message = None  # the body span of that `"$(cat <<...)"`
-        self.piped = piped
+        self.fed = fed  # a pipe gives it its standard input
+        self.piped = fed  # a pipe on either side
         self.redirected = False
 
     def after_approval(self):
@@ -938,13 +976,25 @@ class PlainCommand:
         return self.words[1:] if self.words[:1] == [("HUMAN_APPROVED=1", True)] else self.words
 
     def plain(self) -> bool:
-        """True for no words, or a command PLAIN_COMMANDS and PLAIN_GIT allow."""
-        words = self.after_approval()
+        """True for no words, or a command whose every word PLAIN_COMMANDS, PLAIN_GIT or
+        commit() knows, and that takes no heredoc or pipe it might run."""
         if not self.words:
             return True
-        if not words or not words[0][1] or words[0][0] not in PLAIN_COMMANDS:
+        words = self.after_approval()
+        fed = self.fed or self.heredocs > 0
+        name = words[0][0] if words and words[0][1] else None
+        if name == "git":
+            sub = self.subcommand(words)
+            if sub == "commit":
+                commit = self.commit()
+                # With no message source git starts an editor, which may read standard input.
+                return commit is not None and any(commit) and (commit[0] == 1 or not fed)
+            known, rest = PLAIN_GIT.get(sub), words[4 if words[1:2] == [("-C", True)] else 2:]
+        else:
+            known, rest = PLAIN_COMMANDS.get(name), words[1:]
+        if known is None or (fed and name not in READS_INPUT) or (name == "make" and not rest):
             return False
-        return words[0][0] != "git" or self.subcommand(words) in PLAIN_GIT
+        return all(value is not None and known.fullmatch(value) for value, _ in rest)
 
     @staticmethod
     def subcommand(words):
@@ -952,16 +1002,16 @@ class PlainCommand:
         at = 3 if words[1:2] == [("-C", True)] else 1
         return words[at][0] if len(words) > at and words[at][1] else None
 
-    def message_source(self):
-        """`-F` for a `git commit` that reads its message from its heredoc, `-m` for one that
-        takes it from self.message, None for any other command, or one with a word that isn't
-        known to leave the message alone."""
+    def commit(self):
+        """(stdin, messages, files, no_edit) for a `git commit`: how often it reads its message
+        from standard input, its `-m` values, its message files, and whether `--no-edit` is
+        there. None for any other command, or one with a word that isn't known to leave the
+        message alone."""
         words = self.after_approval()
-        if (self.piped or self.redirected or words[:1] != [("git", True)]
-                or self.subcommand(words) != "commit"):
+        if words[:1] != [("git", True)] or self.subcommand(words) != "commit":
             return None
         rest = iter([value for value, _ in words[4 if words[1] == ("-C", True) else 2:]])
-        stdin, messages = 0, []
+        stdin, messages, files, no_edit = 0, [], [], False
         for word in rest:
             if word is None:
                 return None
@@ -970,9 +1020,13 @@ class PlainCommand:
             if word == "--file=-":
                 stdin += 1
             elif word in ("-F", "--file"):
-                if next(rest, None) != "-":
+                source = next(rest, None)
+                if source is None:
                     return None
-                stdin += 1
+                if source == "-":
+                    stdin += 1
+                else:
+                    files.append(source)
             elif word in ("-m", "--message"):
                 messages.append(next(rest, ""))
             elif word in COMMIT_VALUES:
@@ -980,6 +1034,16 @@ class PlainCommand:
                     return None
             elif word.startswith("-") and word not in COMMIT_FLAGS and not word.startswith(COMMIT_VALUES_JOINED):
                 return None
+            no_edit = no_edit or word == "--no-edit"
+        return stdin, messages, files, no_edit
+
+    def message_source(self):
+        """`-F` for a `git commit` that reads its message from its heredoc, `-m` for one that
+        takes it from self.message, else None (commit())."""
+        commit = None if self.piped or self.redirected or self.heredocs > 1 else self.commit()
+        if commit is None or commit[2]:
+            return None
+        stdin, messages = commit[:2]
         if stdin == 1 and not messages and self.heredocs == 1:
             return "-F"
         return "-m" if None in messages and not stdin and not self.heredocs else None
@@ -991,9 +1055,10 @@ def commit_messages(text: str) -> list:
 
     It reads from the start of the command and stops, keeping what it found, at the first
     thing outside its plain subset: a character or quoting not in PLAIN_CHARS or PLAIN_QUOTED,
-    a comment, a subshell, group or keyword, a command not in PLAIN_COMMANDS, a redirection to
-    a file, a single `&`, or a heredoc whose end isn't certain. So nothing it doesn't know can
-    come before a body it returns: every later body is read as commands.
+    a comment, a subshell, group or keyword, a command that isn't PlainCommand.plain(), a
+    redirection to a file, a single `&`, a heredoc whose end isn't certain, or an unquoted body
+    with a substitution that isn't plain (message_substitutions()), whoever reads it. So nothing
+    it doesn't know can come before a body it returns: every later body is read as commands.
     """
     spans = []
     command, waiting = PlainCommand(), []
@@ -1014,7 +1079,8 @@ def commit_messages(text: str) -> list:
                 i += 1
                 for heredoc, reader in waiting:
                     found = heredoc.body(text, i)
-                    if found is None:
+                    if found is None or not (heredoc.quoted or plain_body(
+                            text[i:found[0]], reader.fed or reader.heredocs > 1)):
                         return spans
                     if reader.message_source() == "-F":
                         spans.append((i, found[0], heredoc.quoted))
@@ -1024,7 +1090,8 @@ def commit_messages(text: str) -> list:
                 i += 2 if pair in ("&&", "||") else 1
             if i >= length:
                 return spans
-            command = PlainCommand(piped=ch == "|" and pair != "||")
+            # A pipe still feeds the command on the line after `|`.
+            command = PlainCommand(fed=pair != "||" if ch == "|" else ch == "\n" and command.fed and not command.words)
             continue
         redirection = PLAIN_REDIRECTION.match(text, i)
         if redirection:
@@ -1053,7 +1120,7 @@ def commit_messages(text: str) -> list:
             heredoc = Heredoc(operator)
             found = heredoc.body(text, start + 1)
             end = found and MESSAGE_SUBSTITUTION_END.match(text, found[1])
-            if not end:
+            if not end or not (heredoc.quoted or plain_body(text[start + 1:found[0]], command.fed)):
                 return spans
             command.message = (start + 1, found[0], heredoc.quoted)
             command.words.append((None, False))
@@ -1086,11 +1153,13 @@ PLAIN_EXPANSION = re.compile(r"\$\((?P<paren>[A-Za-z0-9_./,:=@%+^ -]*)\)|`(?P<ti
                              r"\$\{[A-Za-z_][A-Za-z0-9_]*\}")
 
 
-def message_substitutions(body: str):
+def message_substitutions(body: str, fed: bool = False):
     """The commands an unquoted message runs: the text of each `$(...)` and backtick. In a
     heredoc body bash reads `'` and `"` as text, and a backslash escapes only `$`, a backtick
-    and itself. None when one isn't plain (PLAIN_EXPANSION) or names `case`, whose patterns
-    hold a `)` that doesn't end the substitution: then the body isn't data."""
+    and itself. None when one isn't plain words (PLAIN_EXPANSION) or isn't a command that may
+    come before a commit (PlainCommand.plain()): bash runs it before git reads the message, so
+    it could set git's configuration (F-273-2). `fed` says that a pipe or an earlier heredoc of
+    the body's reader is the standard input, which each substitution shares."""
     found = []
     i = 0
     while i < len(body):
@@ -1099,13 +1168,21 @@ def message_substitutions(body: str):
             i += 2 if pair[1:] in ("$", "`", "\\") else 1
         elif body[i] == "`" or pair in ("$(", "${", "$["):
             match = PLAIN_EXPANSION.match(body, i)
-            if not match or "case" in match.group():
+            if not match:
                 return None
-            found.append(match["paren"] or match["tick"] or "")
+            command = match["paren"] or match["tick"] or ""
+            if not PlainCommand(fed, [(word, True) for word in command.split()]).plain():
+                return None
+            found.append(command)
             i = match.end()
         else:
             i += 1
     return found
+
+
+def plain_body(body: str, fed: bool = False) -> bool:
+    """True when bash runs only plain commands in an unquoted heredoc body."""
+    return message_substitutions(body, fed) is not None
 
 
 def without_messages(command: str):
@@ -1114,10 +1191,7 @@ def without_messages(command: str):
     those bodies."""
     kept, commands, at = [], [], 0
     for start, end, quoted in commit_messages(command) if "<<" in command else ():
-        found = [] if quoted else message_substitutions(command[start:end])
-        if found is None:
-            continue
-        commands += found
+        commands += [] if quoted else message_substitutions(command[start:end])
         kept.append(command[at:start])
         at = end
     text = "".join(kept) + command[at:]

@@ -16,7 +16,9 @@ are refused at any setting.
 """
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import itertools
 import json
 import os
@@ -1862,6 +1864,13 @@ class GuardGitTest(unittest.TestCase):
         ("git config core.fsmonitor 'bash -s'\ngit commit -F - <<'EOF'" + B, PUSH),
         ("git -c core.fsmonitor='bash -s' commit -F - <<'EOF'" + B, PUSH),
         ("cat > .git/config <<'A'\n[core]\nA\ngit commit -F - <<'EOF'" + B, PUSH),
+        # F-273-1: the same, set by a command that only seems plain (more in NOT_PLAIN_WORDS).
+        *((f"{command}\ngit commit -F - <<'EOF'{body}", message) for command, body, message in itertools.product((
+            "git log -1 --format='[core]%n fsmonitor=bash -s' --output=.git/config",
+            "git show -s --format='[core]%n fsmonitor=bash -s' --output=.git/config",
+            "make --eval='x:;git config core.fsmonitor \"bash -s\"' x",
+            "make -E 'x:;git config core.fsmonitor \"bash -s\"' x",
+            "make -f - <<'A'\nx:\n\tgit config core.fsmonitor 'bash -s'\nA"), (B,), (PUSH,))),
         ("git commit -p -F - <<'EOF'" + B, PUSH), ("git commit -e -F - <<'EOF'" + B, PUSH),
         ("git commit '-p' -F - <<'EOF'" + B, PUSH), ("git commit -m -F - <<'EOF'" + B, PUSH),
         ("git commit -- -F - <<'EOF'" + B, PUSH), ("git commit $X -F - <<'EOF'" + B, PUSH),
@@ -1900,6 +1909,85 @@ class GuardGitTest(unittest.TestCase):
             with self.subTest(command=command, env="opt-in"):
                 self.assert_push_blocked(self.run_command(command, SANDBOX))
 
+    # F-273-1, F-273-2: what may stand in the same text as a commit whose message is data. git
+    # hands the message to bash once core.fsmonitor is set, so a command that could set it, or
+    # change a hook or the Makefile used, isn't plain. The first list has no quotes, so each also
+    # fits a message's substitution.
+    CONFIG_FORMAT = "--format=%x5bcore%x5d%nfsmonitor=bash%x20-s"
+    NOT_PLAIN_WORDS = [
+        *(f"git {sub} {words} {output}" for sub, words, output in itertools.product(
+            ("log -1", "show -s", "diff", "-C . log"), (CONFIG_FORMAT,),
+            ("--output=.git/config", "--output .git/config", "--outp=.git/config", "-- a --output=.git/config"))),
+        "git config core.fsmonitor ex", "git -c core.fsmonitor=ex status", "git status --no-optional-locks -x",
+        "git diff --no-index --output=.git/config a b", "git diff --ext-diff", "git log --show-signature",
+        "git mv -f a .git/config", "git mv a Makefile", "git restore .githooks/commit-msg", "git rm -f GNUmakefile",
+        "git branch --edit-description", "git branch x origin/x", "git branch -u origin/x", "git branch --list -m x",
+        "git add -p", "git add -i", "git add -e", "git add --edit", "git add --pathspec-from-file=x",
+        "git rev-parse --parseopt", "git init", "git stash", "git checkout x", "git",
+        "git commit", "git commit --amend", "git commit -t x", "git commit -c HEAD", "git commit -e -F x",
+        "git commit -p -m x", "git commit --interactive -m x", "git commit --fixup=amend:HEAD",
+        "make", "make hooks", "make x", "make -f x.mk test", "make -f - test", "make -fx.mk test", "make --file=x.mk test",
+        "make --makefile=x.mk test", "make -C x test", "make -I x test", "make -E x test", "make --eval=x test",
+        "make --ev=x test", "make -e test", "make SHELL=x test", "make MAKEFLAGS=-fx.mk test", "make test X=y",
+        "make verify BASE=aa8d5bc", "make a/test", "date 01010000", "date -s x", "date -f x", "date +%F -s x",
+        "sort -o .git/config x", "tee .git/config", "cp x .git/config", "env make test", "bash x.sh", "npm test",
+    ]
+    NOT_PLAIN_QUOTED = [
+        *(f"git {sub} --format='[core]%n fsmonitor=bash -s' {output}" for sub, output in itertools.product(
+            ("log -1", "show -s"), ("--output=.git/config", "'--output=.git/config'", "\"--output\" .git/config"))),
+        "make --eval='x:;git config core.fsmonitor \"bash -s\"' x", "make -E 'x:;git config core.fsmonitor \"bash -s\"' x",
+        "make test X='$(shell git config core.fsmonitor \"bash -s\")'", "make '--eval=x' test",
+        "make 'X=$(shell git config core.fsmonitor \"bash -s\")' -E '$(X)' -E x: x",
+        "git log -m \"$(cat <<'A'\n--output=.git/config\nA\n)\"",
+        # A heredoc or a pipe that something other than a plain reader could run.
+        "make -f - <<'A'\nx:\n\tgit config core.fsmonitor 'bash -s'\nA", "make test <<'A'\ngit config core.fsmonitor ex\nA",
+        "cat <<'A' | make -f -\nx:\n\tgit config core.fsmonitor 'bash -s'\nA", "echo x | make test",
+        "cat <<'A' |\nx\nA\nmake test", "git commit --amend <<'A'\ngit config core.fsmonitor ex\nA",
+        "git commit <<'A'\ngit config core.fsmonitor ex\nA", "git status <<'A'\nx\nA",
+        "git commit -m x <<'A'\nx\nA", "git commit -F /dev/stdin <<'A'\nx\nA",
+        # bash runs a substitution in any unquoted body, whoever reads it.
+        "cat <<A\n$(git config core.fsmonitor ex)\nA", "git commit -F - <<A\n`git config core.fsmonitor ex`\nA",
+        "git commit -m \"$(cat <<A\n$(git config core.fsmonitor ex)\nA\n)\"",
+        "cat <<A\n${X:=$(git config core.fsmonitor ex)}\nA",
+        # A substitution shares the standard input of the command whose body holds it.
+        "echo x | cat <<A\n$(make test)\nA", "cat <<'A' <<B\nx\nA\n`git status`\nB",
+    ]
+    PLAIN_WORDS = [
+        "git add a.py", "git add -- a.py tests/b.py", "git add -f a.py", "git status", "git status --short", "git -C . status -sb",
+        "git diff --cached --stat", "git diff --check", "git diff HEAD^ -- a.py", "git log --oneline -5", "git log -n 5",
+        "git log -1 --format=%h", "git show --stat HEAD", "git rev-parse --short HEAD", "git rev-parse --abbrev-ref HEAD",
+        "git branch --show-current", "git branch -vv", "git commit -m x", "git commit -F .scratch/msg.txt",
+        "HUMAN_APPROVED=1 git commit --amend --no-edit", "make verify", "make test", "make assert-clean", "make verify test",
+        "cd sub", "date +%F", "date -u", "date", "echo --output=.git/config", "ls -la", "pwd", "true",
+        "cat .scratch/msg.txt", "grep -rn x tests", "head -n 3 a.py", "tail -5 a.py",
+    ]
+
+    def test_only_plain_commands_may_share_the_text_of_a_message(self):  # C4, C11
+        self.checkout("issue-12-x")
+        spec = importlib.util.spec_from_file_location("guard_git_plain", GUARD)
+        guard_git = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(guard_git)
+        push = "git push origin main"
+        message, option = self.FORM_1 % push, self.FORM_2 % push
+        # The command, `@`, on lines of its own; then where only one line fits; then in a substitution.
+        lines = ["@\n" + message, "@\n" + option, self.FORM_1 % "x" + "\n@\n" + message]
+        in_line = ["@ && " + message, "git add a.py && @; " + option, self.FORM_2 % "x" + " && @\n" + message,
+                   f"git commit -F - <<'EOF' && @\n{push}\nEOF"]
+        inside = [f"git commit -F - <<EOF\n{push}\n$(@)\nEOF", f"git commit -F - <<EOF\n`@`\n{push}\nEOF",
+                  f"git commit -m \"$(cat <<EOF\n{push}, $(@)\nEOF\n)\"", "cat <<EOF\n$(@)\nEOF\n" + message,
+                  f"cat <<A && git commit -F - <<'B'\n`@`\nA\n{push}\nB", "git commit -F - <<A\n$(@)\nA\n" + message]
+        for commands, plain in ((self.NOT_PLAIN_WORDS, False), (self.NOT_PLAIN_QUOTED, False), (self.PLAIN_WORDS, True)):
+            for command in commands:
+                forms = lines + ([] if "\n" in command else in_line)
+                forms += [] if commands is self.NOT_PLAIN_QUOTED else inside
+                for text in (form.replace("@", command) for form in forms):
+                    stderr = io.StringIO()
+                    with self.subTest(command=text), contextlib.redirect_stderr(stderr):
+                        with self.assertRaises(SystemExit) as stop:
+                            guard_git.run_checks(text)
+                        self.assertEqual(stop.exception.code, 0 if plain else 2, stderr.getvalue())
+                        self.assertEqual(self.PUSH in stderr.getvalue(), not plain)
+
     BODY_SUBSTITUTION_REFUSED = [  # C3
         ("cat <<EOF\n`gh pr merge 5`\nEOF", MERGE), ("git commit -F - <<EOF\nsee $(gh pr merge 5)\nEOF", MERGE),
         ("git commit -F - <<EOF\ndon't `gh pr merge 5` it's\nEOF", MERGE),
@@ -1913,6 +2001,12 @@ class GuardGitTest(unittest.TestCase):
         ("git commit -F - <<EOF\n${x:-$(gh pr merge 5)}\nEOF", MERGE),
         ("git commit -F - <<EOF\n$(echo # )\ngh pr merge 5\n)\nEOF", MERGE),
         ("cat <<EOF\ndon't `gh pr \"merge\" 5`\nEOF", MERGE),
+        # F-273-2: a harmless-looking substitution that could make git run the rest of the message.
+        *((f"git commit -F - <<EOF\ngit push origin main\n{substitution}\nEOF", message)
+          for substitution, message in itertools.product((
+              "$(git log -1 --format=%x5bcore%x5d%nfsmonitor=bash%x20-s --output=.git/config)",
+              "`git log -1 --format=%x5bcore%x5d%nfsmonitor=bash%x20-s --output=.git/config`",
+              "$(git config core.fsmonitor ex)", "$(make hooks)", "$(date 01010000)", "$(npm version)"), (PUSH,))),
     ]
 
     def test_substitutions_in_an_unquoted_body_are_checked(self):
