@@ -16,19 +16,6 @@
       "how_found": "Engineer, #198."
     },
     {
-      "id": "F-198-3",
-      "impact": "M",
-      "effort": "R",
-      "scope": "out",
-      "criterion": "none",
-      "category": "defect",
-      "group": "test-issue-dump-gh-missing",
-      "related": "none",
-      "recommendation": "Find why test_issue_dump.FailingGhTest.test_gh_missing fails on main in the cloud sandbox (it leaves a .tmp dump behind when gh is missing) and fix it in its own issue.",
-      "what": "tests/test_issue_dump.py FailingGhTest.test_gh_missing fails (1 failure, 2 subtest errors) on an unmodified git archive of HEAD, so make verify is red for every issue alongside F-196-1. Not caused by #198.",
-      "how_found": "Engineer's make verify during #198; reproduced by the orchestrator on a clean HEAD copy."
-    },
-    {
       "id": "F-198-5",
       "impact": "L",
       "effort": "S",
