@@ -201,7 +201,12 @@ class KitMapSitesTest(Base):
 
 
 class OtherExceptionsTest(Base):
-    """fs() also catches what Path.resolve() raises for a loop (RuntimeError) and for a bad path (ValueError)."""
+    """fs() also catches what Path.resolve() raises for a loop and for a bad path (ValueError).
+
+    For a real symlink loop, resolve(strict=True) raises on every version: RuntimeError up to
+    Python 3.12, OSError from 3.13. Plain resolve() raises (RuntimeError) only up to 3.12; from
+    3.13 it returns a path, so the scripts refuse a loop with their own checks (RealSymlinkLoopTest).
+    """
 
     def test_a_runtime_error_and_a_value_error_become_a_map_error(self):
         for error in (RuntimeError("Symlink loop from 'x'"), ValueError("embedded null byte")):
@@ -215,7 +220,7 @@ class OtherExceptionsTest(Base):
         loop = self.work / "loop"
         loop.symlink_to("loop")
         with self.assertRaises(kit_map.MapError) as raised:
-            kit_map.fs((loop / "x").resolve)
+            kit_map.fs((loop / "x").resolve, True)  # strict
         self.assertNotIn("\n", str(raised.exception))
 
     def test_an_exception_that_is_not_a_filesystem_failure_still_surfaces(self):
@@ -361,6 +366,60 @@ class KitCompareSitesTest(Base):
     def test_the_shared_parser_errors_reach_kit_compare_as_exit_two(self):
         self.assert_exit_two(deny("read_bytes", self.a / MAP))
         self.assert_exit_two(deny("is_file", self.b / MAP))
+
+
+class RealSymlinkLoopTest(Base):
+    """A real loop is refused by the scripts' own symlink checks, whatever Path.resolve() does with it.
+
+    Each case names the reason those checks give, so a loop caught only by resolve() raising
+    (Python up to 3.12) would not pass.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.project = self.work / "project"
+        for name in ("kitA", "kitB"):
+            write(self.project / name / "src" / "a.txt")
+            write(self.project / name / MAP, "src/a.txt | out/a.txt | repo | none\n")
+        write(self.project / "out" / "a.txt")
+
+    def loop_in(self, folder):
+        (folder / "loop").symlink_to("loop")
+
+    def assert_loop_refused(self, result, line):
+        code, out, err = result
+        self.assertEqual((code, out), (2, ""), err)
+        self.assertEqual(err, line + "\n")
+
+    def run_installed(self):
+        return self.run_main(kit_map.main, ["--installed", "kitA", "."], self.project)
+
+    def test_kit_map_a_loop_as_a_parent_in_an_install_path(self):
+        self.loop_in(self.project)
+        write(self.project / "kitA" / MAP, "src/a.txt | loop/a.txt | repo | none\n")
+        self.assert_loop_refused(self.run_installed(),
+                                 "kit-map: line 1: install path goes through a symlink: 'loop/a.txt'")
+
+    def test_kit_map_a_loop_as_a_parent_in_a_kit_source_path(self):
+        self.loop_in(self.project / "kitA")
+        write(self.project / "kitA" / MAP, "loop/a.txt | out/a.txt | repo | none\n")
+        self.assert_loop_refused(self.run_installed(),
+                                 "kit-map: the kit source goes through a symlink: 'loop/a.txt'")
+
+    def test_kit_compare_a_loop_as_one_of_the_roots(self):
+        self.loop_in(self.project)
+        for label, roots in (("A", ["loop", "kitB"]), ("B", ["kitA", "loop"])):
+            with self.subTest(root=label):
+                self.assert_loop_refused(self.run_main(kit_compare.main, roots, self.project),
+                                         f"kit-compare: kit {label} path holds a symlink: loop")
+
+    def test_kit_compare_a_loop_inside_a_kit_folder(self):
+        for name in ("kitA", "kitB"):
+            with self.subTest(kit=name):
+                self.loop_in(self.project / name)
+                self.assert_loop_refused(self.run_main(kit_compare.main, ["kitA", "kitB"], self.project),
+                                         "kit-compare: symlink in the kit folder: loop")
+                (self.project / name / "loop").unlink()
 
 
 class NoRawFilesystemCallTest(unittest.TestCase):
