@@ -90,7 +90,7 @@ This list replaces the filing order from #239 onward. The end-of-issue issues go
 
 Unplaced: #232 and #234, meant for after the core 1.11 issues, and #251 (label check through a make target) and #252 (resumable role launches with a checkpoint file), filed at the human's request on 2026-12-03. They are placed once the list above is done, when the human re-evaluates what else goes into 1.11.
 
-Parked, not in the 1.11 run: issue #245 (one reproducible headless run), after #244 and #278 once #52 is merged and the human approves the model API cost.
+Parked, not in the 1.11 run: issue #245 (one reproducible headless run), after #244 and #278 once #52 is merged and the human approves the model API cost. Issue #313 (refuse a plain git or gh command the shared git guard misses beside a substitution or in an unescaped heredoc body), after 1.11 and after #273 and #286 (follow-up of F-273-9 and D-273-6 q2; own issue and parked, the human, 2026-12-24; re-check once #273 merges).
 
 ## How they were filed
 
