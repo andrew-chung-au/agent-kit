@@ -1,0 +1,19 @@
+{
+  "issue": 311,
+  "logged": "2026-12-23T00:00Z",
+  "findings": [
+    {
+      "id": "F-311-1",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "C4",
+      "category": "defect",
+      "group": "test-stand-in-rm-comment",
+      "related": "none",
+      "recommendation": "In the comment above STAND_IN_RM, say that it can't loop because the test puts it first on PATH, in a folder of its own.",
+      "what": "The comment (tests/test_issue_dump.py lines 46 to 48) says no later `rm` can find the stand-in again, so it can't call itself forever. That holds only while no other wrapper comes before it on PATH. With a wrapper that searches the whole PATH placed ahead of it, the two call each other without end. The test always puts its one stand-in first, so this can't happen there. Impact L: the comment claims too much, but the test behaves correctly. Effort S: a one-line wording fix.",
+      "how_found": ".scratch/qa_311_path.py, the cases \"naive wrapper before it\" and \"naive after, copy after that\": both hit the 5-second limit after about 5000 calls, on 3.12.3 and 3.13.18."
+    }
+  ]
+}
