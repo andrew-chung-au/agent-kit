@@ -10,11 +10,13 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from fake_gh_rest import FAKE_GH, rest_config
 from kit_repo import KitTestCase
@@ -40,6 +42,24 @@ REFUSED = [
     "1; touch marker", "$(touch marker)", "$(shell touch marker)", "`touch marker`", "1`touch marker`",
     "1'x", '1"x', "1\n2", "1\n", "1 ", "1,2", "1)", "1&&touch marker", "a1", "1a",
 ]
+
+# An `rm` that only runs the next `rm` on PATH that isn't itself, as a session's wrapper does (F-198-3).
+# It passes on only the PATH from that folder onwards, without its own, so no later `rm` can find it
+# again and it can't call itself forever.
+STAND_IN_RM = """#!/bin/sh
+echo called >> @LOG@
+rest=$PATH
+while [ -n "$rest" ]; do
+    folder=${rest%%:*}
+    if [ -x "$folder/rm" ] && ! [ "$folder/rm" -ef "$0" ]; then
+        PATH=$rest
+        exec "$folder/rm" "$@"
+    fi
+    case $rest in *:*) rest=${rest#*:} ;; *) rest= ;; esac
+done
+echo "rm: command not found" >&2
+exit 127
+"""
 
 
 class Case(unittest.TestCase):
@@ -195,13 +215,28 @@ class RefusedTest(Case):
 
 class FailingGhTest(Case):
     def no_gh_path(self):
-        links = self.work / "nogh"
-        if not links.exists():
-            links.mkdir()
+        """The machine's PATH with only gh gone: the same folders in order, one holding gh swapped for links.
+
+        A PATH cut down to a few programs breaks an `rm` that is a wrapper around the next `rm` (F-198-3).
+        """
+        folders = []
+        for folder in os.environ["PATH"].split(os.pathsep):
+            if os.path.lexists(os.path.join(folder, "gh")):
+                folder = self.folder_without_gh(folder)
+            folders.append(folder)
+        path = os.pathsep.join(folders)
+        self.assertIsNone(shutil.which("gh", path=path))
+        with self.subTest(path=path):
             for name in ("make", "python3", "mkdir", "mv", "rm", "sh"):
-                found = shutil.which(name)
+                found = shutil.which(name, path=path)
                 self.assertTrue(found, name)
-                (links / name).symlink_to(found)
+        return path
+
+    def folder_without_gh(self, folder):
+        links = Path(tempfile.mkdtemp(prefix="nogh-", dir=self.work))
+        for item in Path(os.path.abspath(folder)).iterdir():
+            if item.name != "gh":
+                (links / item.name).symlink_to(item)
         self.assertFalse((links / "gh").exists())
         return str(links)
 
@@ -209,12 +244,32 @@ class FailingGhTest(Case):
         self.assertNotEqual(done.returncode, 0)
         lines = [line for line in done.stderr.splitlines() if line.startswith("issue-dump:")]
         self.assertEqual(len(lines), 1, done.stderr)
+        # Checked first with the recipe's stderr as the message, so a leftover file names its cause.
+        self.assertEqual([name for name in self.dumps() if name.endswith(".tmp")], [], done.stderr)
         self.assertEqual(self.dumps(), before)
 
     def test_gh_missing(self):
         for makefile in self.each_makefile():
             done = self.make(makefile, "N=27", path=self.no_gh_path())
             self.assert_failed_cleanly(done, [])
+
+    def test_gh_missing_where_rm_is_a_wrapper(self):
+        """F-198-3 on any machine: the first `rm` on PATH only runs the next one, and gh is in two folders."""
+        wrapper, second = self.work / "wrapper", self.work / "bin2"
+        wrapper.mkdir()
+        second.mkdir()
+        shutil.copy(self.bin / "gh", second / "gh")
+        log = self.work / "rm-calls.log"
+        rm = wrapper / "rm"
+        rm.write_text(STAND_IN_RM.replace("@LOG@", shlex.quote(str(log))))
+        rm.chmod(0o755)
+        machine = os.pathsep.join([str(wrapper), str(self.bin), str(second), os.environ["PATH"]])
+        with mock.patch.dict(os.environ, {"PATH": machine}):
+            for makefile in self.each_makefile():
+                log.unlink(missing_ok=True)
+                done = self.make(makefile, "N=27", path=self.no_gh_path())
+                self.assert_failed_cleanly(done, [])
+                self.assertEqual(log.read_text(), "called\n", "the recipe's rm must be the stand-in, run once")
 
     def test_gh_fails_empty_or_invalid(self):
         for makefile in self.each_makefile():
