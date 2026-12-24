@@ -104,11 +104,13 @@ body is read as commands, as its own text (heredocs_apart(), check_apart()), and
 place, as before #273. So a quote in it can't pair with one outside it (F-264-9), but only up
 to the first heredoc the guard can't read with certainty (below; also Known gaps). In an
 unquoted body the substitutions are read as bash reads them there, where quotes are text. From
-the first `$(...)` that isn't only plain words, whose end can't be trusted (a `)` in an inner
-heredoc, a comment or a `case` pattern may seem to be it), the rest of the body is also read line
-by line, and again without its quotes and backslashes, so that a `)` or a quote there can't hide
-a later line, but for one Known gap (from_unsure_substitution(), check_expansions(), F-273-5,
-D-273-6). Backticks count when they hold such a `$(...)` or a heredoc.
+the first `$(...)` that isn't only plain words, or `${` that isn't a plain `${name}`, the guard
+may misread where a substitution ends or starts: a `)` in an inner heredoc, a comment or a `case`
+pattern may seem to end one, and a quoted backtick in `${x#'`'}` to start one. So from there the
+rest of the body is also read line by line, and again without its quotes and backslashes, and
+only the contrived ways that Known gaps names still hide a command (from_unsure_substitution(),
+check_expansions(), F-273-5, F-273-6, D-273-6). Backticks count when they hold such a `$(...)` or
+`${`, or a heredoc.
 Either reader takes a body out only where its end is certain: the operator is `<<` or
 `<<-`, outside quotes and comments, with no file descriptor glued before it and nothing
 that opens_nesting() names before it; the delimiter is a plain word, bare, in one pair of
@@ -140,9 +142,11 @@ group, comes after a command that isn't plain (`npm test`, `make verify BASE=x`,
 or a substitution that isn't) or has another option, a message whose
 end isn't certain (a line that starts with the delimiter, or a backslash-newline in an
 unquoted one, such as just before its `EOF`), and any message when the raw scan runs, as
-after a comment holding a quote; in an unquoted heredoc body, a line naming one even in quotes
-(`echo "no git push"`) after a `$(...)` that isn't only plain words, such as
-`$(git log --format='%h')` (F-273-5, D-273-6); and a comment
+after a comment holding a quote; in an unquoted heredoc body, from the first `$(...)` that isn't
+only plain words, such as `$(git log --format='%h')`, or `${` that isn't a plain `${name}`, such
+as `${x:-y}`, on: a line naming one even in quotes (`echo "no git push"`), and a harmless read on
+a line whose quotes don't pair from there, as when its `$(...)` stands in double quotes, such as
+`current="$(git config --get core.hooksPath || true)"` (F-273-5, F-273-6, F-273-8, D-273-6); and a comment
 naming a forbidden git or gh command, wherever it is (D-264-9), such as
 `true # git push origin main`, a comment line `# then git push origin main`,
 `x=$(date) # then git push origin main` or `(( n++ )) # then git push origin main`
@@ -253,13 +257,22 @@ alias or function set earlier), and git's configuration set outside it, by the p
 (`Makefile.sh`), or in a repository or Makefile reached with `cd` or `git -C` included, to start
 a program that reads git's standard input before git reads the message (`core.fsmonitor`)
 (#273); a quote in a heredoc body that
-pairs with a later one and hides the lines between, after a heredoc the guard can't read with
-certainty, such as any after a `$(...)` or one with a body line that starts with its
-delimiter (F-264-9's form, F-273-3); in a `$(...)` of an unquoted body whose own end is
-certain, a quote hides only a command with a blank or a line's end in a quoted word (F-273-5);
-outside such a body, a command after a `)` that only seems to end a `$(...)` in a double-quoted
+pairs with a later one and hides the lines between, in or after a heredoc the guard can't read
+with certainty, such as any after a `$(...)` or one with a body line that starts with its
+delimiter (F-264-9's form, F-273-3); a contrived way to hide a command in an unquoted heredoc
+body, where bash and the guard read something differently (F-273-7): quoting, a backslash, a `$`
+or a backtick in or glued to the command's own words, such as a quoted word that is empty or holds
+a blank, a separator or a line's end, `$'...'`, `$"..."` or `a\\;b` (`git -C "a b" push origin main`
+or `git $'push' origin main` in `don't $(case x in x) ...;; esac) it's`), or something elsewhere in
+the body whose end or quotes the guard misjudges, such as a doubled backslash at a line's end,
+which leaves the heredoc uncertain (`` don't `git push origin main` it's \\\\ ``); an empty pair of
+backticks or an empty variable glued to a word of the command, with or without a heredoc
+(``` ``git push origin main ```, `${x}git push origin main`) (F-273-9);
+outside an unquoted heredoc body, a command after a `)` that only seems to end a `$(...)` in a double-quoted
 word: a `case` pattern's (`echo "$(case x in x) git push origin main;; esac)"`), or one in a
-comment, `$'a\\')'` or `${x:-)}` (D-273-6); a body fed to bash with `<<EOF` whose doubled
+comment, `$'a\\')'` or `${x:-)}` (D-273-6), and one in backticks after a quoted backtick in such a
+word (``echo "don't ${x#'`'} `git push origin main` it's"``) (F-273-6); a body fed to bash with
+`<<EOF` whose doubled
 backslash leaves a quote escaped once bash has read the body, so that two such quotes hide the
 lines between (`echo \\\\'a`, `git push origin main`, `echo \\\\'`) (D-273-6); a
 shell that ends a `$(...)` at a `)` in a heredoc body, as bash before 5.2 may (not tried)
@@ -1342,22 +1355,24 @@ def heredoc_substitutions(body: str) -> list:
 
 
 # A `$(...)` of plain words or a plain `$((...))`, whose `)` ends it in any reading (a `case`
-# pattern's `)` doesn't); and what makes the text in backticks unsure: any other `$(`, or a
-# heredoc operator (not the here-string `<<<`).
-SURE = r"\$\((?![^)]*\bcase\b)(?:\([A-Za-z0-9_+*/% -]*\)|[A-Za-z0-9_./,:=@%+^ -]*)\)"
+# pattern's `)` doesn't), or a plain `${name}`; and what makes the text in backticks unsure: any
+# other `$(` or `${`, or a heredoc operator (not the here-string `<<<`).
+SURE = (r"(?:\$\((?![^)]*\bcase\b)(?:\([A-Za-z0-9_+*/% -]*\)|[A-Za-z0-9_./,:=@%+^ -]*)\)|"
+        r"\$\{[A-Za-z_][A-Za-z0-9_]*\})")
 SURE_SUBSTITUTION = re.compile(SURE)
-UNSURE_IN_BACKTICKS = re.compile(r"(?!" + SURE + r")\$\(|(?<!<)<<(?!<)-?[ \t]*(?=[^\s;&|()<>])")
+UNSURE_IN_BACKTICKS = re.compile(r"(?!" + SURE + r")\$[({]|(?<!<)<<(?!<)-?[ \t]*(?=[^\s;&|()<>])")
 # What could hide a word or a later line; a backtick only ends a word.
 NO_QUOTING = str.maketrans({"'": None, '"': None, "\\": None, "`": " "})
 
 
 def from_unsure_substitution(body: str) -> str:
-    """An unquoted heredoc body from its first substitution whose end closing_paren() may misread
-    to the body's end, or "" when there is none (F-273-5, D-273-6). A `)` or a quote in an inner
-    heredoc or a comment, a `case` pattern's `)`, `$'a\\')'` or `${x:-)}` may seem to close a
-    `$(...)`, so only a SURE_SUBSTITUTION is trusted. bash ends a backtick substitution at the
-    next unescaped backtick, so there only what the text inside holds counts
-    (UNSURE_IN_BACKTICKS)."""
+    """An unquoted heredoc body from its first `$(...)` or `${...}` that the guard may misread to
+    the body's end, or "" when there is none. A `)` or a quote in an inner heredoc or a comment,
+    a `case` pattern's `)`, `$'a\\')'` or `${x:-)}` may seem to close a `$(...)` (F-273-5,
+    D-273-6), and a quoted backtick in `${x#'`'}` to open a substitution, so that every later
+    backtick pairs the wrong way (F-273-6). So only a SURE_SUBSTITUTION is trusted. bash ends a
+    backtick substitution at the next unescaped backtick, so there only what the text inside
+    holds counts (UNSURE_IN_BACKTICKS)."""
     i = 0
     while i < len(body):
         if body[i] == "\\":
@@ -1367,7 +1382,7 @@ def from_unsure_substitution(body: str) -> str:
             if UNSURE_IN_BACKTICKS.search(body, i, end):
                 return body[i:]
             i = end
-        elif body.startswith("$(", i):
+        elif body.startswith(("$(", "${"), i):
             sure = SURE_SUBSTITUTION.match(body, i)
             if not sure:
                 return body[i:]
@@ -2038,10 +2053,10 @@ def check_apart(text: str, seen: set, depth: int = 0, whole: str | None = None) 
 
 def check_expansions(body: str, seen: set, depth: int) -> None:
     """Refuse a forbidden command in a substitution bash runs in an unquoted heredoc body (#273
-    C3). When the end of one can't be trusted (from_unsure_substitution()), it is also looked for
-    with the inner heredoc bodies taken out, and everything from there to the end of the body is
-    read twice more: each line by itself, and the whole with no quoting left to hide a line
-    (F-273-5, D-273-6). Each reading only adds refusals. `seen` holds (body,) for a body read
+    C3). When the guard may misread one (from_unsure_substitution()), they are also looked for with
+    the inner heredoc bodies taken out, and everything from there to the end of the body is read
+    twice more: each line by itself, and the whole with no quoting left to hide a line (F-273-5,
+    F-273-6, D-273-6). Each reading only adds refusals. `seen` holds (body,) for a body read
     here."""
     if (body,) in seen:
         return

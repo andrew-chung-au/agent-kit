@@ -1289,6 +1289,9 @@ class GuardGitTest(unittest.TestCase):
         ("cat <<E\n" + "$(cat <<'X'\n1) one\nX\nx\n) it's\n" * 3000 + "E", None),
         ("cat <<E\ndon't $(cat <<'X'\n1) one\nX\n" + "echo it's\n" * 5000 + "git push origin main\n) it's\nE", PUSH),
         ("cat <<E\n" + "$(date) `x` " * 5000 + "$(cat <<X\nX\n)\nE", None),
+        # F-273-6: the same from a `${` that isn't a plain `${name}`.
+        ("cat <<E\n" + "${x#'`'} it's `date`\n" * 5000 + "`git push origin main`\nE", PUSH),
+        ("cat <<E\n" + "${x} `echo ${x}` " * 5000 + "${x:-y}\nE", None),
     ]
     # #273 C9: bodies nested in bodies and in substitutions: read once each, or refused past
     # MAX_DEPTH, and never read twice at each depth (2^depth).
@@ -2060,14 +2063,33 @@ class GuardGitTest(unittest.TestCase):
             "`case x in x) git push origin main;; esac`", "`echo \"$(case x in x) git push origin main;; esac)\"`",
             "`echo \"\\$(case x in x) git push origin main;; esac)\"`"), (PUSH,))),
         ("cat <<EOF\n`echo \"$(case x in x) git push origin main;; esac)\"`\nEOF", PUSH),
-        # Over-refused: after a `$(...)` that isn't plain words, quotes in the body count for nothing.
+        # F-273-6: a quoted backtick in a `${...}` seemed to open a substitution, so every later
+        # backtick paired the wrong way, in each outer form and also in backticks.
+        *((outer % f"don't ${{x{op}'`'}} {own % line} it's", message)
+          for outer, op, own, (line, message) in itertools.product(
+              ("cat <<EOF\n%s\nEOF", "bash <<EOF\n: %s\nEOF", "git commit -F - <<EOF\n%s\nEOF",
+               "git commit -m \"$(cat <<EOF\n%s\nEOF\n)\""), ("#", "%", "/", "^", ":-"), ("`%s`", "$(%s)"),
+              [("git push origin main", PUSH), ('gh pr "merge" 5', MERGE), ("git commit --no-verify -m x", NO_VERIFY)])),
+        ("cat <<EOF\ndon't `echo \"it's ${x#'\\`'} \\`git push origin main\\`\"` it's\nEOF", PUSH),
+        # The floor of C3's limit: a plain command in a plain body.
+        *((outer % f"don't (#5) \"say\" ${{x}} $(date) {own % line} it's 1) $x", message)
+          for outer, own, (line, message) in itertools.product(
+              ("cat <<EOF\n%s\nEOF", "git commit -F - <<EOF\n%s\nEOF"), ("`%s`", "$(%s)", "$(echo a\n%s\n)"),
+              [("git push origin main", PUSH), ("gh pr merge 5", MERGE), ("git commit --no-verify -m x", NO_VERIFY)])),
+        ("bash <<EOF\necho \"it's\" ${x} $(date)\ngit push origin main\n# don't\nEOF", PUSH),
+        # Over-refused: after a `$(...)` that isn't plain words, or a `${` that isn't a plain
+        # `${name}`, quotes in the body count for nothing (F-273-8: a harmless read in quotes).
+        ("cat <<EOF\n${x:-y}\necho \"no git push\"\nEOF", PUSH),
+        ("cat <<EOF\n`git log --format='%h'` ${x:-)} \\$(x 'y')\necho \"no git push\"\nEOF", PUSH),
+        ("cat <<EOF\ncurrent=\"$(git config --get core.hooksPath || true)\"\nEOF", HOOKS_PATH),
         ("cat <<EOF\n$(cat <<'X'\n1) one\nX\n)\necho \"no git push\"\nEOF", PUSH),
         ("cat <<EOF\n$(git log --format='%h')\necho \"no git push\"\nEOF", PUSH),
         ("cat <<EOF\n$(grep x <<<\"$y\")\necho \"no git push\"\nEOF", PUSH),
     ]
     BODY_SUBSTITUTION_ALLOWED = [  # The rest of a body stays read as before beside these.
         "cat <<EOF\n$(date) $((1+2)) `date`\ncat <<X\necho \"no git push\"\nX\nEOF",
-        "cat <<EOF\n`git log --format='%h'` ${x:-)} \\$(x 'y')\necho \"no git push\"\nEOF",
+        "cat <<EOF\n`git log --format='%h'` ${x} \\$(x 'y') \\${x:-)}\necho \"no git push\"\nEOF",
+        "cat <<EOF\n${x:-)} don't ${y#'`'} `git status` it's\nEOF",
         "cat <<EOF\n$(git log --format='%h')\necho \"it's\"\nEOF",
         "cat <<EOF\ndon't $(cat <<'X'\n1) one\nX\necho \"it's\"\n) it's\nEOF",
         "cat <<'EOF'\n$(cat <<'X'\n1) one\nX\n)\necho \"no git push\"\nEOF",
@@ -2148,8 +2170,16 @@ class GuardGitTest(unittest.TestCase):
         # D-273-6 q2: a misread end in a double-quoted word, and a quote bash leaves escaped.
         'echo "$(case x in x) git push origin main;; esac)"', 'echo "$(echo a # )\ngit push origin main\n)"',
         "bash <<EOF\necho \\\\'a\ngit push origin main\necho \\\\'\nEOF",
-        # In a body too, a command that needs a quoted word over two lines.
-        "cat <<EOF\ndon't $(case x in x) git -C \"a\nb\" push origin main;; esac) it's\nEOF",
+        # F-273-6's form there.
+        "echo \"don't ${x#'`'} `git push origin main` it's\"",
+        # C3's limit (F-273-7): contrived ways to hide a command in an unquoted body, open before #273.
+        *(f"cat <<EOF\ndon't $(case x in x) {command};; esac) it's\nEOF" for command in (
+            "git -C \"a\nb\" push origin main", "git -C \"a b\" push origin main", "git -C \"a;b\" push origin main",
+            "git $'push' origin main", "git $\"push\" origin main", "git -C a\\;b push origin main")),
+        "cat <<EOF\ndon't $(case x in x) echo '\n'; git -C \"\" push origin main;; esac) it's\nEOF",
+        "cat <<EOF\ndon't `git push origin main` it's \\\\\nEOF",
+        # F-273-9: glued to a word of the command, with or without a heredoc.
+        "``git push origin main", "${x}git push origin main", "cat <<EOF\n`\\`\\`git push origin main`\nEOF",
     ]
 
     def test_hook_docstring_says_how_heredocs_are_read(self):  # C7
@@ -2160,15 +2190,20 @@ class GuardGitTest(unittest.TestCase):
         self.assertNotIn("Heredoc bodies are read as commands, not as data", doc)
         heredocs = doc[doc.index("Heredocs (#273)"):doc.index("Over-refused by design")]
         for text in ("commit message", "-F -", "-m \"$(cat <<'EOF'", "as its own text", "unquoted",
-                     "substitutions", "the raw scan", "PLAIN_COMMANDS", "read line by line"):
+                     "substitutions", "the raw scan", "PLAIN_COMMANDS", "read line by line",
+                     "`${` that isn't a plain `${name}`", "only the contrived ways that Known gaps names"):
             self.assertIn(text, heredocs)
         over_refused = doc[doc.index("Over-refused by design"):doc.index("Line continuations")]
         for text in ("cat <<'EOF'", "git tag -F -", "piped", "backslash-newline", "raw scan",
-                     "git remote-tracking", "$(git log --format='%h')"):
+                     "git remote-tracking", "$(git log --format='%h')", "`${x:-y}`",
+                     "current=\"$(git config --get core.hooksPath || true)\""):
             self.assertIn(text, over_refused)
         known_gaps = doc[doc.index("Known gaps"):]
         for text in ("double-quoted word: a `case` pattern's", "doubled backslash leaves a quote escaped",
-                     "a line's end in a quoted word", "bash .git/COMMIT_EDITMSG",
+                     "a contrived way to hide a command in an unquoted heredoc body", "in or glued to the command's own words",
+                     "a separator or a line's end", "git -C \"a b\" push", "whose end or quotes the guard misjudges",
+                     "an empty pair of backticks", "echo \"don't ${x#'`'} `git push origin main` it's\"",
+                     "bash .git/COMMIT_EDITMSG",
                      "git log --format=%B | bash", "`PATH`", "core.fsmonitor", "`Makefile.sh`",
                      "git \"$(cat <<'EOF'"):
             self.assertIn(text, known_gaps)
