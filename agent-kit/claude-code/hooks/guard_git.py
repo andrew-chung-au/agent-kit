@@ -83,6 +83,44 @@ hide it. The text inside backticks
 and `$(...)`, unquoted or inside double quotes, is checked as its own commands;
 single quotes and a backslash keep it literal, as in bash.
 
+Heredocs (#273): a body that git reads as its commit message is data, not commands
+(D-273-1, D-273-3), in two forms only: `git commit -F - <<'EOF'` (also `--file -` and
+`--file=-`), and `git commit -m "$(cat <<'EOF'`, the body, `EOF`, `)"` (also `--message`),
+where the `$(...)` holds only `cat` and the heredoc. `git`, `commit` and `cat` are written
+exactly so, with nothing before `git` but `HUMAN_APPROVED=1` and nothing between `git` and
+`commit` but `-C <dir>`. git can hand its input to another program, so commit_messages()
+takes a body as data only where it knows every word: the commit holds only the options in
+COMMIT_FLAGS and COMMIT_VALUES, paths and one heredoc; it isn't piped, redirected or in the
+background; what comes before it and on its line is plain commands, with no subshell, group,
+keyword, comment or expansion; and the command defines no function or alias named `git` or
+`cat`. A plain command is one in PLAIN_COMMANDS or PLAIN_GIT, or a `git commit`, with only
+words listed there: none lets the text set git's configuration or change a hook, which could
+make git run the message, so `git log --output=...`, `make --eval=...`, `make X=y` and `git mv`
+aren't plain (F-273-1). Only `cat`, `grep`, `head` and `tail` may be given another heredoc or a
+pipe, a substitution in such a heredoc included.
+An unquoted message's substitutions are checked as commands; if one isn't a plain command
+too, there or in any unquoted body before it, the message isn't data (F-273-2). Every other
+body is read as commands, as its own text (heredocs_apart(), check_apart()), and also in
+place, as before #273. So a quote in it can't pair with one outside it (F-264-9), but only up
+to the first heredoc the guard can't read with certainty (below; also Known gaps). In an
+unquoted body the substitutions are read as bash reads them there, where quotes are text. From
+the first `$(...)` that isn't only plain words, or `${` that isn't a plain `${name}`, the guard
+may misread where a substitution ends or starts: a `)` in an inner heredoc, a comment or a `case`
+pattern may seem to end one, and a quoted backtick in `${x#'`'}` to start one. So from there the
+rest of the body is also read line by line, and again without its quotes and backslashes, and
+only the contrived ways that Known gaps names still hide a command (from_unsure_substitution(),
+check_expansions(), F-273-5, F-273-6, D-273-6). Backticks count when they hold such a `$(...)` or
+`${`, or a heredoc.
+Either reader takes a body out only where its end is certain: the operator is `<<` or
+`<<-`, outside quotes and comments, with no file descriptor glued before it and nothing
+that opens_nesting() names before it; the delimiter is a plain word, bare, in one pair of
+quotes or after one backslash; the operator's line ends with no quote or substitution open
+and holds no comment and no backslash-newline; the body ends at the first line that is
+exactly the delimiter (after leading tabs for `<<-`), and no line before that starts with
+it; and an unquoted body holds no backslash-newline. After the first heredoc that isn't
+certain, no later body is data and the rest is read only in place. When the raw scan runs,
+it also reads the text with every body in it.
+
 Over-refused by design (#264, failing closed): a bare `git` or `gh` word followed by a
 forbidden subcommand as plain arguments, such as `echo git push origin main`,
 `man git push`, `rg git push`, `git log --grep git push` and `true &>x gh pr merge 5`
@@ -97,9 +135,18 @@ commands that says `git remote-tracking` (#283); the names in another case, such
 word `core` after a `git config` section action that leaves the repository's core section
 alone, such as a scratch file's own section (`git config --file x --remove-section core`) or
 a comment (`git config --remove-section foo # not core`) (#283); a heredoc body
-line naming one, such as a commit message line `Refuse time git push origin main` or a
-backticked command in `git commit -F - <<'EOF'`, because heredoc bodies are read as
-commands; and a comment
+line naming one, unless git reads the body as its commit message in one of the two forms
+above (#273): a body of any other command (`cat <<'EOF'`, `bash <<'EOF'`, `git tag -F -`), a
+message whose commit is piped or redirected (`2>&1` included), stands in a subshell or a
+group, comes after a command that isn't plain (`npm test`, `make verify BASE=x`, `git rm x`,
+or a substitution that isn't) or has another option, a message whose
+end isn't certain (a line that starts with the delimiter, or a backslash-newline in an
+unquoted one, such as just before its `EOF`), and any message when the raw scan runs, as
+after a comment holding a quote; in an unquoted heredoc body, from the first `$(...)` that isn't
+only plain words, such as `$(git log --format='%h')`, or `${` that isn't a plain `${name}`, such
+as `${x:-y}`, on: a line naming one even in quotes (`echo "no git push"`), and a harmless read on
+a line whose quotes don't pair from there, as when its `$(...)` stands in double quotes, such as
+`current="$(git config --get core.hooksPath || true)"` (F-273-5, F-273-6, F-273-8, D-273-6); and a comment
 naming a forbidden git or gh command, wherever it is (D-264-9), such as
 `true # git push origin main`, a comment line `# then git push origin main`,
 `x=$(date) # then git push origin main` or `(( n++ )) # then git push origin main`
@@ -113,8 +160,7 @@ later line naming a forbidden command or option even in quotes is refused, such 
 whose quotes do close (`# a "quoted" note`), the whole command gets the raw scan
 (D-264-10), so a forbidden command or option named anywhere in it, even in quotes or in a
 heredoc body, is refused, such as `git commit -m "Fix --no-verify docs" # see "notes"`,
-`git config --get core.hooksPath # the 'value'`, or a heredoc commit message with a line
-`Guard fix (#264, "fix 5")` and a line naming `--no-verify`. A comment that names none
+or `git config --get core.hooksPath # the 'value'`. A comment that names none
 stays allowed, apostrophes included. Quote the words, or write the message to a file and
 use `git commit -F <file>`.
 
@@ -203,8 +249,35 @@ decoded there); so the F-264-12 forms whose forbidden word is quoted (D-264-10):
 quote in a real comment pairs with a later quote in every reading, the lines between get
 only that raw scan, so `"git" push origin main`, `git $'push' origin main`,
 `gh pr "merge" 5`, `git commit --no-v''erify` and `git add "-A"` there get past, whether
-every reading parses or the no-drop reading can't. Heredoc bodies are read as commands, not as data (the over-refusal
-above; #273). Under Antigravity the branch is read in the adapter's run folder (its first
+every reading parses or the no-drop reading can't; a commit message run later
+(`bash .git/COMMIT_EDITMSG`, `git log --format=%B | bash`), whether it came from a heredoc
+or from `-m` (#273); `git` or `cat` replaced outside the command (a folder on `PATH`, an
+alias or function set earlier), and git's configuration set outside it, by the project's own
+`make` recipes or git hooks, by a file make builds a Makefile from by its built-in rules
+(`Makefile.sh`), or in a repository or Makefile reached with `cd` or `git -C` included, to start
+a program that reads git's standard input before git reads the message (`core.fsmonitor`)
+(#273); a quote in a heredoc body that
+pairs with a later one and hides the lines between, in or after a heredoc the guard can't read
+with certainty, such as any after a `$(...)` or one with a body line that starts with its
+delimiter (F-264-9's form, F-273-3); a contrived way to hide a command in an unquoted heredoc
+body, where bash and the guard read something differently (F-273-7): quoting, a backslash, a `$`
+or a backtick in or glued to the command's own words, such as a quoted word that is empty or holds
+a blank, a separator or a line's end, `$'...'`, `$"..."` or `a\\;b` (`git -C "a b" push origin main`
+or `git $'push' origin main` in `don't $(case x in x) ...;; esac) it's`), or something elsewhere in
+the body whose end or quotes the guard misjudges, such as a doubled backslash at a line's end,
+which leaves the heredoc uncertain (`` don't `git push origin main` it's \\\\ ``); an empty pair of
+backticks or an empty variable glued to a word of the command, with or without a heredoc
+(``` ``git push origin main ```, `${x}git push origin main`) (F-273-9);
+outside an unquoted heredoc body, a command after a `)` that only seems to end a `$(...)` in a double-quoted
+word: a `case` pattern's (`echo "$(case x in x) git push origin main;; esac)"`), or one in a
+comment, `$'a\\')'` or `${x:-)}` (D-273-6), and one in backticks after a quoted backtick in such a
+word (``echo "don't ${x#'`'} `git push origin main` it's"``) (F-273-6); a body fed to bash with
+`<<EOF` whose doubled
+backslash leaves a quote escaped once bash has read the body, so that two such quotes hide the
+lines between (`echo \\\\'a`, `git push origin main`, `echo \\\\'`) (D-273-6); a
+shell that ends a `$(...)` at a `)` in a heredoc body, as bash before 5.2 may (not tried)
+(#273); and a substitution in a git argument that supplies the subcommand or an option
+(`git "$(cat <<'EOF'`, `push`, `EOF`, `)" origin main`). Under Antigravity the branch is read in the adapter's run folder (its first
 workspace folder), because the adapter forwards no `cwd`. A line continuation inside a heredoc body or inside a string that a
 shell runs later (`bash -c '...'`, `eval`) is read as the rest of the command text, not
 as the shell that runs it would read it. This is a habit guard, not a security boundary: the token's permissions, the repository's rulesets
@@ -823,6 +896,502 @@ def substitutions(text: str) -> list:
     return bodies
 
 
+# Heredocs (#273). Two readers, each one left-to-right pass over the text before any line
+# continuation is joined. commit_messages() is the only one that takes text away from the
+# checks, so it reads a small plain subset of bash and stops at the first thing outside it.
+# heredocs_apart() only adds refusals.
+
+# A heredoc operator and a delimiter the guard can read: a plain word, bare, in one pair of
+# quotes or after one backslash.
+HEREDOC = re.compile(r"<<(?P<strip>-?)[ \t]*(?:'(?P<single>[A-Za-z0-9_.-]+)'|\"(?P<double>[A-Za-z0-9_.-]+)\"|"
+                     r"(?P<escape>\\?)(?P<bare>[A-Za-z0-9_.-]+))(?=[ \t\n;&|()<>]|$)")
+
+
+class Heredoc:
+    """One heredoc operator: its delimiter, whether `<<-` strips tabs, and whether the
+    delimiter is quoted, so that bash expands nothing in the body."""
+
+    def __init__(self, match):
+        self.strip = bool(match["strip"])
+        self.quoted = match["bare"] is None or bool(match["escape"])
+        self.delimiter = match["single"] or match["double"] or match["bare"]
+
+    def body(self, text: str, start: int):
+        """(end, after): the body is `text[start:end]` and the text goes on at `after`, the
+        end of the delimiter line. None when the guard isn't sure where bash ends it: no line
+        is the delimiter, an earlier line starts with it (bash ends a body inside `$(...)` at
+        `EOF)`), only leading tabs a plain `<<` keeps set it apart, or an unquoted body holds a
+        backslash-newline, which bash joins."""
+        i = start
+        while i < len(text):
+            newline = text.find("\n", i)
+            after = len(text) if newline < 0 else newline
+            line = text[i:after]
+            word = line.lstrip("\t")
+            if word.startswith(self.delimiter):
+                if word != self.delimiter or (line != word and not self.strip):
+                    return None
+                if not self.quoted and "\\\n" in text[start:i]:
+                    return None
+                return i, after
+            i = after + 1
+        return None
+
+
+# The words commit_messages() reads outside quotes, and what may follow a word.
+PLAIN_CHARS = re.compile(r"[A-Za-z0-9_./,:=@%+^~-]+")
+PLAIN_QUOTED = re.compile(r"'[^']*'|\"[^\"\\$`]*\"")
+PLAIN_WORD_END = " \t\n;&|<>"
+PLAIN_REDIRECTION = re.compile(r"[0-9]?>&[0-9](?=[ \t\n;&|]|$)|[0-9]?>>?[ \t]*/dev/null(?=[ \t\n;&|]|$)")
+MESSAGE_SUBSTITUTION = re.compile(r"\"\$\([ \t]*cat[ \t]+(?=<<)")
+MESSAGE_SUBSTITUTION_END = re.compile(r"\n[ \t]*\)\"(?=[ \t\n;&|]|$)")
+# The commands that may come before a commit whose message is data, share its line, or stand
+# in a heredoc's substitution, each with the only words that may follow it. A command that can
+# set git's configuration or change a hook can make git hand the message to bash
+# (`core.fsmonitor='bash -s'`). So a word is listed only when the text can't use it to choose a
+# file to write (git's own index, objects, refs and logs aside), to start an editor or a program
+# it names, or to pass code (F-273-1). What was prepared outside the text still counts as a
+# Known gap: make's recipes, make's built-in rules (`make test` builds `test` from `test.sh`,
+# and a Makefile from `Makefile.sh`) and the project's own git hooks can write files or run code
+# (F-273-4). A word that doesn't match, such as an abbreviated option, means the command isn't
+# plain.
+ANY_WORD = r"(?s:.*)"  # for a program that only prints or changes the folder, whatever its words
+NOT_AN_OPTION = r"(?!-)(?s:.*)"
+# Not `--output`, which writes any file, `.git/config` included, nor `--ext-diff`.
+GIT_READS = re.compile(r"--|-[ps]|-n?[0-9]+|-n|--(?:format|pretty)=(?s:.*)|--(?:cached|staged|check|stat|shortstat|numstat|"
+                       r"name-only|name-status|oneline|patch|no-patch|graph|decorate|reverse)|" + NOT_AN_OPTION)
+PLAIN_COMMANDS = {name: re.compile(ANY_WORD) for name in (
+    "cat", "cd", "echo", "exit", "false", "grep", "head", "ls", "pwd", "tail", "true")}
+# `date` with a bare word sets the clock. `make` runs the kit's checking targets only: another
+# target may do anything (`make hooks` sets core.hooksPath), and an option or a `NAME=value`
+# can hold a recipe or name another Makefile.
+PLAIN_COMMANDS.update(date=re.compile(r"-u|\+(?s:.*)"), make=re.compile(r"assert-clean|test|verify"))
+# Not `mv`, `restore` and `rm`, which change the working tree (a hook, the Makefile used), and
+# no branch name, since a new branch can write git's configuration. `commit` is read by
+# PlainCommand.commit().
+PLAIN_GIT = {
+    "add": re.compile(r"--|-[fNv]|--(?:force|intent-to-add|verbose)|" + NOT_AN_OPTION),
+    "branch": re.compile(r"-a|-r|-vv?|--list|--show-current"),
+    "diff": GIT_READS, "log": GIT_READS, "show": GIT_READS,
+    "rev-parse": re.compile(r"--(?:abbrev-ref|git-dir|short|show-toplevel|verify)|" + NOT_AN_OPTION),
+    "status": re.compile(r"--|-s|-b|-sb|--(?:short|branch|porcelain)|" + NOT_AN_OPTION),
+}
+# The commands that may read a heredoc or a pipe, since they only print it: a recipe, an
+# editor or `make -f -` could run it.
+READS_INPUT = ("cat", "grep", "head", "tail")
+# The `git commit` options that may stand beside the message, each run with real git (#273
+# C10). Not `-p`, which reads its answers from standard input, nor `-e`, which starts an editor.
+COMMIT_FLAGS = ("-q", "--quiet", "-s", "--signoff", "--amend", "--no-edit", "--allow-empty",
+                "--allow-empty-message", "--reset-author", "--no-gpg-sign")
+COMMIT_VALUES = ("--author", "--date")
+COMMIT_VALUES_JOINED = ("--author=", "--date=")
+# A function or alias named git or cat, anywhere in the command.
+REPLACES_GIT = re.compile(r"\b(?:git|cat)(?:['\"]?=|[ \t]*\([ \t]*\))|\bfunction[ \t]+['\"\\]?(?:git|cat)\b")
+
+
+class PlainCommand:
+    """One simple command as commit_messages() reads it."""
+
+    def __init__(self, fed: bool = False, words: list | None = None):
+        # (value, written with no quotes); the value of `"$(cat <<...)"` is None.
+        self.words = words or []
+        self.heredocs = 0
+        self.message = None  # the body span of that `"$(cat <<...)"`
+        self.fed = fed  # a pipe gives it its standard input
+        self.piped = fed  # a pipe on either side
+        self.redirected = False
+
+    def after_approval(self):
+        """The words after an optional `HUMAN_APPROVED=1`, the only assignment read."""
+        return self.words[1:] if self.words[:1] == [("HUMAN_APPROVED=1", True)] else self.words
+
+    def plain(self) -> bool:
+        """True for no words, or a command whose every word PLAIN_COMMANDS, PLAIN_GIT or
+        commit() knows, and that takes no heredoc or pipe it might run."""
+        if not self.words:
+            return True
+        words = self.after_approval()
+        fed = self.fed or self.heredocs > 0
+        name = words[0][0] if words and words[0][1] else None
+        if name == "git":
+            sub = self.subcommand(words)
+            if sub == "commit":
+                commit = self.commit()
+                # With no message source git starts an editor, which may read standard input.
+                return commit is not None and any(commit) and (commit[0] == 1 or not fed)
+            known, rest = PLAIN_GIT.get(sub), words[4 if words[1:2] == [("-C", True)] else 2:]
+        else:
+            known, rest = PLAIN_COMMANDS.get(name), words[1:]
+        if known is None or (fed and name not in READS_INPUT) or (name == "make" and not rest):
+            return False
+        return all(value is not None and known.fullmatch(value) for value, _ in rest)
+
+    @staticmethod
+    def subcommand(words):
+        """The subcommand of `git [-C <dir>] <subcommand>`, else None."""
+        at = 3 if words[1:2] == [("-C", True)] else 1
+        return words[at][0] if len(words) > at and words[at][1] else None
+
+    def commit(self):
+        """(stdin, messages, files, no_edit) for a `git commit`: how often it reads its message
+        from standard input, its `-m` values, its message files, and whether `--no-edit` is
+        there. None for any other command, or one with a word that isn't known to leave the
+        message alone."""
+        words = self.after_approval()
+        if words[:1] != [("git", True)] or self.subcommand(words) != "commit":
+            return None
+        rest = iter([value for value, _ in words[4 if words[1] == ("-C", True) else 2:]])
+        stdin, messages, files, no_edit = 0, [], [], False
+        for word in rest:
+            if word is None:
+                return None
+            if word == "--":
+                break
+            if word == "--file=-":
+                stdin += 1
+            elif word in ("-F", "--file"):
+                source = next(rest, None)
+                if source is None:
+                    return None
+                if source == "-":
+                    stdin += 1
+                else:
+                    files.append(source)
+            elif word in ("-m", "--message"):
+                messages.append(next(rest, ""))
+            elif word in COMMIT_VALUES:
+                if next(rest, None) is None:
+                    return None
+            elif word.startswith("-") and word not in COMMIT_FLAGS and not word.startswith(COMMIT_VALUES_JOINED):
+                return None
+            no_edit = no_edit or word == "--no-edit"
+        return stdin, messages, files, no_edit
+
+    def message_source(self):
+        """`-F` for a `git commit` that reads its message from its heredoc, `-m` for one that
+        takes it from self.message, else None (commit())."""
+        commit = None if self.piped or self.redirected or self.heredocs > 1 else self.commit()
+        if commit is None or commit[2]:
+            return None
+        stdin, messages = commit[:2]
+        if stdin == 1 and not messages and self.heredocs == 1:
+            return "-F"
+        return "-m" if None in messages and not stdin and not self.heredocs else None
+
+
+def commit_messages(text: str) -> list:
+    """The heredoc bodies of `text`, a whole command, that git reads only as a commit message:
+    a (start, end, quoted) for each (#273 C1).
+
+    It reads from the start of the command and stops, keeping what it found, at the first
+    thing outside its plain subset: a character or quoting not in PLAIN_CHARS or PLAIN_QUOTED,
+    a comment, a subshell, group or keyword, a command that isn't PlainCommand.plain(), a
+    redirection to a file, a single `&`, a heredoc whose end isn't certain, or an unquoted body
+    with a substitution that isn't plain (message_substitutions()), whoever reads it. So nothing
+    it doesn't know can come before a body it returns: every later body is read as commands.
+    """
+    spans = []
+    command, waiting = PlainCommand(), []
+    i, length = 0, len(text)
+    if "\0" in text:
+        return spans
+    while True:
+        while text[i:i + 1] in (" ", "\t"):
+            i += 1
+        ch, pair = text[i:i + 1], text[i:i + 2]
+        if ch in ("", "\n", ";", "|") or pair == "&&":
+            if pair in (";;", ";&", "|&") or not command.plain():
+                return spans
+            command.piped = command.piped or (ch == "|" and pair != "||")
+            if command.message and command.message_source() == "-m":
+                spans.append(command.message)
+            if ch == "\n":
+                i += 1
+                for heredoc, reader in waiting:
+                    found = heredoc.body(text, i)
+                    if found is None or not (heredoc.quoted or plain_body(
+                            text[i:found[0]], reader.fed or reader.heredocs > 1)):
+                        return spans
+                    if reader.message_source() == "-F":
+                        spans.append((i, found[0], heredoc.quoted))
+                    i = found[1] + 1
+                waiting = []
+            else:
+                i += 2 if pair in ("&&", "||") else 1
+            if i >= length:
+                return spans
+            # A pipe still feeds the command on the line after `|`.
+            command = PlainCommand(fed=pair != "||" if ch == "|" else ch == "\n" and command.fed and not command.words)
+            continue
+        redirection = PLAIN_REDIRECTION.match(text, i)
+        if redirection:
+            command.redirected = True
+            i = redirection.end()
+            continue
+        if ch in "<>&#":
+            match = HEREDOC.match(text, i)
+            if not match:
+                return spans
+            command.heredocs += 1
+            waiting.append((Heredoc(match), command))
+            i = match.end()
+            continue
+        match = MESSAGE_SUBSTITUTION.match(text, i)
+        if match:
+            operator = HEREDOC.match(text, match.end())
+            if (waiting or command.message or not operator
+                    or command.words[-1:] not in ([("-m", True)], [("--message", True)])):
+                return spans
+            start = operator.end()
+            while text[start:start + 1] in (" ", "\t"):
+                start += 1
+            if text[start:start + 1] != "\n":
+                return spans
+            heredoc = Heredoc(operator)
+            found = heredoc.body(text, start + 1)
+            end = found and MESSAGE_SUBSTITUTION_END.match(text, found[1])
+            if not end or not (heredoc.quoted or plain_body(text[start + 1:found[0]], command.fed)):
+                return spans
+            command.message = (start + 1, found[0], heredoc.quoted)
+            command.words.append((None, False))
+            i = end.end()
+            continue
+        start, value, bare = i, [], True
+        while i < length and text[i] not in PLAIN_WORD_END:
+            if text[i] == "#" and i > start:
+                part = "#"
+                i += 1
+            else:
+                match = PLAIN_CHARS.match(text, i) or PLAIN_QUOTED.match(text, i)
+                if not match:
+                    return spans
+                part, i = match.group(), match.end()
+                if waiting and "\n" in part:
+                    return spans  # a quote open at the end of an operator's line
+                if part[0] in "'\"":
+                    part, bare = part[1:-1], False
+            value.append(part)
+        word = "".join(value)
+        if text[i:i + 1] in ("<", ">") and word.isdigit():
+            return spans  # a file descriptor: `3<<EOF`
+        command.words.append((word, bare))
+
+
+# What an unquoted message may hold for its substitutions to be found with certainty: plain
+# words in `$(...)` or backticks, and a plain `${name}`.
+PLAIN_EXPANSION = re.compile(r"\$\((?P<paren>[A-Za-z0-9_./,:=@%+^ -]*)\)|`(?P<tick>[A-Za-z0-9_./,:=@%+^ -]*)`|"
+                             r"\$\{[A-Za-z_][A-Za-z0-9_]*\}")
+
+
+def message_substitutions(body: str, fed: bool = False):
+    """The commands an unquoted message runs: the text of each `$(...)` and backtick. In a
+    heredoc body bash reads `'` and `"` as text, and a backslash escapes only `$`, a backtick
+    and itself. None when one isn't plain words (PLAIN_EXPANSION) or isn't a command that may
+    come before a commit (PlainCommand.plain()): bash runs it before git reads the message, so
+    it could set git's configuration (F-273-2). `fed` says that a pipe or an earlier heredoc of
+    the body's reader is the standard input, which each substitution shares."""
+    found = []
+    i = 0
+    while i < len(body):
+        pair = body[i:i + 2]
+        if body[i] == "\\":
+            i += 2 if pair[1:] in ("$", "`", "\\") else 1
+        elif body[i] == "`" or pair in ("$(", "${", "$["):
+            match = PLAIN_EXPANSION.match(body, i)
+            if not match:
+                return None
+            command = match["paren"] or match["tick"] or ""
+            if not PlainCommand(fed, [(word, True) for word in command.split()]).plain():
+                return None
+            found.append(command)
+            i = match.end()
+        else:
+            i += 1
+    return found
+
+
+def plain_body(body: str, fed: bool = False) -> bool:
+    """True when bash runs only plain commands in an unquoted heredoc body."""
+    return message_substitutions(body, fed) is not None
+
+
+def without_messages(command: str):
+    """(text, commands): `command` with each body that git reads as a commit message taken out
+    (its operator and delimiter line stay), and the text of the substitutions bash runs in
+    those bodies."""
+    kept, commands, at = [], [], 0
+    for start, end, quoted in commit_messages(command) if "<<" in command else ():
+        commands += [] if quoted else message_substitutions(command[start:end])
+        kept.append(command[at:start])
+        at = end
+    text = "".join(kept) + command[at:]
+    return (command, []) if REPLACES_GIT.search(text) else (text, commands)
+
+
+def heredocs_apart(text: str, in_body: bool = False):
+    """(outer, bodies): `text` with the body of each heredoc the guard can read with certainty
+    taken out, at this level and inside each `$(...)`, and a (body, quoted) for each (#273 C2).
+    With `in_body`, `text` is an unquoted heredoc body: at its own level only a `$(` and a
+    backtick mean anything, and a backslash escapes only `$`, a backtick and itself (F-273-5).
+
+    A level is the text itself or the text of one `$(...)`. Reading stops at the first
+    heredoc that isn't certain (Heredoc.body(); an operator after a part of its level that
+    opens_nesting() names, or with a file descriptor glued to it; a comment, a
+    backslash-newline, or an open quote or substitution on its line): the rest is kept as it
+    is. The bodies taken out are checked as commands of their own, and the whole text is still
+    checked too, so a wrong reading here can only refuse more.
+    """
+    outer, bodies = [], []
+    if "<<" not in text:
+        return text, bodies
+    levels = []  # (in double quotes, parentheses open, opened, heredocs waiting) outside this one
+    dquote, parens, opened, waiting, held = False, 0, False, [], 0
+    i, copied, length, word_start = 0, 0, len(text), True
+    while i < length:
+        ch, pair = text[i], text[i:i + 2]
+        start = i
+        if in_body and not levels and pair != "$(" and ch != "`":
+            i += 2 if ch == "\\" and pair[1:] in ("$", "`", "\\") else 1
+            continue
+        if ch == "\\":
+            i += 2
+        elif pair == "$(":
+            levels.append((dquote, parens, True, waiting))
+            held += len(waiting)
+            dquote, parens, opened, waiting, word_start = False, 0, False, [], True
+            i += 2
+            continue
+        elif ch == "`":
+            opened = True
+            i = closing_backtick(text, i + 1) + 1
+        elif dquote:
+            dquote = ch != '"'
+            opened = opened or opens_substitution(text, i)
+            i += 1
+        elif ch == "'":
+            end = text.find("'", i + 1)
+            i = length if end < 0 else end + 1
+        elif pair == "$'":
+            i += 2
+            while i < length and text[i] != "'":
+                i += 2 if text[i] == "\\" else 1
+            i += 1
+        elif ch == '"':
+            dquote = True
+            i += 1
+        elif ch == "#" and word_start and not opened:
+            if waiting:
+                break
+            end = text.find("\n", i)
+            i = length if end < 0 else end
+            continue
+        elif ch == ")" and not parens and levels:
+            if waiting:
+                break
+            dquote, parens, opened, waiting = levels.pop()
+            held -= len(waiting)
+            i += 1
+        elif text.startswith("<<<", i):
+            i += 3
+        elif pair == "<<":
+            word = i
+            while word > copied and text[word - 1] not in WORD_BREAKS:
+                word -= 1
+            match = HEREDOC.match(text, i)
+            if opened or not match or FD_WORD.fullmatch(text[word:i]):
+                break
+            waiting.append(Heredoc(match))
+            i = match.end()
+        elif ch == "\n" and waiting:
+            if held:
+                break
+            i += 1
+            for heredoc in waiting:
+                found = heredoc.body(text, i)
+                if found is None:
+                    break
+                outer.append(text[copied:i])
+                bodies.append((text[i:found[0]], heredoc.quoted))
+                copied = found[0]
+                i = found[1] + 1
+            else:
+                waiting, word_start = [], True
+                continue
+            break
+        else:
+            opened = opened or opens_nesting(text, i, word_start)
+            parens += (ch == "(") - (ch == ")" and parens > 0)
+            i += 1
+        if (waiting or held) and "\n" in text[start:i]:
+            break
+        word_start = not dquote and ch in WORD_BREAKS
+    return "".join(outer) + text[copied:], bodies
+
+
+def closing_backtick(text: str, start: int) -> int:
+    """The index of the backtick that closes one whose text starts at `start`, else len(text)."""
+    i = start
+    while i < len(text) and text[i] != "`":
+        i += 2 if text[i] == "\\" else 1
+    return min(i, len(text))
+
+
+def heredoc_substitutions(body: str) -> list:
+    """The text inside each `$(...)` and backtick of an unquoted heredoc body, where bash reads
+    `'` and `"` as text and a backslash escapes only `$`, a backtick and itself (#273 C3)."""
+    found = []
+    i = 0
+    while i < len(body):
+        if body[i] == "\\":
+            i += 2 if body[i + 1:i + 2] in ("$", "`", "\\") else 1
+        elif body[i] == "`" or body.startswith("$(", i):
+            # substitutions() reads from here, so no quote before it counts.
+            end = closing_paren(body, i + 2) + 1 if body[i] == "$" else closing_backtick(body, i + 1) + 1
+            found += substitutions(body[i:end])
+            i = end
+        else:
+            i += 1
+    return found
+
+
+# A `$(...)` of plain words or a plain `$((...))`, whose `)` ends it in any reading (a `case`
+# pattern's `)` doesn't), or a plain `${name}`; and what makes the text in backticks unsure: any
+# other `$(` or `${`, or a heredoc operator (not the here-string `<<<`).
+SURE = (r"(?:\$\((?![^)]*\bcase\b)(?:\([A-Za-z0-9_+*/% -]*\)|[A-Za-z0-9_./,:=@%+^ -]*)\)|"
+        r"\$\{[A-Za-z_][A-Za-z0-9_]*\})")
+SURE_SUBSTITUTION = re.compile(SURE)
+UNSURE_IN_BACKTICKS = re.compile(r"(?!" + SURE + r")\$[({]|(?<!<)<<(?!<)-?[ \t]*(?=[^\s;&|()<>])")
+# What could hide a word or a later line; a backtick only ends a word.
+NO_QUOTING = str.maketrans({"'": None, '"': None, "\\": None, "`": " "})
+
+
+def from_unsure_substitution(body: str) -> str:
+    """An unquoted heredoc body from its first `$(...)` or `${...}` that the guard may misread to
+    the body's end, or "" when there is none. A `)` or a quote in an inner heredoc or a comment,
+    a `case` pattern's `)`, `$'a\\')'` or `${x:-)}` may seem to close a `$(...)` (F-273-5,
+    D-273-6), and a quoted backtick in `${x#'`'}` to open a substitution, so that every later
+    backtick pairs the wrong way (F-273-6). So only a SURE_SUBSTITUTION is trusted. bash ends a
+    backtick substitution at the next unescaped backtick, so there only what the text inside
+    holds counts (UNSURE_IN_BACKTICKS)."""
+    i = 0
+    while i < len(body):
+        if body[i] == "\\":
+            i += 2 if body[i + 1:i + 2] in ("$", "`", "\\") else 1
+        elif body[i] == "`":
+            end = closing_backtick(body, i + 1) + 1
+            if UNSURE_IN_BACKTICKS.search(body, i, end):
+                return body[i:]
+            i = end
+        elif body.startswith(("$(", "${"), i):
+            sure = SURE_SUBSTITUTION.match(body, i)
+            if not sure:
+                return body[i:]
+            i = sure.end()
+        else:
+            i += 1
+    return ""
+
+
 def segments(command: str):
     """Split a shell command into simple commands, respecting quotes.
 
@@ -1365,8 +1934,11 @@ def block(reason: str, raw: bool = False) -> None:
     sys.exit(2)
 
 
-def raw_scan(command: str) -> None:
-    """Refuse the high-risk patterns in text that can't be parsed (module docstring)."""
+def raw_scan(command: str, whole: str | None = None) -> None:
+    """Refuse the high-risk patterns in text that can't be parsed (module docstring), and in
+    `whole`, the same text with the heredoc bodies taken out of it still in (#273 C6)."""
+    if whole is not None:
+        raw_scan(whole)
     # An unclosed quote (an apostrophe in a heredoc body) stops the join, so the scan
     # also reads the text with every backslash-newline removed (F-266-1). It only refuses.
     stripped = command.replace("\\\n", "")
@@ -1385,12 +1957,15 @@ def raw_scan(command: str) -> None:
 MAX_DEPTH = 20
 
 
-def check_text(text: str, cwd: str | None, top: bool, depth: int = 0) -> None:
+def check_text(text: str, cwd: str | None, top: bool, depth: int = 0, whole: str | None = None,
+               apart: set | None = None) -> None:
     """Refuse a forbidden command in `text` (already joined); returns when it is allowed.
 
     `top` is True for the whole command: only there can the push opt-in apply. The text
     inside a substitution is checked the same way, with `top` False. Substitutions nested
-    deeper than MAX_DEPTH raise, so main() fails closed.
+    deeper than MAX_DEPTH raise, so main() fails closed. `whole` is the text with its heredoc
+    bodies still in, for the raw scan, and `apart`, when it isn't None, reads each
+    substitution with check_apart() (#273).
     """
     if depth > MAX_DEPTH:
         raise ValueError("substitutions nested too deeply")
@@ -1402,7 +1977,7 @@ def check_text(text: str, cwd: str | None, top: bool, depth: int = 0) -> None:
     normal = normalize(text)
     parsed = segments(normal)
     if parsed is None:
-        raw_scan(text)
+        raw_scan(text, whole)
     else:
         readings.append((normal, parsed))
     starts = []
@@ -1412,13 +1987,13 @@ def check_text(text: str, cwd: str | None, top: bool, depth: int = 0) -> None:
         # The no-drop reading can't be parsed, as when a comment holds an apostrophe
         # (`# it's`). Fail closed without refusing a plain comment: the raw scan reads the
         # text from the first comment on, and the comments whose quotes close stay kept.
-        raw_scan(text[starts[0]:])
+        raw_scan(text[starts[0]:], whole)
         others.append(normalize(text, comments="balanced"))
     elif any(comment_has_quote(text, start) for start in starts):
         # A kept comment holds a quote (F-264-12, D-264-10): bash ignores a real comment's
         # quotes, but every reading here pairs them, so they can swallow a later line in
         # each reading while bash runs it. Fail closed: the raw scan reads the whole text.
-        raw_scan(text)
+        raw_scan(text, whole)
     for other in others:
         if any(other == reading for reading, _ in readings):
             continue
@@ -1449,18 +2024,82 @@ def check_text(text: str, cwd: str | None, top: bool, depth: int = 0) -> None:
                 block(reason)
         bodies += [body for body in substitutions(reading) if body not in bodies]
     for body in bodies:
-        check_text(body, cwd, top=False, depth=depth + 1)
+        if apart is not None:
+            check_apart(body, apart, depth + 1)
+        else:
+            check_text(body, cwd, top=False, depth=depth + 1)
 
 
-def run_checks(command: str, cwd: str | None = None) -> None:
+def check_apart(text: str, seen: set, depth: int = 0, whole: str | None = None) -> None:
+    """Refuse a forbidden command in `text` read with each heredoc body as its own text, so a
+    quote in a body can't pair with one outside it (#273 C2, F-264-9): the text around the
+    bodies, then each body, then the substitutions bash runs in an unquoted body (C3). The push
+    opt-in never applies, and no body in a body is data. `seen` holds the texts already read
+    this way, so a body is read once however it is reached (#273 C9)."""
+    if depth > MAX_DEPTH:
+        raise ValueError("heredocs nested too deeply")
+    if text in seen:
+        return
+    seen.add(text)
+    outer, bodies = heredocs_apart(text)
+    if whole is None and bodies:
+        whole = text
+    check_joined(outer, None, False, depth, whole, apart=seen)
+    for body, quoted in bodies:
+        check_apart(body, seen, depth + 1)
+        if not quoted:
+            check_expansions(body, seen, depth + 1)
+
+
+def check_expansions(body: str, seen: set, depth: int) -> None:
+    """Refuse a forbidden command in a substitution bash runs in an unquoted heredoc body (#273
+    C3). When the guard may misread one (from_unsure_substitution()), they are also looked for with
+    the inner heredoc bodies taken out, and everything from there to the end of the body is read
+    twice more: each line by itself, and the whole with no quoting left to hide a line (F-273-5,
+    F-273-6, D-273-6). Each reading only adds refusals. `seen` holds (body,) for a body read
+    here."""
+    if (body,) in seen:
+        return
+    seen.add((body,))
+    found = heredoc_substitutions(body)
+    rest = from_unsure_substitution(body)
+    if rest:
+        outer, inner = heredocs_apart(body, in_body=True)
+        found += heredoc_substitutions(outer)
+        for inner_body, quoted in inner:
+            check_apart(inner_body, seen, depth)
+            if not quoted:
+                check_expansions(inner_body, seen, depth + 1)
+        found += rest.split("\n")
+        check_joined(rest.translate(NO_QUOTING), None, False, depth)
+    for text in found:
+        check_apart(text, seen, depth)
+
+
+def check_joined(command: str, cwd: str | None, top: bool, depth: int = 0, whole: str | None = None,
+                 apart: set | None = None) -> None:
+    """check_text() on `command` with its line continuations joined."""
     # Every reading below, the raw scan included, sees the line bash runs (#266).
     joined = join_continuations(command)
-    check_text(joined, cwd, top=True)
+    check_text(joined, cwd, top, depth, whole, apart)
     # Where bash reads a `#` as text, a backslash-newline after it is a continuation too,
     # so the text joined as if no `#` started a comment is also checked (F-264-11).
     kept = join_continuations(command, keep_comments=True)
     if kept != joined:
-        check_text(kept, cwd, top=True)
+        check_text(kept, cwd, top, depth, whole, apart)
+
+
+def run_checks(command: str, cwd: str | None = None) -> None:
+    # A commit message is data (#273 C1). What is left gets every check: with the other
+    # heredoc bodies each read as its own text, and as it stands, the only reading before #273.
+    # So nothing outside a commit message is allowed that was refused before it.
+    text, commands = without_messages(command)
+    whole = command if text != command else None
+    if "<<" in text:
+        check_apart(text, set(), whole=whole)
+    check_joined(text, cwd, True, whole=whole)
+    for substitution in commands:
+        check_joined(substitution, cwd, False)
     sys.exit(0)
 
 

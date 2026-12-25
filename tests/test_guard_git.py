@@ -16,7 +16,10 @@ are refused at any setting.
 """
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
+import itertools
 import json
 import os
 import shutil
@@ -652,8 +655,9 @@ class GuardGitTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_raw_scan_sees_a_continuation_after_an_apostrophe_heredoc(self):
-        # F-266-1: an apostrophe in a heredoc body leaves a single quote open, so the join
-        # stops; the raw scan also reads the text with every backslash-newline removed.
+        # F-266-1: an apostrophe in a heredoc body left a single quote open, so the join
+        # stopped. Since #273 the body is read apart, so the parsed check refuses; with a line
+        # that still can't be parsed, the raw scan refuses the same commands.
         heredoc = "cat <<EOF\nit's done\nEOF\n"
         message = "git commit -F - <<'EOF'\ndon't\nEOF\n"
         for command, reason in ((heredoc + "git \\\n  push origin main", self.PUSH),
@@ -665,6 +669,8 @@ class GuardGitTest(unittest.TestCase):
                 result = self.run_command(command)
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertIn(reason, result.stderr)
+            with self.subTest(command=command, check="raw scan"):
+                result = self.assert_refused(command + self.UNPARSEABLE, message=reason)
                 self.assertIn("could not be parsed", result.stderr)
         # After such a heredoc the continued form gets exactly the one-line form's result
         # (both refused since #264 C8 gave the raw scan a `git commit -n` pattern).
@@ -849,10 +855,11 @@ class GuardGitTest(unittest.TestCase):
         result = self.assert_refused("x; echo `gh pr merge 5` 'x", message=self.MERGE)
         self.assertIn("could not be parsed", result.stderr)
 
-    def test_a_backticked_command_in_a_quoted_heredoc_is_refused(self):
-        # C6's either-result case: heredoc bodies are read as commands (D-264-5 A), so
-        # this change refuses it; #273 covers reading them as data.
-        self.assert_refused("git commit -F - <<'EOF'\nsee `gh pr merge 5`\nEOF", message=self.MERGE)
+    def test_a_backticked_command_in_a_quoted_heredoc_is_data(self):
+        # C6's either-result case: refused by #264 (D-264-5 A), data since #273 C1, since git
+        # reads the body as its commit message; cat's body is still read as commands.
+        self.assert_allowed("git commit -F - <<'EOF'\nsee `gh pr merge 5`\nEOF")
+        self.assert_refused("cat <<'EOF'\nsee `gh pr merge 5`\nEOF", message=self.MERGE)
 
     RAW_PATH_REFUSED = [  # C7
         ("x; /usr/bin/gh pr -R o/r merge 5 'x", MERGE), ("x; /usr/bin/git push origin main 'x", PUSH),
@@ -868,7 +875,7 @@ class GuardGitTest(unittest.TestCase):
         self.assert_allowed("x; /usr/bin/git status 'x")
 
     APOSTROPHE_HEREDOC = "git commit -F - <<'EOF'\ndon't\nEOF\n"
-    RAW_COMMIT_N_REFUSED = [  # C8, each after APOSTROPHE_HEREDOC
+    RAW_COMMIT_N_REFUSED = [  # C8, each before UNPARSEABLE
         "git commit -m x -n", "git commit -n -m x", "git commit -nm x", "git commit -nmx",
         "git commit -vn -m x", "git commit -qn -m x", "git commit -an -m x", "git -C . commit -n -m x",
         "git commit -m x \\\n  -n", "git commit --no-verify -m x", "git commit --no-veri -m x",
@@ -882,7 +889,7 @@ class GuardGitTest(unittest.TestCase):
     ]
 
     def test_raw_scan_refuses_commit_n(self):
-        # The prefix must stay unparseable for these cases to reach the raw scan (C8).
+        # The suffix must stay unparseable for these cases to reach the raw scan (C8).
         spec = importlib.util.spec_from_file_location("guard_git_raw_n", GUARD)
         guard_git = importlib.util.module_from_spec(spec)
         before, sys.dont_write_bytecode = sys.dont_write_bytecode, True
@@ -890,18 +897,28 @@ class GuardGitTest(unittest.TestCase):
             spec.loader.exec_module(guard_git)
         finally:
             sys.dont_write_bytecode = before
-        joined = guard_git.join_continuations(self.APOSTROPHE_HEREDOC + "git status")
+        joined = guard_git.join_continuations("git status" + self.UNPARSEABLE)
         self.assertIsNone(guard_git.segments(guard_git.normalize(joined)))
         for command in self.RAW_COMMIT_N_REFUSED:
             with self.subTest(command=command):
-                result = self.assert_refused(self.APOSTROPHE_HEREDOC + command,
-                                             message=self.NO_VERIFY)
+                result = self.assert_refused(command + self.UNPARSEABLE, message=self.NO_VERIFY)
                 self.assertIn("could not be parsed", result.stderr)
         result = self.assert_refused("x; git commit -n -m y 'x", message=self.NO_VERIFY)
         self.assertIn("could not be parsed", result.stderr)
         for command in self.RAW_COMMIT_N_ALLOWED:
             with self.subTest(command=command):
-                self.assert_allowed(self.APOSTROPHE_HEREDOC + command)
+                self.assert_allowed(command + self.UNPARSEABLE)
+        # After a commit message holding an apostrophe, a command gets the result it has on a
+        # line of its own (#273 C8): attached option values are still over-refused (#272).
+        for command in self.RAW_COMMIT_N_REFUSED + self.RAW_COMMIT_N_ALLOWED:
+            with self.subTest(command=command, after="an apostrophe message"):
+                self.assertEqual(self.run_command(self.APOSTROPHE_HEREDOC + command).returncode,
+                                 self.run_command(command).returncode)
+        self.assert_allowed(self.APOSTROPHE_HEREDOC + "git commit -m 'fix -n handling'")
+        for command in ("git commit -mnote", "git commit -mn", "git commit -m x -uno",
+                        "git commit -Fnotes.txt"):
+            with self.subTest(command=command, after="an apostrophe message"):
+                self.assert_refused(self.APOSTROPHE_HEREDOC + command, message=self.NO_VERIFY)
 
     OPT_IN_REFUSED = [  # C9
         "time git push origin issue-1", "nohup git push -u origin issue-1", "{ git push origin issue-1; }",
@@ -1163,7 +1180,6 @@ class GuardGitTest(unittest.TestCase):
     COMMENT_QUOTE_OVER_REFUSED = [
         ('git commit -m "Fix --no-verify docs" # see "notes"', NO_VERIFY),
         ("git config --get core.hooksPath # the 'value'", HOOKS_PATH),
-        ("git commit -F - <<'EOF'\nGuard fix (#264, \"fix 5\")\n\nNames --no-verify\nEOF", NO_VERIFY),
     ]
 
     def test_a_quote_in_a_kept_comment_raw_scans_the_whole_text(self):
@@ -1258,7 +1274,39 @@ class GuardGitTest(unittest.TestCase):
         ("git config --remove-section foo " * 8000, None),
         ("git config --remove-section foo " * 8000 + "git config --remove-section core",
          "or remove `core`"),
+        # #273 C9: the heredoc readers, at every level, with each body read once.
+        ("cat <<E\n" * 5000, None),
+        ("cat <<E\n" * 5000 + "git push origin main", PUSH),
+        ("git commit -F - <<'E'\nx\nE\n" * 3000 + "git push origin main", PUSH),
+        ("git commit -F - <<'E'\nx git push\nE\n" * 3000, None),
+        ("bash <<'E'\n" * 200 + "git push origin main", PUSH),
+        ("cat " + "<<E " * 3000 + "\n" + "E\n" * 3000 + "git push origin main", PUSH),
+        ("cat <<E\n$(\nE\n" * 3000, "could not check this command"),
+        ("x $(cat <<'E'\nx\nE\n) " * 3000 + "git push origin main", PUSH),
+        # F-273-5, D-273-6: the readings of a body from its first substitution with an unsure end.
+        ("cat <<E\n" + "$(echo 'x') it's\n" * 5000 + "E", None),
+        ("cat <<E\n" + "`echo $(date)` $(date) it's\n" * 5000 + "$(case x in x) git push origin main;; esac)\nE", PUSH),
+        ("cat <<E\n" + "$(cat <<'X'\n1) one\nX\nx\n) it's\n" * 3000 + "E", None),
+        ("cat <<E\ndon't $(cat <<'X'\n1) one\nX\n" + "echo it's\n" * 5000 + "git push origin main\n) it's\nE", PUSH),
+        ("cat <<E\n" + "$(date) `x` " * 5000 + "$(cat <<X\nX\n)\nE", None),
+        # F-273-6: the same from a `${` that isn't a plain `${name}`.
+        ("cat <<E\n" + "${x#'`'} it's `date`\n" * 5000 + "`git push origin main`\nE", PUSH),
+        ("cat <<E\n" + "${x} `echo ${x}` " * 5000 + "${x:-y}\nE", None),
     ]
+    # #273 C9: bodies nested in bodies and in substitutions: read once each, or refused past
+    # MAX_DEPTH, and never read twice at each depth (2^depth).
+    NESTED_BODIES = [
+        "".join(f"bash <<'E{n}x'\n" for n in range(depth)) + "git push origin main\n"
+        + "".join(f"E{n}x\n" for n in reversed(range(depth))) for depth in (10, 19, 200)
+    ] + ["".join(f"echo $(cat <<E{n}x\n" for n in range(depth)) + "git push origin main\n"
+         + "".join(f"E{n}x\n)\n" for n in reversed(range(depth))) for depth in (10, 19, 200)]
+
+    def test_nested_heredoc_bodies_are_read_in_linear_time(self):
+        for command in self.NESTED_BODIES:
+            with self.subTest(length=len(command)):
+                start = time.monotonic()
+                self.assert_refused(command)
+                self.assertLess(time.monotonic() - start, 10)
 
     def test_the_parsed_checks_run_in_linear_time(self):
         for command, message in self.MANY_STARTS_SLOW_BEFORE:
@@ -1282,7 +1330,6 @@ class GuardGitTest(unittest.TestCase):
     OVER_REFUSED_264 = [  # D-264-1 B fails closed; the docstring lists these
         ("echo git push origin main", PUSH), ("man git push", PUSH), ("rg git push", PUSH),
         ("git log --grep git push", PUSH),
-        ("git commit -F - <<'EOF'\nRefuse time git push origin main\nEOF", PUSH),
         # bash reads `&>` as a redirection of `true`, so gh never runs, but `gh` is a plain
         # argument of `true`; allowed before #264, refused by the human's answer to D-264-8 (A).
         ("true&>x gh pr merge 5", MERGE),
@@ -1298,13 +1345,13 @@ class GuardGitTest(unittest.TestCase):
         doc = " ".join(GUARD.read_text(encoding="utf-8").split('"""')[1].split())
         known_gaps = doc[doc.index("Known gaps"):]
         for text in ("bash -c", "eval", "env -S", "scripts", "aliases", "functions", "a variable",
-                     "GIT_CONFIG_*", "remote.origin.push", "Antigravity", "#273"):
+                     "GIT_CONFIG_*", "remote.origin.push", "Antigravity"):
             self.assertIn(text, known_gaps)
         self.assertNotIn("#264 covers these", doc)
         self.assertNotIn("xargs git push", known_gaps)
         over_refused = doc[doc.index("Over-refused by design"):doc.index("Line continuations")]
         for text in ("echo git push origin main", "man git push", "rg git push",
-                     "git log --grep git push", "true &>x gh pr merge 5", "heredoc body line"):
+                     "git log --grep git push", "true &>x gh pr merge 5"):
             self.assertIn(text, over_refused)
         raw = doc[doc.index("raw scan still blocks"):doc.index("Agent push")]
         self.assertIn("`--no-ver`, `git commit -n`", raw)
@@ -1702,7 +1749,6 @@ class GuardGitTest(unittest.TestCase):
         ("git subtree split -P push", PUSH), ("git subtree merge -P d push", PUSH),
         ("printf 'list\\n\\n' | git remote-https origin https://example.invalid/r", HELPER),
         ("ls /usr/lib/git-core/git-remote-https", HELPER), ("echo GIT push", PUSH),
-        ("git commit -F - <<'EOF'\nRead git remote-tracking branches\nEOF", HELPER),
         ("git commit -m 'Refuse GIT push here' # see \"notes\"", PUSH),
         ("git config --file x --remove-section core", SECTION),
         ("git config --remove-section foo # not core", SECTION),
@@ -1739,6 +1785,427 @@ class GuardGitTest(unittest.TestCase):
         for text in ("symlink, hard link or copy", "under another basename", ".scratch/g push origin main",
                      "git http-push.exe", "`git config --edit`", "`git config edit`", "GIT_EDITOR=",
                      "core.editor="):
+            self.assertIn(text, known_gaps)
+
+    # Issue #273: a heredoc body git reads as its commit message is data; every other body is
+    # checked as commands, as its own text. No form below runs here: each is text for the guard.
+
+    HELD_COMMANDS = [  # one line for each refusal of #264, #280, #281 and #283
+        ("git push origin main", PUSH), ("GIT push origin main", PUSH), ("git.exe push origin main", PUSH),
+        ("git remote-https o u", HELPER), ("git subtree -P d push origin main", PUSH),
+        ("git config --remove-section core", SECTION), ("git config core.hooksPath /x --get", HOOKS_PATH),
+    ]
+    QUOTED_COMMANDS = [  # F-264-9: hidden before #273 between two quotes that pair
+        ("git push origin main", PUSH), ('"git" push origin main', PUSH), ('gh pr "merge" 5', MERGE),
+        ("git commit --no-v''erify -m x", NO_VERIFY), ('git add "-A"', BROAD_ADD),
+        *HELD_COMMANDS[1:2], *HELD_COMMANDS[3:],
+    ]
+    FORM_1 = "git commit -F - <<'EOF'\n%s\nEOF"
+    FORM_2 = "git commit -m \"$(cat <<'EOF'\n%s\nEOF\n)\""
+    TOLD_BY_280_AND_283 = [
+        "Read git remote-tracking branches", "Refuse GIT push and git.exe push",
+        "Move the git subtree docs before the push", "Refuse git config --remove-section core",
+        "Refuse git config core.hooksPath /x --get",
+    ]
+    MESSAGE_ALLOWED = [  # C1
+        FORM_1 % "Refuse time git push origin main", FORM_1 % "see `gh pr merge 5`",
+        FORM_1 % "don't\nname --no-verify or .env",
+        'git commit -F - <<"EOF"\nRefuse git push origin main\nEOF',
+        "git commit -F - <<\\EOF\nRefuse git push origin main\nEOF",
+        "git commit --file=- <<'EOF'\nRefuse git push origin main\nEOF",
+        "git commit --file - <<'EOF'\nRefuse git push origin main\nEOF",
+        "git -C . commit -F - <<'EOF'\nRefuse git push origin main\nEOF",
+        "HUMAN_APPROVED=1 git commit -F - <<'EOF'\nRefuse git push origin main\nEOF",
+        *(form % line for form, line in itertools.product((FORM_1, FORM_2), TOLD_BY_280_AND_283)),
+        "git commit -F - <<-'EOF'\n\tRefuse git push origin main\n\tEOF",
+        "git commit -F - <<EOF\nRefuse git push origin main, don't\nEOF",
+        FORM_1 % 'Guard fix (#264, "fix 5")\n\nNames --no-verify',
+        FORM_2 % ("Guard fix (#264): don't read git push origin main (or --no-verify) as a command\n\n"
+                  "AI assisted"),
+        "git add a.py && " + FORM_2 % "Guard fix (#264): don't git push origin main" + " && git status",
+        "git add a.py && git commit -F - <<'EOF' && git status\nRefuse git push origin main\nEOF",
+        "cat <<'A'; git commit -F - <<'B'\nx\nA\nRefuse git push origin main\nB",
+        # C3: escaped, so bash prints them; and a harmless substitution in a message.
+        "git commit -F - <<EOF\nsee \\`gh pr merge 5\\` and \\$(gh pr merge 5)\nEOF",
+        "git commit -F - <<EOF\nBuilt $(date), `git status`: don't git push origin main\nEOF",
+        # The options run with real git (C10), and the rest of the command.
+        "git commit -q -s --amend --author='A <a@example.invalid>' -F - <<'EOF' -- a.py\nRefuse git push x\nEOF",
+        "git add a.py\n" + FORM_1 % "Refuse git push x" + "\ngit log -n 1 | cat; if true; then git status; fi",
+        FORM_1 % "x\\\n# it's a \"note" + "\ngit status",
+    ]
+
+    def test_a_commit_message_in_a_heredoc_is_data(self):
+        self.checkout("issue-12-x")
+        for command in self.MESSAGE_ALLOWED:
+            with self.subTest(command=command):
+                self.assert_allowed(command)
+
+    B = "\ngit push origin main\nEOF"
+    SUB_B = B + "\n)\""
+    NOT_A_MESSAGE_REFUSED = [  # C2
+        *((f"{runner} <<'EOF'{body}", message) for runner, body, message in itertools.product((
+            "bash", "bash -s", "sudo bash", "env bash", "time bash", "exec bash", "zsh", "source /dev/stdin",
+            ". /dev/stdin", "at now", "ssh host"), (B,), (PUSH,))),
+        ("sh <<EOF\ngh pr merge 5\nEOF", MERGE),
+        *((f"bash <<'EOF'\n{line}\nEOF", message) for line, message in HELD_COMMANDS),
+        ("git stripspace <<'EOF' | bash" + B, PUSH), ("eval \"$(git stripspace <<'EOF'" + SUB_B, PUSH),
+        ("git bisect run bash <<'EOF'" + B, PUSH), ("GIT_EDITOR='bash -s' git commit <<'EOF'" + B, PUSH),
+        ("git submodule foreach \"$(cat <<'EOF'" + SUB_B, PUSH),
+        ("git rebase --exec \"$(cat <<'EOF'" + SUB_B, PUSH),
+        ("git commit -m \"$(cat <<'EOF' | bash" + SUB_B, PUSH),
+        ("git commit -m \"$(cat <<'EOF' > >(bash)" + SUB_B, PUSH),
+        ("git commit -F - <<'EOF' 3< <(bash)" + B, PUSH),
+        ("git() { bash; }; git commit -F - <<'EOF'" + B, PUSH),
+        ("cat() { bash; }; git commit -m \"$(cat <<'EOF'" + SUB_B, PUSH),
+        (".scratch/git commit -F - <<'EOF'" + B, PUSH), ("GIT commit -F - <<'EOF'" + B, PUSH),
+        ("bash <<'A'\ngit commit -F - <<'B'\nRefuse git push origin main\nB\nA", PUSH),
+        ("cat <<'EOF' | bash" + B, PUSH), ("cat <<'EOF' |& sh" + B, PUSH),
+        ("cat <<'EOF' > >(bash)" + B, PUSH), ("bash <(cat <<'EOF'" + B + "\n)", PUSH),
+        ("eval \"$(cat <<'EOF'" + SUB_B, PUSH), ("bash -c \"$(cat <<'EOF'" + SUB_B, PUSH),
+        ("$(cat <<'EOF'" + B + "\n)", PUSH),
+        # What C1 leaves out: a commit that sends its output on (bash runs the summary line git
+        # prints), or that lets another program read the message (real git runs, C10).
+        ("git commit -F - <<'EOF' | bash\nx; git push origin main\nEOF", PUSH),
+        ("git commit -F - <<'EOF' > >(bash)\nx; git push origin main\nEOF", PUSH),
+        ("git commit -F - <<'EOF' > x" + B, PUSH), ("git commit -F - <<'EOF' &" + B, PUSH),
+        ("{\ngit commit -F - <<'EOF'\nx; git push origin main\nEOF\n} | bash", PUSH),
+        ("eval \"$(git commit -F - <<'EOF'\nx; git push origin main\nEOF\n)\"", PUSH),
+        ("git config core.fsmonitor 'bash -s'\ngit commit -F - <<'EOF'" + B, PUSH),
+        ("git -c core.fsmonitor='bash -s' commit -F - <<'EOF'" + B, PUSH),
+        ("cat > .git/config <<'A'\n[core]\nA\ngit commit -F - <<'EOF'" + B, PUSH),
+        # F-273-1: the same, set by a command that only seems plain (more in NOT_PLAIN_WORDS).
+        *((f"{command}\ngit commit -F - <<'EOF'{body}", message) for command, body, message in itertools.product((
+            "git log -1 --format='[core]%n fsmonitor=bash -s' --output=.git/config",
+            "git show -s --format='[core]%n fsmonitor=bash -s' --output=.git/config",
+            "make --eval='x:;git config core.fsmonitor \"bash -s\"' x",
+            "make -E 'x:;git config core.fsmonitor \"bash -s\"' x",
+            "make -f - <<'A'\nx:\n\tgit config core.fsmonitor 'bash -s'\nA"), (B,), (PUSH,))),
+        ("git commit -p -F - <<'EOF'" + B, PUSH), ("git commit -e -F - <<'EOF'" + B, PUSH),
+        ("git commit '-p' -F - <<'EOF'" + B, PUSH), ("git commit -m -F - <<'EOF'" + B, PUSH),
+        ("git commit -- -F - <<'EOF'" + B, PUSH), ("git commit $X -F - <<'EOF'" + B, PUSH),
+        ("git commit -F - <<'A' <<'EOF'\nx\nA" + B, PUSH), ("git tag -F - v1 <<'EOF'" + B, PUSH),
+        ("PATH=.scratch/bin; git commit -F - <<'EOF'" + B, PUSH), ("X=1 git commit -F - <<'EOF'" + B, PUSH),
+        ("alias git=bash; git commit -F - <<'EOF'" + B, PUSH), ("git commit -F - <<'EOF'" + B + "\ngit() { :; }", PUSH),
+        ("hash -p .scratch/x git; git commit -F - <<'EOF'" + B, PUSH),
+        ("git commit -m \"$(cat <<'EOF'\nx\nEOF\n)$(cat <<'EOF'" + SUB_B, PUSH),
+        ("git commit -m x\"$(cat <<'EOF'" + SUB_B, PUSH), ("git commit \"$(cat <<'EOF'" + SUB_B, PUSH),
+        ("git commit -m $(cat <<'EOF'" + B + "\n)", PUSH),
+        ("git commit --author -m \"$(cat <<'EOF'" + SUB_B, PUSH),
+        ("git commit -m \"$(/bin/cat <<'EOF'" + SUB_B, PUSH), ("git commit -m \"$(cat - <<'EOF'" + SUB_B, PUSH),
+        # bash reads the regex word up to its `)`, over the newline, so the push runs.
+        ("[[ x =~( git commit -F - <<'A'\n) ]]\ngit push origin main\nA", PUSH),
+        ("[[ x =~( cat <<'A'\n) ]]\n\"git\" push origin main '\nA\n'", PUSH),
+        # F-264-9 (D-273-2), its quoted-word variants and the commands of #280 and #283.
+        *((f"cat <<{end}\ndon't\nEOF\n{line}\n# that's it", message)
+          for end, (line, message) in itertools.product(("'EOF'", "EOF"), QUOTED_COMMANDS)),
+        # The same where the heredoc is in a subshell, a substitution or another body.
+        ("(cat <<'EOF'\ndon't\nEOF\n\"git\" push origin main\n# that's it\n)", PUSH),
+        ("x=$(cat <<'EOF'\ndon't\nEOF\n\"git\" push origin main\n# that's it\n)", PUSH),
+        ("x=`cat <<'EOF'\ndon't\nEOF\n\"git\" push origin main\n# that's it\n`", PUSH),
+        ("bash <<'A'\ncat <<'EOF'\ndon't\nEOF\n\"git\" push origin main\n# that's it\nA", PUSH),
+    ]
+
+    def test_every_other_heredoc_body_is_read_as_commands(self):
+        self.checkout("issue-12-x")
+        for command, message in self.NOT_A_MESSAGE_REFUSED:
+            with self.subTest(command=command):
+                self.assert_refused(command, message=message)
+        # The push opt-in never applies in a body or beside one.
+        self.checkout("issue-1")
+        for command in ("bash <<'EOF'\ngit push origin issue-1\nEOF",
+                        "git commit -F - <<'EOF'\nx\nEOF\ngit push origin issue-1",
+                        "git push origin issue-1 <<'EOF'\nx\nEOF"):
+            with self.subTest(command=command, env="opt-in"):
+                self.assert_push_blocked(self.run_command(command, SANDBOX))
+
+    # F-273-1, F-273-2: what may stand in the same text as a commit whose message is data. git
+    # hands the message to bash once core.fsmonitor is set, so a command that could set it, or
+    # change a hook or the Makefile used, isn't plain. The first list has no quotes, so each also
+    # fits a message's substitution.
+    CONFIG_FORMAT = "--format=%x5bcore%x5d%nfsmonitor=bash%x20-s"
+    NOT_PLAIN_WORDS = [
+        *(f"git {sub} {words} {output}" for sub, words, output in itertools.product(
+            ("log -1", "show -s", "diff", "-C . log"), (CONFIG_FORMAT,),
+            ("--output=.git/config", "--output .git/config", "--outp=.git/config", "-- a --output=.git/config"))),
+        "git config core.fsmonitor ex", "git -c core.fsmonitor=ex status", "git status --no-optional-locks -x",
+        "git diff --no-index --output=.git/config a b", "git diff --ext-diff", "git log --show-signature",
+        "git mv -f a .git/config", "git mv a Makefile", "git restore .githooks/commit-msg", "git rm -f GNUmakefile",
+        "git branch --edit-description", "git branch x origin/x", "git branch -u origin/x", "git branch --list -m x",
+        "git add -p", "git add -i", "git add -e", "git add --edit", "git add --pathspec-from-file=x",
+        "git rev-parse --parseopt", "git init", "git stash", "git checkout x", "git",
+        "git commit", "git commit --amend", "git commit -t x", "git commit -c HEAD", "git commit -e -F x",
+        "git commit -p -m x", "git commit --interactive -m x", "git commit --fixup=amend:HEAD",
+        "make", "make hooks", "make x", "make -f x.mk test", "make -f - test", "make -fx.mk test", "make --file=x.mk test",
+        "make --makefile=x.mk test", "make -C x test", "make -I x test", "make -E x test", "make --eval=x test",
+        "make --ev=x test", "make -e test", "make SHELL=x test", "make MAKEFLAGS=-fx.mk test", "make test X=y",
+        "make verify BASE=aa8d5bc", "make a/test", "date 01010000", "date -s x", "date -f x", "date +%F -s x",
+        "sort -o .git/config x", "tee .git/config", "cp x .git/config", "env make test", "bash x.sh", "npm test",
+    ]
+    NOT_PLAIN_QUOTED = [
+        *(f"git {sub} --format='[core]%n fsmonitor=bash -s' {output}" for sub, output in itertools.product(
+            ("log -1", "show -s"), ("--output=.git/config", "'--output=.git/config'", "\"--output\" .git/config"))),
+        "make --eval='x:;git config core.fsmonitor \"bash -s\"' x", "make -E 'x:;git config core.fsmonitor \"bash -s\"' x",
+        "make test X='$(shell git config core.fsmonitor \"bash -s\")'", "make '--eval=x' test",
+        "make 'X=$(shell git config core.fsmonitor \"bash -s\")' -E '$(X)' -E x: x",
+        "git log -m \"$(cat <<'A'\n--output=.git/config\nA\n)\"",
+        # A heredoc or a pipe that something other than a plain reader could run.
+        "make -f - <<'A'\nx:\n\tgit config core.fsmonitor 'bash -s'\nA", "make test <<'A'\ngit config core.fsmonitor ex\nA",
+        "cat <<'A' | make -f -\nx:\n\tgit config core.fsmonitor 'bash -s'\nA", "echo x | make test",
+        "cat <<'A' |\nx\nA\nmake test", "git commit --amend <<'A'\ngit config core.fsmonitor ex\nA",
+        "git commit <<'A'\ngit config core.fsmonitor ex\nA", "git status <<'A'\nx\nA",
+        "git commit -m x <<'A'\nx\nA", "git commit -F /dev/stdin <<'A'\nx\nA",
+        # bash runs a substitution in any unquoted body, whoever reads it.
+        "cat <<A\n$(git config core.fsmonitor ex)\nA", "git commit -F - <<A\n`git config core.fsmonitor ex`\nA",
+        "git commit -m \"$(cat <<A\n$(git config core.fsmonitor ex)\nA\n)\"",
+        "cat <<A\n${X:=$(git config core.fsmonitor ex)}\nA",
+        # A substitution shares the standard input of the command whose body holds it.
+        "echo x | cat <<A\n$(make test)\nA", "cat <<'A' <<B\nx\nA\n`git status`\nB",
+    ]
+    PLAIN_WORDS = [
+        "git add a.py", "git add -- a.py tests/b.py", "git add -f a.py", "git status", "git status --short", "git -C . status -sb",
+        "git diff --cached --stat", "git diff --check", "git diff HEAD^ -- a.py", "git log --oneline -5", "git log -n 5",
+        "git log -1 --format=%h", "git show --stat HEAD", "git rev-parse --short HEAD", "git rev-parse --abbrev-ref HEAD",
+        "git branch --show-current", "git branch -vv", "git commit -m x", "git commit -F .scratch/msg.txt",
+        "HUMAN_APPROVED=1 git commit --amend --no-edit", "make verify", "make test", "make assert-clean", "make verify test",
+        "cd sub", "date +%F", "date -u", "date", "echo --output=.git/config", "ls -la", "pwd", "true",
+        "cat .scratch/msg.txt", "grep -rn x tests", "head -n 3 a.py", "tail -5 a.py",
+    ]
+
+    def test_only_plain_commands_may_share_the_text_of_a_message(self):  # C4, C11
+        self.checkout("issue-12-x")
+        spec = importlib.util.spec_from_file_location("guard_git_plain", GUARD)
+        guard_git = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(guard_git)
+        push = "git push origin main"
+        message, option = self.FORM_1 % push, self.FORM_2 % push
+        # The command, `@`, on lines of its own; then where only one line fits; then in a substitution.
+        lines = ["@\n" + message, "@\n" + option, self.FORM_1 % "x" + "\n@\n" + message]
+        in_line = ["@ && " + message, "git add a.py && @; " + option, self.FORM_2 % "x" + " && @\n" + message,
+                   f"git commit -F - <<'EOF' && @\n{push}\nEOF"]
+        inside = [f"git commit -F - <<EOF\n{push}\n$(@)\nEOF", f"git commit -F - <<EOF\n`@`\n{push}\nEOF",
+                  f"git commit -m \"$(cat <<EOF\n{push}, $(@)\nEOF\n)\"", "cat <<EOF\n$(@)\nEOF\n" + message,
+                  f"cat <<A && git commit -F - <<'B'\n`@`\nA\n{push}\nB", "git commit -F - <<A\n$(@)\nA\n" + message]
+        for commands, plain in ((self.NOT_PLAIN_WORDS, False), (self.NOT_PLAIN_QUOTED, False), (self.PLAIN_WORDS, True)):
+            for command in commands:
+                forms = lines + ([] if "\n" in command else in_line)
+                forms += [] if commands is self.NOT_PLAIN_QUOTED else inside
+                for text in (form.replace("@", command) for form in forms):
+                    stderr = io.StringIO()
+                    with self.subTest(command=text), contextlib.redirect_stderr(stderr):
+                        with self.assertRaises(SystemExit) as stop:
+                            guard_git.run_checks(text)
+                        self.assertEqual(stop.exception.code, 0 if plain else 2, stderr.getvalue())
+                        self.assertEqual(self.PUSH in stderr.getvalue(), not plain)
+
+    BODY_SUBSTITUTION_REFUSED = [  # C3
+        ("cat <<EOF\n`gh pr merge 5`\nEOF", MERGE), ("git commit -F - <<EOF\nsee $(gh pr merge 5)\nEOF", MERGE),
+        ("git commit -F - <<EOF\ndon't `gh pr merge 5` it's\nEOF", MERGE),
+        ("bash <<EOF\necho don't $(gh pr \"merge\" 5)\nEOF", MERGE),
+        ("git commit -F - <<EOF\nsee $\\\n(gh pr merge 5)\nEOF", MERGE),
+        ("git commit -F - <<EOF\nsee `gh pr mer\\\nge 5`\nEOF", MERGE),
+        # In form 2, and substitutions whose end the guard can't be sure of.
+        ("git commit -m \"$(cat <<EOF\ndon't $(gh pr merge 5)\nEOF\n)\"", MERGE),
+        ("git commit -F - <<EOF\n\\\\$(gh pr merge 5)\nEOF", MERGE),
+        ("git commit -F - <<EOF\n$(case x in x) gh pr merge 5;; esac)\nEOF", MERGE),
+        ("git commit -F - <<EOF\n${x:-$(gh pr merge 5)}\nEOF", MERGE),
+        ("git commit -F - <<EOF\n$(echo # )\ngh pr merge 5\n)\nEOF", MERGE),
+        ("cat <<EOF\ndon't `gh pr \"merge\" 5`\nEOF", MERGE),
+        # F-273-2: a harmless-looking substitution that could make git run the rest of the message.
+        *((f"git commit -F - <<EOF\ngit push origin main\n{substitution}\nEOF", message)
+          for substitution, message in itertools.product((
+              "$(git log -1 --format=%x5bcore%x5d%nfsmonitor=bash%x20-s --output=.git/config)",
+              "`git log -1 --format=%x5bcore%x5d%nfsmonitor=bash%x20-s --output=.git/config`",
+              "$(git config core.fsmonitor ex)", "$(make hooks)", "$(date 01010000)", "$(npm version)"), (PUSH,))),
+        # F-273-5: a `)` in a heredoc inside the substitution seemed to end it, and an apostrophe on
+        # each side hid the lines after it. QA's forms, with each command and in each outer form.
+        *((outer % f"don't $(cat <<'X'\n1) one\nX\n{line}\n) it's", message)
+          for outer, (line, message) in itertools.product(
+              ("cat <<EOF\n%s\nEOF", "bash <<EOF\n: %s\nEOF", "git commit -F - <<EOF\n%s\nEOF",
+               "git commit -m \"$(cat <<EOF\n%s\nEOF\n)\"", "bash <<'A'\ncat <<EOF\n%s\nEOF\nA"),
+              [("git push origin main", PUSH), ("gh pr merge 5", MERGE), ("git commit --no-verify -m x", NO_VERIFY),
+               ('"git" push origin main', PUSH), ('gh pr "merge" 5', MERGE),
+               ('git -C "a b" push origin main', PUSH), ('git -C "a\nb" push origin main', PUSH)])),
+        # Other inner heredocs, some of which the guard can't read with certainty, and other nestings.
+        *((f"cat <<EOF\ndon't {inner} it's\nEOF", message) for inner, message in itertools.product((
+            "$(cat <<X\n1) one\nX\ngit push origin main\n)", "$(cat <<-'X'\n\t1) one\n\tX\ngit push origin main\n)",
+            "$(cat <<'X'\n( one\nX\ngit push origin main\n)", "$(cat <<'X'\nit's 1)\nX\ngit push origin main\n)",
+            "$(cat <<'X'\na \" 1)\nX\ngit push origin main\n) \"", "$(cat <<X\"Y\"\n1) one\nXY\ngit push origin main\n)",
+            "$(cat <<'X Y'\n1) one\nX Y\ngit push origin main\n)", "$(cat <<'X'\n1) one\nXX\nX\ngit push origin main\n)",
+            "$(cat 3<<'X'\n1) one\nX\ngit push origin main\n)", "$(cat <<'X' <<'Y'\n1) a\nX\n2) b\nY\ngit push origin main\n)",
+            "$(echo $(date); cat <<'X'\n1) don't\nX\n\"git\" push origin main\n)",
+            "$(cat <<'Z'\n1) one\nZ\nbash <<'X'\ngit push origin main\nX\n)",
+            "$(cat <<X\nain't $(cat <<'Y'\n1) one\nY\ngit push origin main\n) it's\nX\n)",
+            "$(cat <<'X'\n1) a ` b\nX\necho `git push origin main`\n)", "$(cat <<'X'\n1) one\nX\necho \\\"\ngit push origin main\n)",
+            "${x:-$(cat <<'X'\n1) one\nX\ngit push origin main\n)}", "$((1+$(cat <<'X'\n1) one\nX\ngit push origin main\n)))",
+            "$[1+$(cat <<'X'\n1) one\nX\ngit push origin main\n)]", "$(cat <(cat <<'X'\n1) one\nX\ngit push origin main\n))",
+            "$(echo \"$(cat <<'X'\n1) one\nX\ngit push origin main\n)\")", "`cat <<'X'\n1) one\nX\ngit push origin main\n`",
+            "`echo $(cat <<'X'\n1) one\nX\ngit push origin main\n)`",
+            "$(case x in x) cat <<'X'\none\nX\ngit push origin main\n;; esac)",
+            "$(echo a # )\ncat <<'X'\none\nX\ngit push origin main\n)", "$(date) $(cat <<'X'\n1) one\nX\ngit push origin main\n)"),
+            (PUSH,))),
+        # The same substitutions outside a heredoc body.
+        ("echo \"don't $(cat <<'X'\n1) one\nX\ngit push origin main\n) it's\"", PUSH),
+        ("echo \"don't ${x:-$(cat <<'X'\n1) one\nX\ngit push origin main\n)} it's\"", PUSH),
+        ("echo \"don't `echo $(cat <<'X'\n1) one\nX\ngit push origin main\n)` it's\"", PUSH),
+        ("cat <(cat <<'X'\n1) don't\nX\ngit push origin main\n) # it's", PUSH),
+        # D-273-6 q1: the same with no heredoc in the substitution, whose end is misread for another
+        # reason, in each outer form.
+        *((outer % f"don't $({start} {line}{end}) it's", message)
+          for outer, (start, end), (line, message) in itertools.product(
+              ("cat <<EOF\n%s\nEOF", "bash <<EOF\n: %s\nEOF", "git commit -F - <<EOF\n%s\nEOF",
+               "git commit -m \"$(cat <<EOF\n%s\nEOF\n)\""),
+              (("case x in x)", ";; esac"), ("echo a # )\n", "\n"), ("echo $'a\\') '\n", "\n"), ("echo ${x:-)}\n", "\n"),
+               ("echo \"$(echo \")\")\"\n", "\n")),
+              [("git push origin main", PUSH), ("gh pr merge 5", MERGE), ('gh pr "merge" 5', MERGE)])),
+        *((f"cat <<EOF\ndon't {inner} it's\nEOF", message) for inner, message in itertools.product((
+            "${x:-$(echo a # )\ngit push origin main\n)}", "$[1+$(case x in x) git push origin main;; esac)]",
+            "$((1+$(case x in x) git push origin main;; esac)))", "${x:-`echo a # )\ngit push origin main\n`}",
+            "`case x in x) git push origin main;; esac`", "`echo \"$(case x in x) git push origin main;; esac)\"`",
+            "`echo \"\\$(case x in x) git push origin main;; esac)\"`"), (PUSH,))),
+        ("cat <<EOF\n`echo \"$(case x in x) git push origin main;; esac)\"`\nEOF", PUSH),
+        # F-273-6: a quoted backtick in a `${...}` seemed to open a substitution, so every later
+        # backtick paired the wrong way, in each outer form and also in backticks.
+        *((outer % f"don't ${{x{op}'`'}} {own % line} it's", message)
+          for outer, op, own, (line, message) in itertools.product(
+              ("cat <<EOF\n%s\nEOF", "bash <<EOF\n: %s\nEOF", "git commit -F - <<EOF\n%s\nEOF",
+               "git commit -m \"$(cat <<EOF\n%s\nEOF\n)\""), ("#", "%", "/", "^", ":-"), ("`%s`", "$(%s)"),
+              [("git push origin main", PUSH), ('gh pr "merge" 5', MERGE), ("git commit --no-verify -m x", NO_VERIFY)])),
+        ("cat <<EOF\ndon't `echo \"it's ${x#'\\`'} \\`git push origin main\\`\"` it's\nEOF", PUSH),
+        # The floor of C3's limit: a plain command in a plain body.
+        *((outer % f"don't (#5) \"say\" ${{x}} $(date) {own % line} it's 1) $x", message)
+          for outer, own, (line, message) in itertools.product(
+              ("cat <<EOF\n%s\nEOF", "git commit -F - <<EOF\n%s\nEOF"), ("`%s`", "$(%s)", "$(echo a\n%s\n)"),
+              [("git push origin main", PUSH), ("gh pr merge 5", MERGE), ("git commit --no-verify -m x", NO_VERIFY)])),
+        ("bash <<EOF\necho \"it's\" ${x} $(date)\ngit push origin main\n# don't\nEOF", PUSH),
+        # Over-refused: after a `$(...)` that isn't plain words, or a `${` that isn't a plain
+        # `${name}`, quotes in the body count for nothing (F-273-8: a harmless read in quotes).
+        ("cat <<EOF\n${x:-y}\necho \"no git push\"\nEOF", PUSH),
+        ("cat <<EOF\n`git log --format='%h'` ${x:-)} \\$(x 'y')\necho \"no git push\"\nEOF", PUSH),
+        ("cat <<EOF\ncurrent=\"$(git config --get core.hooksPath || true)\"\nEOF", HOOKS_PATH),
+        ("cat <<EOF\n$(cat <<'X'\n1) one\nX\n)\necho \"no git push\"\nEOF", PUSH),
+        ("cat <<EOF\n$(git log --format='%h')\necho \"no git push\"\nEOF", PUSH),
+        ("cat <<EOF\n$(grep x <<<\"$y\")\necho \"no git push\"\nEOF", PUSH),
+    ]
+    BODY_SUBSTITUTION_ALLOWED = [  # The rest of a body stays read as before beside these.
+        "cat <<EOF\n$(date) $((1+2)) `date`\ncat <<X\necho \"no git push\"\nX\nEOF",
+        "cat <<EOF\n`git log --format='%h'` ${x} \\$(x 'y') \\${x:-)}\necho \"no git push\"\nEOF",
+        "cat <<EOF\n${x:-)} don't ${y#'`'} `git status` it's\nEOF",
+        "cat <<EOF\n$(git log --format='%h')\necho \"it's\"\nEOF",
+        "cat <<EOF\ndon't $(cat <<'X'\n1) one\nX\necho \"it's\"\n) it's\nEOF",
+        "cat <<'EOF'\n$(cat <<'X'\n1) one\nX\n)\necho \"no git push\"\nEOF",
+    ]
+
+    def test_substitutions_in_an_unquoted_body_are_checked(self):
+        self.checkout("issue-12-x")
+        for command, message in self.BODY_SUBSTITUTION_REFUSED:
+            with self.subTest(command=command):
+                self.assert_refused(command, message=message)
+        for command in self.BODY_SUBSTITUTION_ALLOWED:
+            with self.subTest(command=command):
+                self.assert_allowed(command)
+
+    RUN_BY_BASH_REFUSED = [  # C4
+        *((form % "x" + "\n" + line, message) for form, (line, message) in itertools.product(
+            (FORM_1, FORM_2), HELD_COMMANDS + [("git subtree -P d push", PUSH)])),
+        ("git commit -m \"$(cat <<'EOF'\nx\nEOF)\"\ngit push origin main\nEOF", PUSH),
+        ("git commit -F - <<EOF\nx\nEO\\\nF\ngit push origin main\nEOF", PUSH),
+        ("cat <<$X\ngit commit -F - <<'EOF'\n$X\ngit push origin main\nEOF", PUSH),
+        ("git commit -F - <<'A'\nx\n\fA\ngit commit -F - <<'B'\nA\ngit push origin main\nB", PUSH),
+        ("git commit -F - {fd}<<'EOF'\ngit push origin main\nEOF\nbash <&$fd", PUSH),
+        ("git commit -F - 3<<'EOF'\ngit push origin main\nEOF\nbash <&3", PUSH),
+        ("git commit -F - <<'EOF'\nx\\\nEOF\ngit push origin main\nEOF", PUSH),
+        ("git commit -F - <<EOF\nx\\\nEOF\ngit push origin main\nEOF", PUSH),
+        ("git commit -F - <<-'EOF'\nx\n\tEOF\ngit push origin main", PUSH),
+        ("git commit -F - <<'EOF'\nx\n\tEOF\ngit push origin main\nEOF", PUSH),
+        ("git commit -F - <<'EOF'\nx\n\tEOF\ny\nEOF\ngit push origin main", PUSH),
+        ("echo '<<EOF'\ngit push origin main\nEOF", PUSH), ('echo "<<EOF"\ngit push origin main\nEOF', PUSH),
+        ("echo \\<<EOF\ngit push origin main\nEOF", PUSH), ("echo x # cat <<EOF\ngit push origin main\nEOF", PUSH),
+        ("(( x = 1 << 2 ))\ngit push origin main", PUSH), ("echo $((1 << 2))\ngit push origin main", PUSH),
+        ("git commit -F - ${x:-<<'EOF' }\ngit push origin main\nEOF", PUSH),
+        ("git commit -F - $[1<<EOF ]\ngit push origin main\nEOF", PUSH),
+        ("cat <<<EOF\ngit push origin main", PUSH), ("git commit -F - <<<'EOF'\ngit push origin main\nEOF", PUSH),
+        ("git commit -F - <<'A'\ncat <<'B'\nA\ngit push origin main\nB", PUSH),
+        # C6: an apostrophe in the body doesn't move the substitution's end.
+        (FORM_2 % "don't" + "\ngit push origin main", PUSH),
+    ]
+
+    def test_a_line_bash_runs_is_never_read_as_data(self):
+        self.checkout("issue-12-x")
+        for command, message in self.RUN_BY_BASH_REFUSED:
+            with self.subTest(command=command):
+                self.assert_refused(command, message=message)
+
+    NOT_CERTAIN_REFUSED = [  # C5
+        ("git commit -F - <<$X\nRefuse git push origin main\n$X", PUSH),
+        ("git commit -F - <<E\"O\"F\nRefuse git push origin main\nEOF", PUSH),
+        ("git commit -F - <<$'EOF'\nRefuse git push origin main\nEOF", PUSH),
+        ("git commit -F - <<'E F'\nRefuse git push origin main\nE F", PUSH),
+        ("git commit -F - <<'EOF'\nRefuse git push origin main", PUSH),
+        ("git commit -F - <<'EOF' \\\n--no-verify\nx\nEOF", NO_VERIFY),
+        ("git commit -F - <<'EOF' # note\nRefuse git push origin main\nEOF", PUSH),
+        ("true # note <<'EOF'\ngit commit -F - <<'EOF'\nRefuse git push origin main\nEOF", PUSH),
+        ("git commit -F - <<'EOF'\nEOF is near: git push origin main\nEOF", PUSH),
+        ("git commit -F - <<'EOF'\r\nRefuse git push origin main\r\nEOF\r\n", PUSH),
+        ("git commit -F - <<'EOF' --author \"a\nb\"\nRefuse git push origin main\nEOF", PUSH),
+        # No later heredoc at the level is data.
+        ("cat <<'A'\nx\ngit commit -F - <<'B'\nRefuse git push origin main\nB", PUSH),
+        ("x=$(date)\ngit commit -F - <<'EOF'\nRefuse git push origin main\nEOF", PUSH),
+    ]
+
+    def test_a_heredoc_the_guard_cant_read_stays_commands(self):
+        self.checkout("issue-12-x")
+        for command, message in self.NOT_CERTAIN_REFUSED:
+            with self.subTest(command=command):
+                self.assert_refused(command, message=message)
+        # The raw scan reads the message too, when another part of the command calls it (C6).
+        for command in (self.FORM_1 % "Names --no-verify" + "\ngit status # it's",
+                        self.FORM_2 % "Names --no-verify" + self.UNPARSEABLE):
+            with self.subTest(command=command, check="raw scan"):
+                self.assertIn("could not be parsed",
+                              self.assert_refused(command, message=self.NO_VERIFY).stderr)
+
+    GAPS_273 = [  # C7: named in Known gaps, still allowed
+        "bash .git/COMMIT_EDITMSG", "git log --format=%B | bash",
+        "git \"$(cat <<'EOF'\npush\nEOF\n)\" origin main",
+        # D-273-6 q2: a misread end in a double-quoted word, and a quote bash leaves escaped.
+        'echo "$(case x in x) git push origin main;; esac)"', 'echo "$(echo a # )\ngit push origin main\n)"',
+        "bash <<EOF\necho \\\\'a\ngit push origin main\necho \\\\'\nEOF",
+        # F-273-6's form there.
+        "echo \"don't ${x#'`'} `git push origin main` it's\"",
+        # C3's limit (F-273-7): contrived ways to hide a command in an unquoted body, open before #273.
+        *(f"cat <<EOF\ndon't $(case x in x) {command};; esac) it's\nEOF" for command in (
+            "git -C \"a\nb\" push origin main", "git -C \"a b\" push origin main", "git -C \"a;b\" push origin main",
+            "git $'push' origin main", "git $\"push\" origin main", "git -C a\\;b push origin main")),
+        "cat <<EOF\ndon't $(case x in x) echo '\n'; git -C \"\" push origin main;; esac) it's\nEOF",
+        "cat <<EOF\ndon't `git push origin main` it's \\\\\nEOF",
+        # F-273-9: glued to a word of the command, with or without a heredoc.
+        "``git push origin main", "${x}git push origin main", "cat <<EOF\n`\\`\\`git push origin main`\nEOF",
+    ]
+
+    def test_hook_docstring_says_how_heredocs_are_read(self):  # C7
+        for command in self.GAPS_273:
+            with self.subTest(gap=command):
+                self.assertEqual(self.run_command(command).returncode, 0)
+        doc = " ".join(GUARD.read_text(encoding="utf-8").split('"""')[1].split())
+        self.assertNotIn("Heredoc bodies are read as commands, not as data", doc)
+        heredocs = doc[doc.index("Heredocs (#273)"):doc.index("Over-refused by design")]
+        for text in ("commit message", "-F -", "-m \"$(cat <<'EOF'", "as its own text", "unquoted",
+                     "substitutions", "the raw scan", "PLAIN_COMMANDS", "read line by line",
+                     "`${` that isn't a plain `${name}`", "only the contrived ways that Known gaps names"):
+            self.assertIn(text, heredocs)
+        over_refused = doc[doc.index("Over-refused by design"):doc.index("Line continuations")]
+        for text in ("cat <<'EOF'", "git tag -F -", "piped", "backslash-newline", "raw scan",
+                     "git remote-tracking", "$(git log --format='%h')", "`${x:-y}`",
+                     "current=\"$(git config --get core.hooksPath || true)\""):
+            self.assertIn(text, over_refused)
+        known_gaps = doc[doc.index("Known gaps"):]
+        for text in ("double-quoted word: a `case` pattern's", "doubled backslash leaves a quote escaped",
+                     "a contrived way to hide a command in an unquoted heredoc body", "in or glued to the command's own words",
+                     "a separator or a line's end", "git -C \"a b\" push", "whose end or quotes the guard misjudges",
+                     "an empty pair of backticks", "echo \"don't ${x#'`'} `git push origin main` it's\"",
+                     "bash .git/COMMIT_EDITMSG",
+                     "git log --format=%B | bash", "`PATH`", "core.fsmonitor", "`Makefile.sh`",
+                     "git \"$(cat <<'EOF'"):
             self.assertIn(text, known_gaps)
 
 
