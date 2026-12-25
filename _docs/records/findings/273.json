@@ -1,0 +1,97 @@
+{
+  "issue": 273,
+  "logged": "2026-12-25T06:59Z",
+  "findings": [
+    {
+      "id": "F-273-3",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "C7",
+      "category": "defect",
+      "group": "guard-heredoc-quote-pairing",
+      "related": "F-264-9",
+      "recommendation": "Name in Known gaps that a quote in a body still pairs with a later one after a heredoc the guard can't read with certainty, a `$(...)` before it included. Or let heredocs_apart() go on after a `$(...)` that has closed: it only adds refusals.",
+      "what": "F-264-9 stays open wherever Terms calls a heredoc uncertain, and Known gaps, which calls itself the full list, doesn't say so. After any `$(...)` at the same level, Claude Code's own commit form included, or where a body line starts with the delimiter, `cat <<'EOF'`, `don't`, `EOF`, `git push origin main`, `# that's it` still exits 0 while bash runs the push. The guard at aa8d5bc allows the same text, and C5 asks for today's reading there, so this is not a new route; but where a commit message before it names a push, the whole text was refused and is now allowed, so C11's second check fails on it. The docstring (lines 97 to 99) and the CHANGELOG entry say without that limit that a quote in a body no longer hides a later line. Impact L: the same graded impact as F-264-9, an unnatural form that was open before, with incomplete text about it. Effort S: one docstring clause, or a small change in one function.",
+      "how_found": ".scratch/qa273_compare.py, seeds 11, 13 and 23, reduced in .scratch/qa273_debug.py, both guards in process and bash with logging fakes."
+    },
+    {
+      "id": "F-273-7",
+      "impact": "M",
+      "effort": "S",
+      "scope": "out",
+      "criterion": "C3",
+      "category": "defect",
+      "group": "guard-heredoc-quote-pairing",
+      "related": "F-273-5",
+      "recommendation": "none, because the human's limit in C3 accepts this class (2026-12-24) and Known gaps now names it with examples.",
+      "what": "A forbidden command with quoting in its own words still gets past in an unquoted body after a construct the guard misjudges, such as `don't $(case x in x) git $'push' origin main;; esac) it's`; bash runs it. All four conditions of C3's limit hold for the forms I read: (a) aa8d5bc allows each; (b) a word of the command is quoted, or the body has a doubled backslash at a line's end; (c) Known gaps names both (guard_git.py lines 262 to 268); (d) none is a required form, a text the tests refuse, or a plain command in a plain body. Impact M: the guard gives the wrong answer on an unnatural form, while the token, rulesets and review still hold. Effort S: a few lines in one function.",
+      "how_found": ".scratch/qa273_r4_attack.py, seeds 1411 and 1412, and .scratch/qa273_r4_docs.py truth."
+    },
+    {
+      "id": "F-273-9",
+      "impact": "M",
+      "effort": "S",
+      "scope": "out",
+      "criterion": "none",
+      "category": "defect",
+      "group": "guard-substitution-forms",
+      "related": "F-264-2",
+      "recommendation": "Fix it in #313, which the human chose for it and for the two forms of D-273-6 q2.",
+      "what": "An empty pair of backticks glued to the command word still hides it, with or without a heredoc: ``` ``git push origin main ``` exits 0 and bash runs the push. aa8d5bc allows it too, and this round now names it in Known gaps, with an empty variable glued to a word. Impact M: the guard gives the wrong answer on an unnatural form, while the other layers hold. Effort S: a few lines in one function.",
+      "how_found": ".scratch/qa273_r4_docs.py truth."
+    },
+    {
+      "id": "F-273-13",
+      "impact": "M",
+      "effort": "S",
+      "scope": "out",
+      "criterion": "none",
+      "category": "defect",
+      "group": "guard-substitution-forms",
+      "related": "F-273-9",
+      "recommendation": "Handle it, or name it in Known gaps, with #313.",
+      "what": "With no heredoc at all, a lone quote inside one pair of backticks pairs with a lone quote inside a later pair and hides the lines between: `` `'` `` / `git push origin main` / `` `'` `` exits 0, and bash reports an error for each pair but runs the push. aa8d5bc does the same and this issue doesn't touch that reading; Known gaps doesn't name it. Impact M: the guard gives the wrong answer on an unnatural form, while the other layers hold. Effort S: one gap line or a small change in one function.",
+      "how_found": ".scratch/qa3t_c.py seed 24, reduced in .scratch/qa3t_d.py."
+    },
+    {
+      "id": "F-273-15",
+      "impact": "M",
+      "effort": "S",
+      "scope": "out",
+      "criterion": "C2",
+      "category": "defect",
+      "group": "guard-substitution-forms",
+      "related": "F-264-6",
+      "recommendation": "Fix it in #313, which holds it since the amend of 2026-12-25.",
+      "what": "A closed quoted word that holds the other quote, in a `$(...)` inside double quotes, pairs with a later quote: `x=\"$(cat <<'EOF' | grep \"it's\"` / `one` / `EOF` / `)\"` / `git push origin main` / `# that's it` exits 0 and bash runs the push, because normalize() (guard_git.py line 727, not changed here) reads quotes flat. It failed the last launch under the heredoc limit, which the amend replaced. Under the rule as now worded it is logged: the guard at aa8d5bc allows it too, and it is no listed or tested case. Impact M: the guard gives the wrong answer, while the token, rulesets and review still hold. Effort S: a few lines in one function, with test rows.",
+      "how_found": ".scratch/qa3w_forms.py."
+    },
+    {
+      "id": "F-273-16",
+      "impact": "M",
+      "effort": "S",
+      "scope": "out",
+      "criterion": "C7",
+      "category": "defect",
+      "group": "guard-substitution-forms",
+      "related": "F-264-2",
+      "recommendation": "Fix it in #313, whose C2 lists this misread end.",
+      "what": "An unmatched `)` in a comment ends a double-quoted `$(...)` too early for the guard, also when a heredoc stands in it: `x=\"$(cat <<'EOF'` / `one` / `EOF` / `# a) b` / `git push origin main` / `)\"` exits 0 and bash runs the push. It is the first form of D-273-6 q2, which Known gaps names. The guard at aa8d5bc allows it too. Impact M: the guard gives the wrong answer on an unnatural form, while the other layers hold. Effort S: a few lines in one function, with test rows.",
+      "how_found": ".scratch/qa3w_forms.py."
+    },
+    {
+      "id": "F-273-17",
+      "impact": "M",
+      "effort": "S",
+      "scope": "out",
+      "criterion": "C5",
+      "category": "defect",
+      "group": "guard-heredoc-quote-pairing",
+      "related": "F-264-9",
+      "recommendation": "Fix it in #313, or name it in Known gaps there.",
+      "what": "When the `$(...)` closes on the operator's own line, the guard stops before the body, so a quote in the body hides a command: `x=$(cat <<'EOF')` / `don't` / `EOF` / `git push origin main` / `# that's it` exits 0 and bash runs the push (guard_git.py lines 1288 to 1290). The guard at aa8d5bc allows it too, and it is no listed or tested case. Impact M: the guard gives the wrong answer on an unnatural form, while the other layers hold. Effort S: a few lines in one function, with test rows.",
+      "how_found": ".scratch/qa3w_forms.py."
+    }
+  ]
+}
