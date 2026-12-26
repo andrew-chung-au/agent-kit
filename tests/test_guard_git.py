@@ -1236,6 +1236,10 @@ class GuardGitTest(unittest.TestCase):
         ("$'\\x61' " * 40000 + "# 'x'", None),
         ("\\a" * 100000 + " # 'x'", None),
         ("$'" * 100001 + "\n\"git\" push", PUSH),
+        # F-286-1: one long word of escapes with a wide character, which only the unwrapping
+        # decodes, since the double quote never closes.
+        ("\"\n$'" + "\\101" * 80000 + "\U0001f600'", None),
+        ("\"\n$'" + "\\x41" * 80000 + "\U0001f600'", None),
     ]
 
     def test_the_raw_scan_runs_in_linear_time(self):

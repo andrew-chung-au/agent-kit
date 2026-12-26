@@ -684,7 +684,11 @@ def join_continuations(command: str, keep_comments: bool = False) -> str:
 
 ANSI_C_LETTERS = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n",
                   "r": "\r", "t": "\t", "v": "\v", "\\": "\\", "'": "'", '"': '"', "?": "?"}
-ANSI_C_NUMERIC = (("x", 16, 2), ("u", 16, 4), ("U", 16, 8))
+# The digits after `\` and after `\x`, `\u` or `\U`. They are matched in place: a copy of the
+# rest of the body for each escape takes quadratic time on one long word (F-286-1).
+ANSI_C_OCTAL = re.compile(r"[0-7]{1,3}")
+ANSI_C_HEX = {"x": re.compile(r"[0-9A-Fa-f]{1,2}"), "u": re.compile(r"[0-9A-Fa-f]{1,4}"),
+              "U": re.compile(r"[0-9A-Fa-f]{1,8}")}
 
 
 def decode_ansi_c(body: str) -> str:
@@ -709,17 +713,16 @@ def decode_ansi_c(body: str) -> str:
             i += 2
             continue
         if nxt in "01234567":
-            digits = re.match(r"[0-7]{1,3}", body[i + 1:]).group(0)
-            out.append(chr(int(digits, 8) & 0xFF))
-            i += 1 + len(digits)
+            digits = ANSI_C_OCTAL.match(body, i + 1)
+            out.append(chr(int(digits.group(0), 8) & 0xFF))
+            i = digits.end()
             continue
-        numeric = next((spec for spec in ANSI_C_NUMERIC if spec[0] == nxt), None)
-        if numeric:
-            match = re.match(r"[0-9A-Fa-f]{1,%d}" % numeric[2], body[i + 2:])
-            if match:
-                value = int(match.group(0), numeric[1])
+        if nxt in ANSI_C_HEX:
+            digits = ANSI_C_HEX[nxt].match(body, i + 2)
+            if digits:
+                value = int(digits.group(0), 16)
                 out.append(chr(value) if value <= 0x10FFFF else chr(0xFFFD))
-                i += 2 + len(match.group(0))
+                i = digits.end()
                 continue
         if nxt == "c" and i + 2 < length:
             out.append(chr(ord(body[i + 2]) & 0x1F))
@@ -2007,9 +2010,10 @@ def raw_scan(command: str, whole: str | None = None) -> None:
     # An unclosed quote (an apostrophe in a heredoc body) stops the join, so the scan
     # also reads the text with every backslash-newline removed (F-266-1). It only refuses.
     stripped = command.replace("\\\n", "")
-    texts = [command, stripped]
+    # Without one the two are the same text, read once.
+    texts = list(dict.fromkeys((command, stripped)))
     # The unwrapped words are more texts, never in place of the ones above (#286).
-    texts += [text for text in (raw_unwrapped(command), raw_unwrapped(stripped)) if text not in texts]
+    texts += [text for text in map(raw_unwrapped, texts) if text not in texts]
     for original in list(texts):
         # The names in lower case are one more text, not a change to the last one, so the
         # scan still refuses all it refused before (#283).
