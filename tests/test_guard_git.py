@@ -1238,6 +1238,11 @@ class GuardGitTest(unittest.TestCase):
         ("git-" * 30000 + " # 'x'", None),
         ("GIT-X.exe Git remote " * 3000 + "# 'x'\nGIT remote-https origin x",
          "Don't run a git remote helper"),
+        # #310 C6: `git for-each-repo` and an in-command help.autocorrect.
+        ("git for-each-ref " * 3000 + "# 'x'\ngit for-each-repo --config=kit.r status",
+         "Don't run git for-each-repo"),
+        ("git -c help.format=man " * 3000 + "# 'x'\ngit -c help.autocorrect=1 pus",
+         "Don't set help.autocorrect in the command"),
     ]
 
     def test_the_raw_scan_runs_in_linear_time(self):
@@ -1274,6 +1279,10 @@ class GuardGitTest(unittest.TestCase):
         ("git config --remove-section foo " * 8000, None),
         ("git config --remove-section foo " * 8000 + "git config --remove-section core",
          "or remove `core`"),
+        # #310 C6: `git for-each-repo` and an in-command help.autocorrect.
+        ("git -c help.format=man for-each-ref " * 8000 + "git for-each-repo --config=kit.r status",
+         "Don't run git for-each-repo"),
+        ("git -C . " * 8000 + "-c help.autocorrect=1 pus", "Don't set help.autocorrect in the command"),
         # #273 C9: the heredoc readers, at every level, with each body read once.
         ("cat <<E\n" * 5000, None),
         ("cat <<E\n" * 5000 + "git push origin main", PUSH),
@@ -2207,6 +2216,114 @@ class GuardGitTest(unittest.TestCase):
                      "git log --format=%B | bash", "`PATH`", "core.fsmonitor", "`Makefile.sh`",
                      "git \"$(cat <<'EOF'"):
             self.assertIn(text, known_gaps)
+
+    # Issue #310: git runs another git command that the guard doesn't see, through
+    # `git for-each-repo` or an in-command help.autocorrect. No form below runs in git here;
+    # each is only text for the guard.
+
+    FOR_EACH_REPO = "Don't run git for-each-repo"
+    AUTOCORRECT = "Don't set help.autocorrect in the command"
+
+    FOR_EACH_REPO_REFUSED = [  # C1
+        *(f"{form} {command}" for form, command in itertools.product(
+            ("git -c kit.r=. for-each-repo --config=kit.r", "git for-each-repo --config kit.r",
+             "git for-each-repo --config=kit.r --"),
+            ("push origin main", "add -A", "commit -am x", "config core.hooksPath /x", "status"))),
+        "git for-each-repo -h", "git-for-each-repo --config=kit.r push origin main",
+        "/usr/lib/git-core/git-for-each-repo --config=kit.r push origin main",
+        "time git -C . for-each-repo --config=kit.r push origin main",
+        "GIT for-each-repo --config=kit.r push origin main",
+        "git FOR-EACH-REPO --config=kit.r push origin main",
+        "git-for-each-repo.exe --config=kit.r push origin main",
+        "git for-each-repo>log --config=kit.r push origin main",
+        "git config kit.r . && git for-each-repo --config=kit.r push origin main",
+    ]
+
+    def test_git_for_each_repo_is_refused(self):
+        self.checkout("claude/x")
+        for command in self.FOR_EACH_REPO_REFUSED:
+            self.assert_refused_both_ways(command, self.FOR_EACH_REPO)
+        # The raw scan has refused this text since #281, as an alias.
+        command = "git for-each-repo --config=kit.r -- -c alias.p=push p"
+        self.assert_refused(command, message=self.FOR_EACH_REPO)
+        self.assert_refused(command + self.UNPARSEABLE)
+        # The push opt-in covers only the plain `git push`.
+        self.assert_refused("git for-each-repo --config=kit.r push origin claude/x", BOTH,
+                            message=self.FOR_EACH_REPO)
+        self.assert_allowed("git push origin claude/x", BOTH)
+
+    AUTOCORRECT_REFUSED = [  # C2: whatever the value
+        "git -c help.autocorrect=immediate pus origin main", "git -c help.autoCorrect=1 pus origin main",
+        "git -chelp.autocorrect=immediate pus origin main",
+        "git -C . -c help.autocorrect=immediate pus origin main",
+        "git --config-env=help.autocorrect=X pus origin main",
+        "git --config-env help.autocorrect=X pus origin main",
+        "/usr/bin/GIT -c help.autocorrect=immediate pus origin main",
+        "git -c help.autocorrect=never status",
+        # A quoted entry, and one after another setting.
+        "git -c 'help.autocorrect=1' pus origin main",
+        "git -c user.name=x -c help.autocorrect=1 pus origin main",
+    ]
+
+    def test_an_in_command_autocorrect_is_refused(self):
+        self.checkout("issue-12-x")
+        for command in self.AUTOCORRECT_REFUSED:
+            self.assert_refused_both_ways(command, self.AUTOCORRECT)
+
+    ALLOWED_310 = [  # C3
+        "git for-each-ref --format='%(refname)' refs/heads", "git maintenance run --auto",
+        "git grep for-each-repo", "git log --grep for-each-repo", "git commit -m 'Refuse git for-each-repo'",
+        "git commit -m 'Refuse git -c help.autocorrect=1'", "git config --get help.autocorrect",
+        "git submodule foreach 'git status'", "git lfs ls-files",
+        FORM_1 % "Refuse git for-each-repo", FORM_2 % "Refuse git -c help.autocorrect=1 pus",
+    ]
+    ALLOWED_310_BOTH_WAYS = [
+        "git for-each-ref", "git help for-each-repo", "git maintenance start",
+        "git -c help.format=man status",
+    ]
+
+    def test_ordinary_commands_stay_allowed_310(self):
+        self.checkout("issue-12-x")
+        for command in (*self.ALLOWED_310, *self.ALLOWED_310_BOTH_WAYS,
+                        *(command + self.UNPARSEABLE for command in self.ALLOWED_310_BOTH_WAYS)):
+            with self.subTest(command=command):
+                self.assert_allowed(command)
+
+    OVER_REFUSED_310 = [  # C4: failing closed; the docstring's over-refused paragraph names them
+        ("git for-each-repo --config=k status", FOR_EACH_REPO),
+        ("git -c help.autocorrect=never status", AUTOCORRECT), ("man git-for-each-repo", FOR_EACH_REPO),
+        ("rg git for-each-repo", FOR_EACH_REPO),
+        ("ls /usr/lib/git-core/git-for-each-repo", FOR_EACH_REPO),
+        ("git commit -m 'Refuse git for-each-repo here' # see \"notes\"", FOR_EACH_REPO),
+    ]
+    GAPS_310 = [  # C5: named in Known gaps, still allowed
+        "git rebase --exec 'git push origin main' main", "git submodule foreach 'git push origin main'",
+        "git -c core.sshCommand='git push origin main' fetch", "git config help.autocorrect immediate",
+        "git config help.autocorrect immediate; git pus origin main", "git lfs push origin main",
+    ]
+
+    def test_310_refusals_over_refusals_and_gaps_are_documented(self):
+        self.checkout("issue-12-x")
+        for command, message in self.OVER_REFUSED_310:
+            with self.subTest(command=command):
+                self.assert_refused(command, message=message)
+        for command in self.GAPS_310:
+            with self.subTest(gap=command):
+                self.assert_allowed(command)
+        doc = " ".join(GUARD.read_text(encoding="utf-8").split('"""')[1].split())
+        over_refused = doc[doc.index("Over-refused by design"):doc.index("Line continuations")]
+        parts = (
+            (doc[:doc.index("Finding the command")], ("for-each-repo", "help.autocorrect")),
+            (over_refused, [command for command, _ in self.OVER_REFUSED_310]),
+            (doc[doc.index("raw scan still blocks"):doc.index("Agent push")],
+             ("git for-each-repo", "help.autocorrect")),
+            (doc[doc.index("Known gaps (documented"):],
+             ("--exec", "submodule foreach", "core.sshCommand", "help.autocorrect", "git lfs push")),
+        )
+        for part, texts in parts:
+            for text in texts:
+                with self.subTest(part=part[:30], text=text):
+                    self.assertIn(text, part)
 
 
 if __name__ == "__main__":
