@@ -1,0 +1,19 @@
+{
+  "issue": 310,
+  "logged": "2026-12-26T04:13Z",
+  "findings": [
+    {
+      "id": "F-310-1",
+      "impact": "L",
+      "effort": "S",
+      "scope": "out",
+      "criterion": "C4",
+      "category": "defect",
+      "group": "guard-over-refusal-list",
+      "related": "F-283-5",
+      "recommendation": "Name the class in the docstring's over-refused paragraph with #286: the raw scan reads `-c` or `--config-env` before the setting's name as git's, whatever the program.",
+      "what": "Repeated from the first launch; I agree with it. Where the raw scan runs, `grep -c help.autocorrect notes.txt` is newly refused (agent-kit/claude-code/hooks/guard_git.py line 479), and the over-refused paragraph doesn't name that class. It fails closed, and C4 says to log it with `Scope: out`; the alias pattern does the same. Impact L: a harmless read is refused only beside text that can't be parsed or a comment holding a quote, and the message still says why. Effort S: a few words in one docstring.",
+      "how_found": ".scratch/qa310b_cases.py: alone the text is allowed by both guards; with an unclosed quote on the next line the old guard allows it and the new one refuses it."
+    }
+  ]
+}
