@@ -39,6 +39,12 @@ Blocks, with the reason and the allowed alternative:
 - a git alias defined in the command, whatever it runs (#281, D-281-1): `git -c alias.<name>=...`,
   `git -calias.<name>=...`, `git --config-env alias.<name>=...` and
   `git --config-env=alias.<name>=...`, in any case, also after other global options
+- `help.autocorrect` set in the command in any of those forms, whatever its value: git then
+  runs a misspelled subcommand as the one it guesses, so
+  `git -c help.autocorrect=immediate pus origin main` pushes (#310, D-310-2)
+- `git for-each-repo`, whatever follows it: it runs the git command given to it in every
+  repository a config key lists (`git for-each-repo --config=<key> push origin main`; #310,
+  D-310-1)
 
 Finding the command (#264): in each simple command, the checks start from every word
 whose last path part is `git` or `gh`, not only from the first word, so a keyword or
@@ -134,7 +140,12 @@ commands that says `git remote-tracking` (#283); the names in another case, such
 `echo GIT push`, or a commit message naming `GIT push` where the raw scan reads it (#283); a
 word `core` after a `git config` section action that leaves the repository's core section
 alone, such as a scratch file's own section (`git config --file x --remove-section core`) or
-a comment (`git config --remove-section foo # not core`) (#283); a heredoc body
+a comment (`git config --remove-section foo # not core`) (#283); any harmless use of
+`git for-each-repo` or an in-command help.autocorrect (`git for-each-repo --config=k status`,
+`git -c help.autocorrect=never status`), a plain-argument mention of one (`man git-for-each-repo`,
+`rg git for-each-repo`, `ls /usr/lib/git-core/git-for-each-repo`), and a quoted message naming one
+where the raw scan reads it (`git commit -m 'Refuse git for-each-repo here' # see "notes"`)
+(#310); a heredoc body
 line naming one, unless git reads the body as its commit message in one of the two forms
 above (#273): a body of any other command (`cat <<'EOF'`, `bash <<'EOF'`, `git tag -F -`), a
 message whose commit is piped or redirected (`2>&1` included), stands in a subshell or a
@@ -178,7 +189,8 @@ message. `claude-code/settings.json` registers the hook as
 `python3 .../guard_git.py || exit 2`, so a crash blocks instead of letting the command run.
 When the command cannot be parsed, a raw scan still blocks the high-risk patterns (`git
 push`, `git send-pack`, `git http-push`, `git subtree` then `push`, `git remote-<name>`, a
-git alias defined in the command (`-c alias.`, `--config-env alias.`), `gh pr merge`, a
+git alias defined in the command (`-c alias.`, `--config-env alias.`), help.autocorrect set
+in it (`-c help.autocorrect`, `--config-env help.autocorrect`), `git for-each-repo`, `gh pr merge`, a
 `gh api` `/merge` path, `--no-ver`, `git commit -n` alone or in a short cluster where `n`
 comes before any letter that takes a value, `core.hooksPath`, `git config` with a section
 action then `core`, broad `git add`, `.env`), with or without a path (`/usr/bin/git`) or a
@@ -223,10 +235,15 @@ against habits, not a security boundary.
 
 Known gaps (documented, not fixed; this docstring is the full list): commands in a
 string a shell runs later (`bash -c "git push"`, `sh -c`, `eval`, `env -S "..."`,
-`ssh host "..."`); scripts and shell functions defined elsewhere, and git aliases
+`ssh host "..."`), and a command given as one string to git's own options and settings
+(`git rebase --exec '...'`, `git submodule foreach '...'`, `git -c core.sshCommand='...' fetch`)
+(#310); `git lfs push`, which uploads file contents and moves no branch (F-283-3, D-310-3);
+scripts and shell functions defined elsewhere, and git aliases
 defined outside the command, as in a git config file, including one `git config` sets
 earlier or in the same command (`git config alias.p push; git p origin main`; only a
-`-c alias.*` or `--config-env alias.*` definition is refused, #281); a symlink, hard link
+`-c alias.*` or `--config-env alias.*` definition is refused, #281); help.autocorrect set
+outside the command, or by `git config` in it (`git config help.autocorrect immediate; git pus
+origin main`; #310); a symlink, hard link
 or copy of git or gh under another basename (`ln -s /usr/bin/git .scratch/g; .scratch/g push
 origin main`), and `.exe` on a subcommand after `git` (`git http-push.exe`; not tried on
 Windows) (#283); a variable holding
@@ -337,6 +354,11 @@ HOOKS_PATH_REFUSED = "Don't change core.hooksPath: it switches off the kit's git
 BROAD_ADD_REFUSED = "Stage explicit paths only (git add path/to/file), never everything at once."
 ALIAS_REFUSED = ("Don't define a git alias in the command (git -c alias.<name>=... or "
                  "--config-env alias.<name>=...); run the git command itself, or ask the human.")
+AUTOCORRECT_REFUSED = ("Don't set help.autocorrect in the command (git -c help.autocorrect=... or "
+                       "--config-env help.autocorrect=...): git then runs a misspelled subcommand as the one "
+                       "it guesses. Spell the subcommand, or ask the human.")
+FOR_EACH_REPO_REFUSED = ("Don't run git for-each-repo: it runs a git command, such as a push, in every "
+                         "repository a config key lists. Run the git command itself, or ask the human.")
 REMOTE_HELPER_REFUSED = ("Don't run a git remote helper (git remote-<name>, git-remote-<name>) directly: it can "
                          "push, or run a command its URL names. Use git fetch or git ls-remote, or ask the "
                          "human.")
@@ -453,6 +475,9 @@ RAW_RISK = (
     # without a space or a quote after `-c`, and `--config-env` with `=` or a space.
     (re.compile(r"(?<![^\s;&|()<>`'\"])(?:-c[ \t]*|--config-env(?:=|[ \t]+))['\"]?(?i:alias\.)"),
      ALIAS_REFUSED),
+    # help.autocorrect set in the command, found as an alias is (#310 C2).
+    (re.compile(r"(?<![^\s;&|()<>`'\"])(?:-c[ \t]*|--config-env(?:=|[ \t]+))['\"]?(?i:help\.autocorrect)"),
+     AUTOCORRECT_REFUSED),
     # `<` and `>` count as word breaks too, so a redirection glued to `pr` or `merge` matches.
     (InOrder(RAW_START + r"gh(?=[\s<>])", r"(?<=[\s<>&])pr(?=[\s<>])",
              r"(?<=[\s<>&])merge(?=[\s;&|()<>`]|$)", flags=re.IGNORECASE),
@@ -466,6 +491,8 @@ RAW_RISK = (
     # core section (#283 C1, C2, C10).
     (InOneCommand(*RAW_SUBTREE_PUSH), PUSH_REFUSED),
     (re.compile(RAW_START + r"git[ \t]+remote-[^\s;&|()<>`]", re.IGNORECASE), REMOTE_HELPER_REFUSED),
+    # `git for-each-repo`, whatever follows it (#310 C1).
+    (re.compile(RAW_START + r"git[ \t]+for-each-repo(?=[\s;&|()<>`]|$)", re.IGNORECASE), FOR_EACH_REPO_REFUSED),
     (InOneCommand(*RAW_CORE_SECTION), CORE_SECTION_REFUSED),
     (re.compile(r"core\.hookspath", re.IGNORECASE), HOOKS_PATH_REFUSED),
     (re.compile(RAW_START + r"git\s+add\s+(?:\.|-A(?=[\s;&|()<>`]|$)|-u(?=[\s;&|()<>`]|$)|"
@@ -1793,6 +1820,8 @@ class CommandTails:
     - hooks_path[k]: the git global options from k set core.hooksPath (hooks_path_step()).
     - alias[k]: the git global options from k define a git alias (`alias.<name>`, in any
       case; global_config_step()), refused whatever it runs (#281, D-281-1).
+    - autocorrect[k]: the git global options from k set help.autocorrect, in any case,
+      refused whatever its value (#310, D-310-2).
     - subcommand[k]: where the git subcommand is after the global options from k, a global
       option in GIT_GLOBAL_OPTS_WITH_VALUE taking the next word (len(tokens) if none).
     - flags[k]: the FLAG_ bits of the flags from k. The word after a message or file option
@@ -1823,6 +1852,7 @@ class CommandTails:
         self.merge_word = [False] * (n + 2)
         self.hooks_path = [False] * (n + 2)
         self.alias = [False] * (n + 2)
+        self.autocorrect = [False] * (n + 2)
         self.subcommand = [n] * (n + 2)
         self.flags = [0] * (n + 2)
         self.hooks_key = [False] * (n + 2)
@@ -1847,6 +1877,8 @@ class CommandTails:
             self.hooks_path[k] = (entry.startswith("core.hookspath")
                                   or (j is not None and self.hooks_path[j]))
             self.alias[k] = entry.startswith("alias.") or (j is not None and self.alias[j])
+            self.autocorrect[k] = (entry.startswith("help.autocorrect")
+                                   or (j is not None and self.autocorrect[j]))
             if word.startswith("-"):
                 self.subcommand[k] = self.subcommand[k + 2 if word in GIT_GLOBAL_OPTS_WITH_VALUE else k + 1]
             else:
@@ -1873,6 +1905,8 @@ class CommandTails:
         sub = sub.lower()
         if sub.startswith("remote-"):
             return REMOTE_HELPER_REFUSED
+        if sub == "for-each-repo":
+            return FOR_EACH_REPO_REFUSED
         if sub == "subtree" and self.push_word[k]:
             return push_refused_reason()
         if sub == "config" and self.core_section[k]:
@@ -1903,6 +1937,8 @@ class CommandTails:
             return None
         if self.alias[start + 1]:
             return ALIAS_REFUSED
+        if self.autocorrect[start + 1]:
+            return AUTOCORRECT_REFUSED
         sub = self.subcommand[start + 1]
         if sub >= n:
             return None
