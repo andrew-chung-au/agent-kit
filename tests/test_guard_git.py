@@ -1160,11 +1160,7 @@ class GuardGitTest(unittest.TestCase):
         ("git commit --no-verify -m x", NO_VERIFY), ("git add -A", BROAD_ADD),
         ("git commit -n -m x", NO_VERIFY), ("git -c core.hooksPath=/x commit -m x", HOOKS_PATH),
     ]
-    # The raw scan reads quoting literally, so these stay a documented known gap (D-264-10).
-    COMMENT_QUOTE_GAP = [
-        '"git" push origin main', "git $'push' origin main", 'gh pr "merge" 5',
-        "git commit --no-v''erify -m x", 'git add "-A"',
-    ]
+    # The forms with a quoted word are in UNWRAPPED_REFUSED (#286).
     COMMENT_QUOTE_ALLOWED = [
         "git status # it's fine", "make verify BASE=$(git merge-base HEAD main) # don't worry",
         'git commit -m "$(cat .scratch/msg.txt)"', 'git commit -m "$(cat .scratch/msg.txt)" # it\'s done',
@@ -1194,10 +1190,6 @@ class GuardGitTest(unittest.TestCase):
                                     message=self.MERGE)
         double = '[[ x =~( #"\n") ]]; x=1 #"\n[[ x =~( #"\n") ]]\ngit push origin main\n#"'
         self.assert_refused(double, message=self.PUSH)
-        for command in self.COMMENT_QUOTE_GAP:
-            for text in (self.comment_quotes_swallow(command), self.comment_quotes_two_lines(command)):
-                with self.subTest(gap=text):
-                    self.assertEqual(self.run_command(text).returncode, 0)
         for command in self.COMMENT_QUOTE_ALLOWED:
             with self.subTest(command=command):
                 self.assert_allowed(command)
@@ -1209,10 +1201,6 @@ class GuardGitTest(unittest.TestCase):
         for text in ("D-264-10", 'git commit -m "Fix --no-verify docs" # see "notes"',
                      "git config --get core.hooksPath # the 'value'"):
             self.assertIn(text, over_refused)
-        known_gaps = doc[doc.index("Known gaps"):]
-        for text in ("F-264-12", "D-264-10", '"git" push origin main', "git $'push' origin main",
-                     'gh pr "merge" 5', "--no-v''erify", 'git add "-A"'):
-            self.assertIn(text, known_gaps)
 
     # #264 fix 6: the raw scan's multi-word patterns took cubic or quadratic time, and a
     # hook that runs past the tool's hook timeout may let the command through. Each large
@@ -1243,6 +1231,11 @@ class GuardGitTest(unittest.TestCase):
          "Don't run git for-each-repo"),
         ("git -c help.format=man " * 3000 + "# 'x'\ngit -c help.autocorrect=1 pus",
          "Don't set help.autocorrect in the command"),
+        # #286 C7: quoted and escaped words, unwrapped.
+        ("\"gh\" pr view 5 # 'x'\n" * 3000, None),
+        ("$'\\x61' " * 40000 + "# 'x'", None),
+        ("\\a" * 100000 + " # 'x'", None),
+        ("$'" * 100001 + "\n\"git\" push", PUSH),
     ]
 
     def test_the_raw_scan_runs_in_linear_time(self):
@@ -2184,7 +2177,7 @@ class GuardGitTest(unittest.TestCase):
         # C3's limit (F-273-7): contrived ways to hide a command in an unquoted body, open before #273.
         *(f"cat <<EOF\ndon't $(case x in x) {command};; esac) it's\nEOF" for command in (
             "git -C \"a\nb\" push origin main", "git -C \"a b\" push origin main", "git -C \"a;b\" push origin main",
-            "git $'push' origin main", "git $\"push\" origin main", "git -C a\\;b push origin main")),
+            "git -C a\\;b push origin main")),
         "cat <<EOF\ndon't $(case x in x) echo '\n'; git -C \"\" push origin main;; esac) it's\nEOF",
         "cat <<EOF\ndon't `git push origin main` it's \\\\\nEOF",
         # F-273-9: glued to a word of the command, with or without a heredoc.
@@ -2324,6 +2317,104 @@ class GuardGitTest(unittest.TestCase):
             for text in texts:
                 with self.subTest(part=part[:30], text=text):
                     self.assertIn(text, part)
+
+    # Issue #286: the raw scan also reads the text with quoted and escaped single words
+    # unwrapped. No form below runs in git here; each is only text for the guard.
+
+    COMMIT_N = "Never skip git hooks (git commit -n)"
+    ENV_FILE = "don't open, print or copy `.env` files"
+
+    UNWRAPPED_REFUSED = [  # C1: the first five are F-264-12's
+        ('"git" push origin main', PUSH), ("git $'push' origin main", PUSH), ('gh pr "merge" 5', MERGE),
+        ("git commit --no-v''erify -m x", "Never skip git hooks (--no-verify)"), ('git add "-A"', BROAD_ADD),
+        ("'git' push origin main", PUSH), ('git pu"s"h origin main', PUSH), ('git $"push" origin main', PUSH),
+        ("git $'\\x70ush' origin main", PUSH), ("git pu\\sh origin main", PUSH), ("\\git push origin main", PUSH),
+        ('"/usr/bin/git" push origin main', PUSH), ('"git-push" origin main', PUSH),
+        ("'GIT' push origin main", PUSH), ('git "-C" . "push" origin main', PUSH),
+        ("gh 'pr' merge 5", MERGE), ('gh "api" -X PUT repos/o/r/pulls/5/merge', MERGE),
+        ('gh api -X PUT repos/o/r/pulls/5/"merge"', MERGE), ('git commit "-n" -m x', COMMIT_N),
+        ("git 'commit' -n -m x", COMMIT_N), ("git -c core.hooks'Path'=/x status", "Don't change core.hooksPath"),
+        ('git "-c" alias.p=push p', ALIAS), ('git "-c" help.autocorrect=1 pus', AUTOCORRECT),
+        ('git "for-each-repo" --config=k status', FOR_EACH_REPO), ('git "remote-https" o u', HELPER),
+        ("git add '.'", BROAD_ADD), ("git add --'all'", BROAD_ADD), ("cat .e'nv'", ENV_FILE),
+    ]
+
+    def test_quoted_and_escaped_words_are_read_in_the_raw_scan(self):
+        self.checkout("issue-12-x")
+        for command, message in self.UNWRAPPED_REFUSED:
+            for text in (self.comment_quotes_swallow(command), self.comment_quotes_two_lines(command),
+                         command + self.UNPARSEABLE):
+                with self.subTest(command=text):
+                    self.assertIn("could not be parsed", self.assert_refused(text, message=message).stderr)
+            with self.subTest(command=command, check="parsed"):
+                self.assertNotIn("could not be parsed", self.assert_refused(command, message=message).stderr)
+        # A line continuation inside the quotes.
+        self.assert_refused(self.comment_quotes_swallow('git "pu\\\nsh" origin main'), message=self.PUSH)
+        # C6: two of #273's gaps, in an unquoted heredoc body, are closed too.
+        for word in ("$'push'", '$"push"'):
+            with self.subTest(heredoc=word):
+                self.assert_refused(f"cat <<EOF\ndon't $(case x in x) git {word} origin main;; esac) it's\nEOF",
+                                    message=self.PUSH)
+
+    UNWRAPPED_ALLOWED = [  # C2
+        'git "status"', "git 'log' --oneline", "git $'status'", 'gh pr "view" 5', 'git add "a.py"',
+        'git -C "." status', 'cat ".env.example"', "git stash 'push'", "git commit -m \"Say 'push' once\"",
+        'git commit -m "git push docs"', 'grep "git push" README.md', "rg 'gh pr merge' docs",
+        "git log --format='%h' -5", "echo 'push it'",
+    ]
+
+    def test_ordinary_quoting_stays_allowed_286(self):
+        self.checkout("issue-12-x")
+        for command in self.UNWRAPPED_ALLOWED:
+            for text in (self.comment_quotes_swallow(command), self.comment_quotes_two_lines(command),
+                         command + self.UNPARSEABLE, command + ' # see "notes"', command):
+                with self.subTest(command=text):
+                    self.assert_allowed(text)
+
+    OVER_REFUSED_286 = [  # C3: failing closed; the docstring's over-refused paragraph names them
+        ('gh pr view 5 # the "merge" button', MERGE), ('git add ".github/a.yml" # the "new" file', BROAD_ADD),
+        ("git commit -m \"Name the '-n' flag\" # see \"notes\"", COMMIT_N),
+        # Refused before #286 too, but not named (F-283-5, F-310-1).
+        ("git commit -m 'Move the subtree docs before the push' # see \"notes\"", PUSH),
+        ("git commit -m 'Let config --remove-section drop core' # see \"notes\"",
+         "Don't rename a git config section"),
+        ("grep -c help.autocorrect notes.txt # see \"notes\"", AUTOCORRECT),
+    ]
+    GAPS_286_RAW = [  # C4: named in Known gaps, still allowed where only the raw scan reads them
+        'git -C "a b" push origin main', "git 2>&1 push origin main", "git config 2>&1 --remove-section core",
+    ]
+    GAPS_286_PARSED = ["git config --rename-section $(echo foo) core", "git add $(echo f) -A"]
+
+    def test_286_over_refusals_and_gaps_are_documented(self):
+        self.checkout("issue-12-x")
+        for command, message in self.OVER_REFUSED_286:
+            with self.subTest(command=command):
+                self.assert_refused(command, message=message)
+        for command in (*(command + self.UNPARSEABLE for command in self.GAPS_286_RAW), *self.GAPS_286_PARSED):
+            with self.subTest(gap=command):
+                self.assert_allowed(command)
+        doc = " ".join(GUARD.read_text(encoding="utf-8").split('"""')[1].split())
+        known_gaps = doc[doc.index("Known gaps (documented"):]
+        parts = (
+            (doc[doc.index("Over-refused by design"):doc.index("Line continuations")],
+             ("if its quoted words had no quotes and its backslashes were gone",
+              "`subtree` then `push`, or `config`, a section action, then `core`, anywhere after a `git` word",
+              "`-c` or `--config-env` before `alias.` or `help.autocorrect` in any program's command",
+              *(command for command, _ in self.OVER_REFUSED_286))),
+            (doc[doc.index("raw scan still blocks"):doc.index("Agent push")],
+             ("quoted and escaped single words unwrapped", "$'...'", "no blank, separator or other quote",
+              "a backslash before a letter, digit, `-`, `.` or `/`", '"git" push')),
+            (known_gaps, ("a quoted word that holds a blank or a separator", "a redirection between the words",
+                          "an unquoted `$(...)` as an argument", *self.GAPS_286_RAW, *self.GAPS_286_PARSED)),
+        )
+        for part, texts in parts:
+            for text in texts:
+                with self.subTest(part=part[:30], text=text):
+                    self.assertIn(text, part)
+        for text in ("F-264-12", '"git" push origin main', "$'push'", '$"push"', '$"..."', 'gh pr "merge" 5',
+                     "--no-v''erify", 'git add "-A"'):
+            with self.subTest(closed=text):
+                self.assertNotIn(text, known_gaps)
 
 
 if __name__ == "__main__":

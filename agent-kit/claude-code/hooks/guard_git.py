@@ -172,8 +172,18 @@ whose quotes do close (`# a "quoted" note`), the whole command gets the raw scan
 (D-264-10), so a forbidden command or option named anywhere in it, even in quotes or in a
 heredoc body, is refused, such as `git commit -m "Fix --no-verify docs" # see "notes"`,
 or `git config --get core.hooksPath # the 'value'`. A comment that names none
-stays allowed, apostrophes included. Quote the words, or write the message to a file and
-use `git commit -F <file>`.
+stays allowed, apostrophes included. Where the raw scan runs, these are refused too:
+a text it would refuse if its quoted words had no quotes and its backslashes were gone (#286),
+such as `gh pr view 5 # the "merge" button`, `git add ".github/a.yml" # the "new" file` or
+`git commit -m "Name the '-n' flag" # see "notes"`; the words
+`subtree` then `push`, or `config`, a section action, then `core`, anywhere after a `git` word
+in one command, even in a message (F-283-5), such as
+`git commit -m 'Move the subtree docs before the push' # see "notes"` or
+`git commit -m 'Let config --remove-section drop core' # see "notes"`; and
+`-c` or `--config-env` before `alias.` or `help.autocorrect` in any program's command
+(F-310-1), such as `grep -c help.autocorrect notes.txt # see "notes"`. Quote the words (where
+the raw scan runs, that rarely helps: drop the comment's quotes), or write the message to a
+file and use `git commit -F <file>`.
 
 Line continuations (#266): a backslash-newline outside single quotes and comments is
 joined before any check, as bash does, so every check (the parsed ones and the raw scan)
@@ -197,7 +207,11 @@ action then `core`, broad `git add`, `.env`), with or without a path (`/usr/bin/
 backtick before `git` or `gh`. It also reads the text with `git-<sub>` as `git <sub>`
 and with git's global options after a `git` word removed (#281), so
 `/usr/lib/git-core/git-push` and `git --attr-source HEAD push` match, and once more with
-`git`, `gh` and `git-<sub>` in lower case and without `.exe` (#283). The raw scan can't
+`git`, `gh` and `git-<sub>` in lower case and without `.exe` (#283). It reads all of these
+again with quoted and escaped single words unwrapped (#286, D-286-1): `$'...'` is decoded,
+a pair of quotes around text with no blank, separator or other quote is dropped, and so is
+a backslash before a letter, digit, `-`, `.` or `/`. So `"git" push`, `git $'push'` and
+`git pu\\sh` match there, while a quoted phrase such as `"git push"` keeps its quotes. The raw scan can't
 trust quotes, so it also refuses a message naming such a flag, such as
 `git commit -m 'fix -n handling'`. It reads the joined text and also the text with every
 backslash-newline removed, since a quote that never closes (an apostrophe in a heredoc
@@ -260,13 +274,12 @@ or `git -c` command (D-280-1): `git config include.path <file>` (or
 `git -c include.path=<file>`) with a file another command wrote that sets it,
 `.git/config` edited with a file tool, and `git config --edit` (`-e`, or git 2.46's
 `git config edit`) with an editor given in the command that writes it (`GIT_EDITOR=...`,
-`git -c core.editor=...`; #283, F-280-1); in the raw scan of a command that can't be
-parsed, quoting read literally (`git $'push'` is not
-decoded there); so the F-264-12 forms whose forbidden word is quoted (D-264-10): when a
-quote in a real comment pairs with a later quote in every reading, the lines between get
-only that raw scan, so `"git" push origin main`, `git $'push' origin main`,
-`gh pr "merge" 5`, `git commit --no-v''erify` and `git add "-A"` there get past, whether
-every reading parses or the no-drop reading can't; a commit message run later
+`git -c core.editor=...`; #283, F-280-1); where only the raw scan reads a command, a quoted
+word that holds a blank or a separator, or another quote, which keeps its quotes there
+(`git -C "a b" push origin main`; #286), and a redirection between the words
+(`git 2>&1 push origin main`, `git config 2>&1 --remove-section core`; F-283-2); in the parsed
+check, an unquoted `$(...)` as an argument, which ends the words tied to `git`
+(`git config --rename-section $(echo foo) core`, `git add $(echo f) -A`; F-283-2); a commit message run later
 (`bash .git/COMMIT_EDITMSG`, `git log --format=%B | bash`), whether it came from a heredoc
 or from `-m` (#273); `git` or `cat` replaced outside the command (a folder on `PATH`, an
 alias or function set earlier), and git's configuration set outside it, by the project's own
@@ -279,8 +292,8 @@ with certainty, such as any after a `$(...)` or one with a body line that starts
 delimiter (F-264-9's form, F-273-3); a contrived way to hide a command in an unquoted heredoc
 body, where bash and the guard read something differently (F-273-7): quoting, a backslash, a `$`
 or a backtick in or glued to the command's own words, such as a quoted word that is empty or holds
-a blank, a separator or a line's end, `$'...'`, `$"..."` or `a\\;b` (`git -C "a b" push origin main`
-or `git $'push' origin main` in `don't $(case x in x) ...;; esac) it's`), or something elsewhere in
+a blank, a separator or a line's end, or `a\\;b` (`git -C "a b" push origin main`
+in `don't $(case x in x) ...;; esac) it's`), or something elsewhere in
 the body whose end or quotes the guard misjudges, such as a doubled backslash at a line's end,
 which leaves the heredoc uncertain (`` don't `git push origin main` it's \\\\ ``); an empty pair of
 backticks or an empty variable glued to a word of the command, with or without a heredoc
@@ -528,6 +541,22 @@ RAW_NAME = re.compile(r"(?<![^\s;&|()<>`/])(git-[^\s;&|()<>`/]*?|git|gh)(?:\.exe
 def raw_named(text: str) -> str:
     """`text` with each RAW_NAME word in lower case and without `.exe`."""
     return RAW_NAME.sub(lambda match: match.group(1).lower(), text)
+
+
+# A quoted or escaped single word (#286, D-286-1): `$'...'`, a pair of quotes around text with
+# no blank, separator or other quote, and a backslash that means nothing before its character.
+# A quoted phrase such as `"git push"` keeps its quotes. No match goes past the next unescaped
+# quote, so each is one left-to-right pass in linear time.
+RAW_ANSI_WORD = re.compile(r"\$'((?:[^\s;&|()<>`'\"\\]|\\\S)*)'")
+RAW_QUOTED_WORD = re.compile(r"\$?\"([^\s;&|()<>`'\"]*)\"|'([^\s;&|()<>`'\"]*)'")
+RAW_ESCAPE = re.compile(r"\\(?=[A-Za-z0-9./-])")
+
+
+def raw_unwrapped(text: str) -> str:
+    """`text` with quoted and escaped single words unwrapped, `$'...'` decoded first."""
+    text = RAW_ANSI_WORD.sub(lambda match: decode_ansi_c(match.group(1)), text)
+    text = RAW_QUOTED_WORD.sub(lambda match: match.group(1) or match.group(2) or "", text)
+    return RAW_ESCAPE.sub("", text)
 
 
 # The characters after which an unquoted `#` starts a word, and so a comment.
@@ -1979,7 +2008,9 @@ def raw_scan(command: str, whole: str | None = None) -> None:
     # also reads the text with every backslash-newline removed (F-266-1). It only refuses.
     stripped = command.replace("\\\n", "")
     texts = [command, stripped]
-    for original in (command, stripped):
+    # The unwrapped words are more texts, never in place of the ones above (#286).
+    texts += [text for text in (raw_unwrapped(command), raw_unwrapped(stripped)) if text not in texts]
+    for original in list(texts):
         # The names in lower case are one more text, not a change to the last one, so the
         # scan still refuses all it refused before (#283).
         for text in (raw_simplified(original), raw_simplified(raw_named(original))):
