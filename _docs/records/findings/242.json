@@ -1,0 +1,123 @@
+{
+  "issue": 242,
+  "logged": "2026-12-27T12:26Z",
+  "findings": [
+    {
+      "id": "F-242-2",
+      "impact": "M",
+      "effort": "S",
+      "scope": "out",
+      "criterion": "none",
+      "category": "defect",
+      "group": "review-block-text-unchecked",
+      "related": "none",
+      "recommendation": "In a follow-up, compare each review line with the one make decisions prints, leaving out the commits. Until then, say in process.md line 110 and asking-the-human.md line 116 that N compares the ids only.",
+      "what": "make check-format KIND=message N=<n> compares only the ids in the review block (agent-kit/scripts/check-format.py lines 496 to 508). A block that shows another option or another rollback than the ledger prints `ok`, while process.md line 110 says the command \"compares the review with the ledger\". Found again on my own reading. I weighed `in` and kept `out`: C9 sets the comparison at the ids, and before this issue nothing compared a message with the ledger, so no check got weaker. Impact M: the human could approve by silence something other than what was done, but only from a line that was not copied, and the ledger keeps the truth. Effort S: one comparison and one test.",
+      "how_found": ".scratch/qa242b_probe.py, cases \"rollback text altered, with N\" and \"option altered, with N\": both exit 0."
+    },
+    {
+      "id": "F-242-3",
+      "impact": "M",
+      "effort": "S",
+      "scope": "out",
+      "criterion": "none",
+      "category": "defect",
+      "group": "continued-record-unchecked",
+      "related": "none",
+      "recommendation": "In a follow-up, have make next accept a hash record with a `Continued:` line only when the ledger has that `body` point.",
+      "what": "No script reads the `Continued:` line, so a PM record with that line and no such point in the ledger passes the hash check, and on a label-first issue it also passes the Confirm check, which looks only at the newest matching PM comment (agent-kit/scripts/next.py line 292). The base version gave the same answer, so this change did not cause it. Impact M: the orchestrator's reading at Lifecycle step 3 has to catch it. Effort S: one check and its tests.",
+      "how_found": "Read next.py lines 291 to 301 against process.md, Approved text."
+    },
+    {
+      "id": "F-242-4",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "none",
+      "category": "defect",
+      "group": "merge-point-revert",
+      "related": "none",
+      "recommendation": "Carry to #258: say that a point whose commit is a merge is undone by restoring the resolved file in a new commit, not by reverting the merge.",
+      "what": "The trailer of a `docs` point can sit on a merge commit, and the revert rule names only `git revert --no-commit` (agent-kit/process.md lines 105 and 108), which refuses a merge commit unless it is told which side to keep. Impact L: until #258 lands every such merge is a `protected` stop, so no such rework item can arise. Effort S: one sentence.",
+      "how_found": "Read the merge rule against the revert rule; the first launch showed it in a repository."
+    },
+    {
+      "id": "F-242-5",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "C8",
+      "category": "defect",
+      "group": "ledger-text-control-chars",
+      "related": "F-204-2",
+      "recommendation": "In text_ok, also refuse lone surrogates and the bidirectional formatting characters.",
+      "what": "text_ok (agent-kit/scripts/decisions.py line 140) refuses what C8 names, but a lone surrogate (JSON `\\ud800`) in a rollback ends make decisions in a traceback after its first line, and a right-to-left override is printed raw. Impact L: neither occurs in ordinary text, and the traceback still exits 1. Effort S: one condition and a test.",
+      "how_found": ".scratch/qa242b_probe.py, cases \"rollback lone surrogate\" and \"rollback bidi override\"."
+    },
+    {
+      "id": "F-242-6",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "none",
+      "category": "defect",
+      "group": "files-point-role-docs",
+      "related": "none",
+      "recommendation": "In qa-engineer.md, Code review, except a file named by a `files` point of the issue's ledger.",
+      "what": "agent-kit/team/qa-engineer.md line 50 still tells QA to report every change outside the issue's Constraints, which the new `files` kind allows. Impact L: the Engineer's comment lists the point, so QA can tell; the wording is incomplete. Effort S: a few words.",
+      "how_found": "Searched the kit for text that still states the old scope rule."
+    },
+    {
+      "id": "F-242-7",
+      "impact": "L",
+      "effort": "S",
+      "scope": "out",
+      "criterion": "none",
+      "category": "defect",
+      "group": "recheck-scope-wording",
+      "related": "none",
+      "recommendation": "In qa-engineer.md, Re-checks, say that a file belonging to another criterion adds that criterion, and that only a file no criterion covers makes the re-check full.",
+      "what": "The two halves of the `changed` rule disagree (agent-kit/team/qa-engineer.md line 117). It covers the failed criteria and \"every criterion whose files the fix touched\", then becomes full \"when the fix touched files outside the failed criteria\", which is the same case. This fix touches CHANGELOG.md (C15), so the first half adds C15 and the second asks for a full re-check. #242 didn't change that line. Impact L: unclear wording; Verify is full either way. Effort S: one sentence.",
+      "how_found": "Choosing the scope of this re-check."
+    },
+    {
+      "id": "F-242-8",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "C11",
+      "category": "defect",
+      "group": "rework-lists-its-revert",
+      "related": "none",
+      "recommendation": "In formats.md, Decision ledger, say that once the revert is committed the rework line lists it too, so append the `reworked` entry right away and don't revert again.",
+      "what": "The revert commit carries the point's own trailer, as process.md line 108 asks, so between that commit and its `reworked` entry the rework line lists the revert itself first among the commits to revert (agent-kit/scripts/decisions.py lines 428 and 429). Impact L: the state is short, a role reads it only if the Engineer stopped between the two steps, and reverting the whole list again changes no file, so the outcome stays correct. Effort S: one sentence.",
+      "how_found": ".scratch/qa242b_rework.py: before the revert the line lists two commits; after it, three. Following it a second time leaves the same file and nothing to commit. Reverting only the first listed commit would bring the rejected change back."
+    },
+    {
+      "id": "F-242-9",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "none",
+      "category": "defect",
+      "group": "files-point-role-docs",
+      "related": "F-242-6",
+      "recommendation": "In software-engineer.md line 18, write \"Stay inside the files and constraints the issue names, or open a `files` point (below)\". The file is at its cap of 1200 words, so trim elsewhere.",
+      "what": "agent-kit/team/software-engineer.md line 18 still says \"Stay inside the files and constraints the issue names\" with no exception, while line 19 now lets the Engineer continue past a `files` point, which is a change outside those files. Impact L: line 19 is next to it and points to the full rule, so the meaning can be worked out. Effort S: a few words.",
+      "how_found": "Read the role file against process.md, Decision points."
+    },
+    {
+      "id": "F-242-10",
+      "impact": "M",
+      "effort": "S",
+      "scope": "out",
+      "criterion": "none",
+      "category": "defect",
+      "group": "branching-line-stale",
+      "related": "none",
+      "recommendation": "Propose to the human, at the decision point, the template's Branching line for this repository's own AGENTS.md (one branch per issue, or the session's `claude/...` branch).",
+      "what": "This repository's AGENTS.md line 25 still says \"Branching: commit directly to `main`\", although work lands through issue branches and pull requests since #257. process.md line 98 now says that `docs` and `files` never continue in a project that commits directly to `main`, and the template's wording for that setting says \"#242's continue rules don't apply\". Read literally, this repository gets neither new kind. The line predates this change, and C14 keeps AGENTS.md out of it. Impact M: agents here would stop where the issue means them to go on, which is the safe side, until the human says which text holds. Effort S: one line.",
+      "how_found": "Compared AGENTS.md, templates/AGENTS.md.template line 26 and process.md lines 98 and 202."
+    }
+  ]
+}
