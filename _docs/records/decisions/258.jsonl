@@ -1,0 +1,2 @@
+{"event": "open", "id": "D-258-1", "at": "2026-12-27T13:26Z", "kind": "scope", "mode": "stop", "impact": "M", "effort": "S", "questions": [{"q": "q1", "text": "Where do the two Medium gaps left over from #242 (F-242-2 and F-242-3) get fixed?", "options": {"A": "One small issue of their own, directly after #258 and before #269", "B": "Add both to #258", "C": "Leave both logged for the next sweep"}, "recommended": "A"}], "dependents": ["#258"]}
+{"event": "answer", "id": "D-258-1", "at": "2026-12-27T20:36Z", "answer": "q1=A"}
