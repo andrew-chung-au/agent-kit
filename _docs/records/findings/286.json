@@ -1,0 +1,32 @@
+{
+  "issue": 286,
+  "logged": "2026-12-27T00:40Z",
+  "findings": [
+    {
+      "id": "F-286-2",
+      "impact": "L",
+      "effort": "S",
+      "scope": "out",
+      "criterion": "none",
+      "category": "defect",
+      "group": "guard-known-gaps-pointer",
+      "related": "none",
+      "recommendation": "Name it in Known gaps, or add a raw pattern beside the `git commit -n` one, in a later guard issue.",
+      "what": "The raw scan has no pattern for `git commit -a` (`-am`, `--all`, quoted or not), and Known gaps, which calls itself the full list, doesn't say so (agent-kit/claude-code/hooks/guard_git.py, RAW_RISK, line 484). Beside a quote that never closes, each form exits 0 on the guard at 02fc44e and on the new one. Impact L: an incomplete list, with no change in behaviour. Effort S: one docstring line.",
+      "how_found": "Logged by the first launch; still holds at this commit (`.scratch/qa286b_cases.py`)."
+    },
+    {
+      "id": "F-286-3",
+      "impact": "L",
+      "effort": "S",
+      "scope": "out",
+      "criterion": "C3",
+      "category": "defect",
+      "group": "guard-over-refusal-list",
+      "related": "none",
+      "recommendation": "Add to the docstring's over-refused paragraph that a `$'...'` phrase spelled with escapes is read decoded, without its quotes.",
+      "what": "Where the raw scan runs, a harmless `$'...'` phrase whose blanks are written as escapes is newly refused, such as `grep $'git\\tpush' notes.txt # see \"notes\"`. The over-refused paragraph (agent-kit/claude-code/hooks/guard_git.py line 176) names only quotes and backslashes that go, not escapes that are decoded. It fails closed, and C3 says to log a class the paragraph doesn't name. Impact L: a rare spelling, refused with a clear message. Effort S: one docstring clause.",
+      "how_found": "Logged by the first launch; still holds at this commit (`.scratch/qa286b_cases.py`: old guard exit 0, new guard exit 2)."
+    }
+  ]
+}

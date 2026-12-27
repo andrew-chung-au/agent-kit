@@ -88,6 +88,20 @@ This list replaces the filing order from #239 onward. The end-of-issue issues go
 | then | issue #244 (READMEs: why the kit exists, guardrails, routing) | after #207, #210, #211, #214, #216 and #232 have merged; just before #278, then #234 (the PM's placement; D-244-1 accepted by the human, 2026-11-24; #278 split out and placed between them, D-244-2 b, 2026-12-06) |
 | then | issue #278 (reviewer's map: are the docs enough to review the kit, and can one page summarise it) | directly after #244, whose threat model and guardrails table it links; before #234 (split from #244 at the human's request, D-244-2 b, 2026-12-06; waiting for approval) |
 
+### Order after #286 (the human, 2026-12-26)
+
+This comes before what is left of the table above.
+
+| Next | Issue | Trigger |
+|---|---|---|
+| 1 | issue #242 | #286 closed; no longer waits for #262, #260 and #263 |
+| 2 | issue #258 | after #242 |
+| 3 | issue #269 | after #258; no longer waits for #270 and #267 |
+| 4 | issue #316 (research: a clear way to choose what to work on next) | after #269 (proposed by the human, filed 2026-12-26; waiting for approval) |
+| 5 | issue #317 (research: record the agents' judgement calls and how they turned out) | after #316, without needing its result (proposed by the human, filed 2026-12-26; waiting for approval) |
+
+After these, guard issues don't come next by default. When it isn't clear what matters most, look over the open issues' titles first, and read a body only where the title doesn't settle it.
+
 Unplaced: #232 and #234, meant for after the core 1.11 issues, and #251 (label check through a make target) and #252 (resumable role launches with a checkpoint file), filed at the human's request on 2026-12-03. They are placed once the list above is done, when the human re-evaluates what else goes into 1.11.
 
 Parked, not in the 1.11 run: issue #245 (one reproducible headless run), after #244 and #278 once #52 is merged and the human approves the model API cost. Issue #313 (refuse a plain git or gh command the shared git guard misses beside a substitution or in an unescaped heredoc body), after 1.11 and after #273 and #286 (follow-up of F-273-9 and D-273-6 q2; own issue and parked, the human, 2026-12-24; re-check once #273 merges).
