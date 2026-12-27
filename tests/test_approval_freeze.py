@@ -116,8 +116,14 @@ class ProcessFreezeTest(unittest.TestCase):
                        "through Confirm."]:
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, approved)
-        self.assertIn("with a `Continued: D-<issue>-<n>` line, the approved record's `Proposed tier:` line",
-                      flat(REPO / "agent-kit" / "team" / "pm.md"))
+        pm = flat(REPO / "agent-kit" / "team" / "pm.md")
+        for phrase in ["with a `Continued: D-<issue>-<n>` line, the approved record's `Proposed tier:` line",
+                       # F-242-1: a reject closes the point too, so pm.md read alone names both outcomes.
+                       "once the review approves, repost without `Continued:`",
+                       "on reject, restore the approved text and re-record its hash"]:
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, pm)
+        self.assertNotIn("once the review closes the point", pm)
         confirm = section(flat(REPO / "agent-kit" / "procedures" / "orchestrator-comments.md"), "## Confirm", "## Ruling")
         self.assertIn("No Confirm for a `body` point: the review replaces it", confirm)
 
