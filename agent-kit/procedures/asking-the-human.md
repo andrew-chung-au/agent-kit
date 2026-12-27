@@ -104,14 +104,20 @@ Keep requests short: one line per field. Several decisions at once go in one mes
 
 ## Message to the human
 
-The orchestrator's message to the human starts with fixed fields, in the line rule of `_docs/agent-kit/procedures/formats.md`. Line 1 is `Needs you: <n> decision points, <n> ship-or-fix`. Then one block per item, each after one blank line:
+The orchestrator's message to the human starts with fixed fields, in the line rule of `_docs/agent-kit/procedures/formats.md`. Line 1 is `Needs you: <n> decision points, <n> ship-or-fix`.
 
-- a decision point (`process.md`, Decision points): `Decision: D-<issue>-<n>`, `Question:`, `Impact:` (`L`, `M`, `C`), `Effort:` (`S`, `R`, `E`), then for a continued point only `Rollback: <what changes, and what depends on it>`, then `Recommended:`
+**The review comes first.** While any continued point is open (`process.md`, Decision points), every message at a stop has this block after line 1: `Continued since the last stop: <n>`, then one review line per open continued point of any issue, copied from `make decisions`. A continued point gets no `Decision:` block.
+
+Then one block per waiting item, each after one blank line:
+
+- a stop point: `Decision: D-<issue>-<n>`, `Question:`, `Impact:` (`L`, `M`, `C`), `Effort:` (`S`, `R`, `E`), `Recommended:`
 - a ship-or-fix: `Ship-or-fix: F-<issue>-<n>`, `Impact:`, `Effort:` (`S`, `R`, `E`), `Points:` (the finding's points from `make route-findings N=<n>`, a whole number from 1), `Recommended:`
 
-On a decision point, `Impact:` is how bad it is if the wrong answer stands, and `Effort:` is the rework if the answer changes, not the size of the work done. In both blocks, grade `Impact:` and `Effort:` by the level whose Test applies, with the tie-break (`customizing.md`, Grades), and give each grade its one-line reason in the full question that follows the blocks. A `Rollback:` line means the point was continued and `Recommended:` names the options taken; no `Rollback:` line means a stop point. There is no `Point:` or `Weight:` line. The counts match the blocks. Then a blank line and `Status: <text>`. Anything after that is detail, such as the approval requests and decision questions above in full. `Recommended:` is never empty; `none` only as `none, because <reason>`. Check the message with `make check-format KIND=message FILE=<file>`.
+On a decision point, `Impact:` is how bad it is if the wrong answer stands, and `Effort:` is the rework if the answer changes, not the size of the work done. In both blocks, grade `Impact:` and `Effort:` by the level whose Test applies, with the tie-break (`customizing.md`, Grades), and give each grade its one-line reason in the full question that follows the blocks. Then a blank line and `Status: <text>`. Anything after that is detail, such as the approval requests and decision questions above in full. `Recommended:` is never empty; `none` only as `none, because <reason>`. Check the message with `make check-format KIND=message FILE=<file> N=<n>` (N compares the review with the ledger).
 
-**Answer per point.** The human answers each point on its own line: `D-12-1 approve` (every recommendation), `D-12-3 q1=B` (another option for one or more questions, comma-separated: `q1=B, q2=A`) or `D-12-1 reject`. The orchestrator appends each answer to the point's ledger file as an `answer` entry (`procedures/formats.md`, Decision ledger), recording only what the human said, and checks it with `make decisions N=<n>`. An answer closes the point. On a continued point, `reject` or an option other than the one taken makes a rework item for the Engineer (apply the rollback, or build the new option), listed until a `reworked` entry names the commit. Refused: a second answer to a closed point, an unknown id, and a question or option the point doesn't offer.
+**Answer per point.** The human answers each point on its own line: `D-12-1 approve` (every recommendation), `D-12-3 q1=B` (another option for one or more questions, comma-separated: `q1=B, q2=A`) or `D-12-1 reject`. Reviewed points are answered the same way in the same reply, or not mentioned. The orchestrator appends each answer to the ledger as an `answer` entry (`procedures/formats.md`, Decision ledger), recording only what the human said, and checks it with `make decisions N=<n>`.
+- **Silence.** When the human answers the stop itself, each listed review point they don't mention is approved: its entry has `"answer": "approve", "by": "silence"`. A stop point is never approved by silence. At a stop that is only the review, an answer is a go-ahead or an answer to a listed point. A reply that defers the stop, only asks something, or answers none of its questions leaves every continued point open.
+- **Another answer.** On a continued point, `reject` or an option other than the one taken makes a rework item for the Engineer (`process.md`, Decision points).
 
 **Ship or fix has three answers.** Every ship-or-fix question offers them, and its `Recommended:` names one:
 - **fix:** the code is wrong; the Engineer fixes it.
@@ -131,7 +137,10 @@ Findings (Medium, out of scope: logged)
 ```
 
 ```
-Needs you: 2 decision points, 1 ship-or-fix
+Needs you: 1 decision points, 1 ship-or-fix
+
+Continued since the last stop: 1
+  review: D-12-3 q1=A (tests/fixtures/signup/); Effort R; commits 5e6f7a8; Rollback: move tests/fixtures/signup/ back to tests/signup/
 
 Decision: D-12-1
 Question: Should signup log usernames at all?
@@ -139,20 +148,13 @@ Impact: L
 Effort: S
 Recommended: No; drop the log line in #14.
 
-Decision: D-12-3
-Question: Where do the signup fixtures live?
-Impact: L
-Effort: R
-Rollback: move tests/fixtures/signup/ back to tests/signup/; tests/test_signup.py and 5e6f7a8 depend on it.
-Recommended: q1=A, tests/fixtures/signup/ (taken).
-
 Ship-or-fix: F-12-2
 Impact: M
 Effort: S
 Points: 4
 Recommended: Ship; fix it with #14.
 
-Status: #12 failed QA at 1a2b3c4; F-12-2 has failed three re-checks and waits for fix, ship or amend; D-12-3 was continued.
+Status: #12 failed QA at 1a2b3c4; F-12-2 has failed three re-checks and waits for fix, ship or amend.
 ```
 
 ## Spec note

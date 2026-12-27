@@ -42,8 +42,9 @@ issue-file-ok = $(and $(filter 1,$(words $(1))),$(if $(call issue-strip-chars,$(
 check-format: ## Check a report's fixed fields (see agent-kit/procedures/formats.md): make check-format KIND=<return|finding|qa|message|close> FILE=.scratch/<name> [N=<issue number>]
 	$(if $(and $(filter 1,$(words $(value KIND))),$(filter return finding qa message close,$(value KIND))),,$(error Usage: make check-format KIND=<return|finding|qa|message|close> FILE=.scratch/<name> [N=<issue number>]))
 	$(if $(filter finding qa close,$(value KIND)),$(if $(call issue-number-ok,$(value N)),,$(error Usage: make check-format KIND=<finding|qa|close> N=<issue number> FILE=.scratch/<name> - N is required for finding, qa and close)))
+	$(if $(and $(filter message,$(value KIND)),$(value N)),$(if $(call issue-number-ok,$(value N)),,$(error Usage: make check-format KIND=message FILE=.scratch/<name> [N=<issue number>] - N compares the review block with the decision ledger)))
 	$(if $(call issue-file-ok,$(value FILE)),,$(error Usage: make check-format KIND=<return|finding|qa|message|close> FILE=.scratch/<name> [N=<issue number>] - FILE: one word under .scratch/ with letters digits . _ / - only))
-	@python3 -B agent-kit/scripts/check-format.py "$$KIND" "$$FILE" $(if $(filter finding qa close,$(value KIND)),"$$N")
+	@python3 -B agent-kit/scripts/check-format.py "$$KIND" "$$FILE" $(if $(and $(value N),$(filter finding qa message close,$(value KIND))),"$$N")
 
 route-findings: ## Print points, rounds, route and guard for each failing finding of an issue's latest QA comment (see agent-kit/customizing.md): make route-findings N=<issue number>
 	$(if $(call issue-number-ok,$(value N)),,$(error Usage: make route-findings N=<issue number>))

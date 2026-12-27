@@ -99,6 +99,34 @@ class ProcessFreezeTest(unittest.TestCase):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, self.text)
 
+    def test_a_body_point_is_the_one_exception(self):  # #242 C4
+        approved = section(self.text, "### Approved text", "### Session rulings")
+        for phrase in ["Except for a `body` point, neither the orchestrator nor the PM edits an approved body",
+                       "between the Claim and the Close, other than an amend",
+                       "At Impact `L` the review stands in for Confirm",
+                       "a `Continued: D-<issue>-<n>` line and the same `Proposed tier:` line as the approved record",
+                       "until the review at the next stop closes the point, the recorded hash does not prove the "
+                       "human approved the current text",
+                       "the PM records the hash again without the `Continued:` line",
+                       "On a reject, the body goes back to the approved text and the PM records the earlier hash "
+                       "again",
+                       "Never a `body` point: a change to a criterion's statement or `Check:` line (an amend); an "
+                       "edit that lowers a tier, weakens a security limit, or changes the `Decision record`, "
+                       "`Overrides:`, `Standards:` or `Cap reset:` lines; an edit before the Claim, which goes "
+                       "through Confirm."]:
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, approved)
+        pm = flat(REPO / "agent-kit" / "team" / "pm.md")
+        for phrase in ["with a `Continued: D-<issue>-<n>` line, the approved record's `Proposed tier:` line",
+                       # F-242-1: a reject closes the point too, so pm.md read alone names both outcomes.
+                       "once the review approves, repost without `Continued:`",
+                       "on reject, restore the approved text and re-record its hash"]:
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, pm)
+        self.assertNotIn("once the review closes the point", pm)
+        confirm = section(flat(REPO / "agent-kit" / "procedures" / "orchestrator-comments.md"), "## Confirm", "## Ruling")
+        self.assertIn("No Confirm for a `body` point: the review replaces it", confirm)
+
     def test_closing_sentence_in_step_9(self):
         step = self.lifecycle_step(9)
         self.assertIn("Close the issue. " + CLOSING, step)

@@ -94,7 +94,7 @@ SETTINGS = (
     ("LANES", {"solo": "1", "team": "2", "fleet": "3"}, ("whole", 1, 99)),
     ("DELIVERY_LEAD", {"solo": "off", "team": "off", "fleet": "on"}, ("choice", ("on", "off"))),
     ("STATUS_EVERY", {"solo": "milestone", "team": "milestone", "fleet": "15m"}, ("minutes", 1, 999)),
-    ("DECISION_BUDGET", "3", ("whole", 0, 99)),
+    ("DECISION_BUDGET", "5", ("whole", 0, 99)),
     ("QA_FAIL_AT", "M", ("choice", ("L", "M", "C"))),
     ("QA_SCOPE_STRICT", "yes", ("choice", ("yes", "no"))),
     ("RECHECK", "changed", ("choice", ("changed", "full"))),

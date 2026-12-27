@@ -39,7 +39,7 @@ EXPECTED = (
     ("LANES", {"solo": "1", "team": "2", "fleet": "3"}, ("whole", 1, 99)),
     ("DELIVERY_LEAD", {"solo": "off", "team": "off", "fleet": "on"}, ON_OFF),
     ("STATUS_EVERY", {"solo": "milestone", "team": "milestone", "fleet": "15m"}, ("minutes", 1, 999)),
-    ("DECISION_BUDGET", "3", ("whole", 0, 99)),
+    ("DECISION_BUDGET", "5", ("whole", 0, 99)),  # 3 until #242 C12
     ("QA_FAIL_AT", "M", LMC),
     ("QA_SCOPE_STRICT", "yes", ("choice", ("yes", "no"))),
     ("RECHECK", "changed", ("choice", ("changed", "full"))),
@@ -670,7 +670,7 @@ class IssueLevelsTest(IssueFixture):
         data = dump(body="Intro\n\nOverrides: QA_FAIL_AT=C\n", labels=("overrides",),
                     comments=[ruling("Ruling: RECHECK=full")])
         found = self.issue_values(data, "PROFILE=team\nASK_AT=3\n")
-        self.assertEqual(found["DECISION_BUDGET"], ("3", "kit default"))
+        self.assertEqual(found["DECISION_BUDGET"], ("5", "kit default"))
         self.assertEqual(found["LANES"], ("2", "profile team"))
         self.assertEqual(found["ASK_AT"], ("3", "agent-kit.conf line 2"))
         self.assertEqual(found["QA_FAIL_AT"], ("C", "issue #5 body line 3"))

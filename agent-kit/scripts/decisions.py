@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
-"""Check the decision ledger and list its open points, rework items and budget (issue #204).
+"""Check the decision ledger and list its open points, their review lines, rework items and
+budget (issues #204 and #242).
 
 Doc: `procedures/formats.md`, Decision ledger
+Doc: `process.md`, Decision points
 
 Run from the project folder as `make decisions [N=<issue number>]`. With N the target first
 writes .scratch/issue-<n>.json as `make settings N=<n>` does, then runs
     python3 -B <kit>/scripts/decisions.py <n>
 and without N it runs the script with no argument. It is read-only: it reads
-agent-kit.conf, the dump (with N) and `_docs/records/decisions/<issue>.jsonl` as data,
-writes nothing and starts no process. The format is in procedures/formats.md (Decision
-ledger); the rules are in process.md (Orchestrator, Stop points, Lifecycle steps 3, 4, 7
-and 9) and customizing.md (DECISION_BUDGET).
+agent-kit.conf, the dump (with N) and `_docs/records/decisions/<issue>.jsonl` as data, and
+writes nothing. The one process it starts is a read-only `git log` of the current branch, and
+only when an open `continue` point or a rework item is to be listed. The format is in
+procedures/formats.md (Decision ledger); the rules are in process.md (Orchestrator, Decision
+points, Lifecycle steps 3, 4, 7 and 9) and customizing.md (DECISION_BUDGET).
 
 What it reads: the settings through check-format.py (loaded by path from this folder), at
 the issue level with N (load_issue_settings, so an override or session ruling applies) and
@@ -24,10 +27,13 @@ Terms:
                "recommended": "A"}, ...], "dependents": [<path, commit or issue id>, ...],
                "rollback": <what to undo, and where>}   (rollback for `continue` only)
     answer    {"event": "answer", "id": ..., "at": ..., "answer": "approve" | "reject" |
-               "q<n>=<letter>[, q<n>=<letter>...]"}
+               "q<n>=<letter>[, q<n>=<letter>...]", "by": "silence"}   (by is optional: an
+               `approve` of a `continue` point the human's reply at a stop did not mention)
     reworked  {"event": "reworked", "id": ..., "at": ..., "commit": "<7 to 40 hex>"}
-- The kinds are STOP_KINDS (always wait for the human) and CONTINUE_KINDS (`choice`, the one
-  kind a role may continue past). process.md lists the same names; a test compares them.
+- The kinds are STOP_KINDS (always wait for the human) and CONTINUE_KINDS (a role may
+  continue past them). process.md lists the same names; a test compares them. `body`
+  continues only at impact L. `docs` and `files` are never stop points: where they may not
+  continue, the point is logged as `protected` or `scope`.
 - A point's points are its effort converted as for findings (customizing.md, Points: S=1,
   R=2, E=3), derived from the `effort` letter and never stored.
 - A point is open until an answer closes it. The open points are the total points of open
@@ -35,23 +41,30 @@ Terms:
 - A rework item is a `continue` point whose answer is `reject` or names, for some question,
   an option other than the recommended one (the one taken); it stays listed until a
   `reworked` entry names the commit.
+- A point's commits are those on the current branch with the line `Decision: <id>` in the
+  message, the whole line from column 1; newest first, as short shas.
 - Budget: with B = DECISION_BUDGET and P the open points, `within budget` when P < B, or
   when nothing is open; `budget reached` when P == B and P > 0; `over budget` when P > B.
 
-Output, the open points of issue N (of every issue without N) by id, then its rework items,
-then the budget line:
+Output, the open points of issue N (of every issue without N) by id, each `continue` point
+with its review line (the message to the human copies it), then its rework items, then the
+budget line:
     <id> impact <L|M|C> effort <S|R|E> points <p> mode <stop|continue> age <days> dependents <list or none>
-    rework <id> answer <answer> rollback <rollback>
+      review: <id> <q>=<option> (<option text>), ...; Effort <S|R|E>; commits <shas or none>; Rollback: <rollback>
+    rework <id> answer <answer> revert <shas or none> rollback <rollback>
     open points <P>, budget <B>: <within budget|budget reached|over budget>
 `none` when there is no ledger folder or nothing to list and no open points; exit 0, or 1
 after the output when over budget. A refusal prints one line on standard error,
     decisions: <file> line <l>: <reason>
-(or `decisions: <place>: <reason>` for the dump or settings) and exits 1: a line that is not
-one JSON object (duplicate keys included), an unknown event, kind or key, a missing key, a
-stored points field, a bad value, a `continue` point with a stop kind or no rollback, an id
-of another issue or used twice, a question without a recommendation or with one that names
-no offered option, an answer to an unknown or closed point or naming a question or option the
-point doesn't offer, and a `reworked` entry with no rework item. Nothing is skipped silently.
+(or `decisions: <place>: <reason>` for the dump, the settings or a `git log` that fails) and
+exits 1: a line that is not one JSON object (duplicate keys included), an unknown event, kind
+or key, a missing key, a stored points field, a bad value, text holding a control character
+or a Unicode line or paragraph separator, a `continue` point with a stop kind or no rollback
+or with kind `body` above impact L, a stop point with kind `docs` or `files`, an id of another
+issue or used twice, a question without a recommendation or with one that names no offered
+option, an answer to an unknown or closed point or naming a question or option the point
+doesn't offer, `by` with anything but `silence`, an `approve` and a `continue` point, and a
+`reworked` entry with no rework item. Nothing is skipped silently.
 A usage error exits 2. Standard library only.
 """
 from __future__ import annotations
@@ -59,7 +72,9 @@ from __future__ import annotations
 import importlib.util
 import json
 import re
+import subprocess
 import sys
+import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -74,11 +89,13 @@ USAGE = "Usage: make decisions [N=<issue number>]"
 LEDGER = Path("_docs/records/decisions")
 FILE_NAME = re.compile(r"([1-9][0-9]{0,8})\.jsonl")
 
-# The stop kinds, in the order of process.md (Stop points). Each always waits for the human.
+# The stop kinds, in the order of process.md (Decision points). Each always waits for the human.
 STOP_KINDS = ("spec", "security", "money", "irreversible", "outside", "dependency", "protected",
               "scope", "reasoning", "approach", "ship", "amend", "gate")
-# The one kind a role may continue past, within DECISION_BUDGET.
-CONTINUE_KINDS = ("choice",)
+# The kinds a role may continue past, within DECISION_BUDGET: git can roll them back.
+CONTINUE_KINDS = ("choice", "docs", "files", "body")
+# The stop kind that stands for a kind that is only ever a continue point.
+LOGGED_AS = {"docs": "protected", "files": "scope"}
 KINDS = STOP_KINDS + CONTINUE_KINDS
 MODES = ("stop", "continue")
 EVENTS = ("open", "answer", "reworked")
@@ -96,9 +113,10 @@ PAIR = re.compile(r"(q[1-9][0-9]*)=([A-Z])")
 
 KEYS = {
     "open": ("event", "id", "at", "kind", "mode", "impact", "effort", "questions", "dependents", "rollback"),
-    "answer": ("event", "id", "at", "answer"),
+    "answer": ("event", "id", "at", "answer", "by"),
     "reworked": ("event", "id", "at", "commit"),
 }
+OPTIONAL_KEYS = ("rollback", "by")
 QUESTION_KEYS = ("q", "text", "options", "recommended")
 
 
@@ -120,7 +138,9 @@ def pairs_without_duplicates(pairs):
 
 
 def text_ok(value) -> bool:
-    return isinstance(value, str) and value.strip() != "" and "\n" not in value and "\r" not in value
+    """One line of text: no control character, and no Unicode line or paragraph separator."""
+    return (isinstance(value, str) and value.strip() != ""
+            and not any(unicodedata.category(char) in ("Cc", "Zl", "Zp") for char in value))
 
 
 def parse_line(line: str, place: str) -> dict:
@@ -148,7 +168,7 @@ def check_keys(item: dict, place: str) -> str:
         if key not in allowed:
             raise Refusal(place, f"unknown key {settings.echo(str(key))} in an {event} entry; "
                                  f"allowed: {', '.join(allowed)}")
-    required = [k for k in allowed if k != "rollback"]
+    required = [k for k in allowed if k not in OPTIONAL_KEYS]
     for key in required:
         if key not in item:
             raise Refusal(place, f"missing key {key} in an {event} entry")
@@ -218,9 +238,13 @@ def check_open(item: dict, place: str, issue: int) -> dict:
     if mode == "continue" and kind not in CONTINUE_KINDS:
         raise Refusal(place, f"kind {kind} is a stop kind: it always waits for the human and can't be "
                              "logged as a continue point")
+    if mode == "stop" and kind in LOGGED_AS:
+        raise Refusal(place, f"kind {kind} is never logged as a stop point; log it as kind {LOGGED_AS[kind]}")
     if item["impact"] not in IMPACTS:
         raise Refusal(place, f"key impact must be one of {', '.join(IMPACTS)}, not "
                              f"{settings.echo(str(item['impact']))}")
+    if kind == "body" and mode == "continue" and item["impact"] != "L":
+        raise Refusal(place, f"kind body continues only at impact L, not {item['impact']}: log it as a stop point")
     if item["effort"] not in EFFORTS:
         raise Refusal(place, f"key effort must be one of {', '.join(EFFORTS)}, not "
                              f"{settings.echo(str(item['effort']))}")
@@ -236,7 +260,10 @@ def check_open(item: dict, place: str, issue: int) -> dict:
     elif "rollback" in item:
         raise Refusal(place, "a stop point has no rollback: nothing was built on it")
     return {"id": item["id"], "file": issue, "at": stamp, "mode": mode, "impact": item["impact"],
-            "effort": item["effort"], "questions": questions, "dependents": list(dependents),
+            "effort": item["effort"], "questions": questions,
+            "taken": ", ".join(f"{q['q']}={q['recommended']} ({q['options'][q['recommended']]})"
+                               for q in item["questions"]),
+            "dependents": list(dependents),
             "rollback": item.get("rollback"), "answer": None, "rework": False, "reworked": None}
 
 
@@ -262,6 +289,18 @@ def parse_answer(value, point: dict, place: str) -> bool:
             raise Refusal(place, f"{point['id']} {question} offers no option {letter} ({', '.join(letters)})")
         differs = differs or letter != recommended
     return point["mode"] == "continue" and differs
+
+
+def check_by(item: dict, point: dict, place: str) -> None:
+    """`by: silence` marks the approval of a continue point the human's reply didn't mention."""
+    if "by" not in item:
+        return
+    if item["by"] != "silence":
+        raise Refusal(place, f"key by must be silence, not {settings.echo(str(item['by']))}")
+    if item["answer"] != "approve":
+        raise Refusal(place, "key by goes only with answer approve")
+    if point["mode"] != "continue":
+        raise Refusal(place, f"{point['id']} is a stop point, which silence never approves")
 
 
 def read_file(path: Path) -> dict:
@@ -300,6 +339,7 @@ def read_file(path: Path) -> dict:
             if point["answer"] is not None:
                 raise Refusal(place, f"{point['id']} is already closed by an earlier answer")
             point["rework"] = parse_answer(item["answer"], point, place)
+            check_by(item, point, place)
             point["answer"] = item["answer"]
         else:
             if not isinstance(item["commit"], str) or not COMMIT.fullmatch(item["commit"]):
@@ -337,10 +377,39 @@ def budget_state(total: int, budget: int) -> str:
     return "within budget"
 
 
+def is_open_continue(point: dict) -> bool:
+    return point["answer"] is None and point["mode"] == "continue"
+
+
+def is_rework_item(point: dict) -> bool:
+    return point["rework"] and point["reworked"] is None
+
+
+def trailer_commits() -> dict:
+    """point id -> the short shas on the current branch whose message has its `Decision:` line,
+    newest first. A git that can't be read is a Refusal, never an empty answer."""
+    try:
+        done = subprocess.run(["git", "log", "-z", "--no-show-signature", "--format=%h%n%B", "HEAD", "--"],
+                              stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise Refusal("git log", f"could not run ({type(error).__name__}), so the points' commits are unknown")
+    if done.returncode != 0:
+        detail = done.stderr.decode("utf-8", errors="replace").strip().split("\n")[0]
+        raise Refusal("git log", f"failed ({settings.echo(detail)}), so the points' commits are unknown")
+    commits = {}
+    for record in done.stdout.decode("utf-8", errors="replace").split("\0"):
+        sha, _, message = record.partition("\n")
+        for point in dict.fromkeys(re.findall(rf"(?m)^Decision: ({check_format.DECISION_ID})$", message)):
+            commits.setdefault(point, []).append(sha)
+    return commits
+
+
 def report(ledger: dict, budget: int, issue, now: datetime):
     """(output lines, over budget) for issue `issue`, or every issue when it is None."""
     scope = [ledger.get(issue, {})] if issue is not None else [ledger[n] for n in sorted(ledger)]
     total = open_points(ledger)
+    listed = any(is_open_continue(p) or is_rework_item(p) for points in scope for p in points.values())
+    commits = trailer_commits() if listed else {}
     lines = []
     for points in scope:
         for p in points.values():
@@ -350,10 +419,14 @@ def report(ledger: dict, budget: int, issue, now: datetime):
                 lines.append(f"{p['id']} impact {p['impact']} effort {p['effort']} "
                              f"points {EFFORT_POINTS[p['effort']]} mode {p['mode']} age {age} "
                              f"dependents {dependents}")
+                if is_open_continue(p):
+                    lines.append(f"  review: {p['id']} {p['taken']}; Effort {p['effort']}; "
+                                 f"commits {', '.join(commits.get(p['id'], ())) or 'none'}; Rollback: {p['rollback']}")
     for points in scope:
         for p in points.values():
-            if p["rework"] and p["reworked"] is None:
-                lines.append(f"rework {p['id']} answer {p['answer']} rollback {p['rollback']}")
+            if is_rework_item(p):
+                lines.append(f"rework {p['id']} answer {p['answer']} "
+                             f"revert {', '.join(commits.get(p['id'], ())) or 'none'} rollback {p['rollback']}")
     if not lines and total == 0:
         return ["none"], False
     state = budget_state(total, budget)

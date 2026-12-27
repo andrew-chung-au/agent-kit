@@ -83,13 +83,20 @@ def close(n: int) -> dict:
              "Summary: _session-summaries/x.md", n)
 
 
-def ctx(comments, labels=("approved",), body=BODY, points=None, reflections=()) -> dict:
+def ledger_point(k: int, mode: str, effort: str = "S") -> dict:
+    """An open point of issue 7, as decisions.read_ledger returns it."""
+    return {"id": f"D-7-{k}", "answer": None, "mode": mode, "effort": effort, "rework": False, "reworked": None}
+
+
+def ctx(comments, labels=("approved",), body=BODY, points=None, reflections=(), elsewhere=0) -> dict:
+    """`elsewhere`: the open continued points of the other issues' ledger files."""
     issue = {"number": 7, "state": "OPEN", "labels": [{"name": n} for n in labels],
              "author": {"login": OWNER}, "body": body, "comments": list(comments)}
     return {"number": 7, "issue": issue, "repo": {"owner": {"login": OWNER}},
             "dump": dict(issue, repositoryOwner={"login": OWNER}),
             "recorded": nxt.issue_hash.recorded_hash(list(comments), OWNER), "values": VALUES,
-            "points": points or {}, "reflections": list(reflections), "head": "abc1234"}
+            "points": points or {}, "open_total": nxt.decisions.open_points({7: points or {}}) + elsewhere,
+            "reflections": list(reflections), "head": "abc1234"}
 
 
 def advise(comments, **kw):
@@ -389,6 +396,98 @@ class JudgmentTest(unittest.TestCase):
         self.assert_waits(lines, code, "order breach")
 
 
+class ContinuedPointTest(unittest.TestCase):
+    """#242 C16: make next waits for a continued point only at the budget and at the close."""
+
+    # The steps the issue names: a launch (each role), an Assert clean record, a findings route.
+    STEPS = {
+        "engineer-due": [pm()],
+        "qa-due": [pm(), eng(1)],
+        "assert-clean-due": [pm(), eng(1), qpass(2)],
+        "qa-rerun-due": [pm(), eng(1), qpass(2), rec(3, 2, clean=False)],
+        "route-findings-due": [pm(), eng(1), qfail(2), rec(3, 2)],
+        "second-qa-due": [pm("heavy"), eng(1), qpass(2), rec(3, 2)],
+    }
+    CLOSING = {
+        "close-comment-due": [pm(), eng(1), qpass(2), rec(3, 2)],
+        "issue-close-due": [pm(), eng(1), qpass(2), rec(3, 2), close(4)],
+    }
+    WAITING = {
+        "not-approved": ([pm()], ()),
+        "hash-mismatch": ([pm(digest="a" * 64)], ("approved",)),
+        "confirm-missing": ([c(f"PM: groomed\nGrooming authorised by: approved label\nProposed tier: standard\n"
+                               f"Body sha256: {DIGEST}", 0)], ("approved",)),
+    }
+
+    def points(self, *items):
+        return {p["id"]: p for p in items}
+
+    def test_below_the_budget_a_continued_point_holds_nothing_back(self):
+        points = self.points(ledger_point(1, "continue", "E"), ledger_point(2, "continue"))  # 4 of 5
+        for state, comments in self.STEPS.items():
+            with self.subTest(state=state):
+                expected, code = advise(comments)
+                self.assertEqual((field(expected, "State"), code), ([state], 0))
+                self.assertEqual(advise(comments, points=points), (expected, 0))
+
+    def test_at_or_above_the_budget_one_line_asks_for_the_review(self):
+        cases = {"at": (self.points(ledger_point(1, "continue", "E"), ledger_point(2, "continue", "R")), 0),
+                 "above": (self.points(ledger_point(1, "continue", "E"), ledger_point(2, "continue", "E")), 0),
+                 "with another issue's points": (self.points(ledger_point(1, "continue")), 4),
+                 "all of another issue": ({}, 5)}
+        for name, (points, elsewhere) in cases.items():
+            for state, comments in self.STEPS.items():
+                with self.subTest(case=name, state=state):
+                    lines, code = advise(comments, points=points, elsewhere=elsewhere)
+                    self.assertEqual((field(lines, "State"), code), ([state], 3))
+                    self.assertEqual(len(field(lines, "Human")), 1, lines)
+                    self.assertIn("the review", field(lines, "Human")[0])
+                    self.assertIn("waits for the human", field(lines, "Next")[0])
+                    self.assertEqual(field(lines, "Role"), [])
+                    self.assertEqual(field(lines, "Rule"), ["`process.md`, Decision points"])
+
+    def test_at_the_close_every_open_point_waits(self):
+        points = self.points(ledger_point(1, "continue"), ledger_point(2, "stop"))
+        for state, comments in self.CLOSING.items():
+            with self.subTest(state=state):
+                lines, code = advise(comments, points=points)
+                self.assertEqual((field(lines, "State"), code), ([state], 3))
+                human = field(lines, "Human")
+                self.assertEqual([h.split()[2] for h in human], ["D-7-1", "D-7-2"])
+                self.assertIn("waits for the human", field(lines, "Next")[0])
+
+    def test_a_stop_point_waits_in_every_state(self):
+        points = self.points(ledger_point(1, "stop"))
+        for state, comments in {**self.STEPS, **self.CLOSING}.items():
+            with self.subTest(state=state):
+                lines, code = advise(comments, points=points)
+                self.assertEqual((field(lines, "State"), code), ([state], 3))
+                self.assertEqual(len(field(lines, "Human")), 1)
+                self.assertIn("decision point D-7-1 is open (mode stop)", field(lines, "Human")[0])
+        for state, (comments, labels) in self.WAITING.items():
+            with self.subTest(state=state):
+                lines, code = advise(comments, labels=labels, points=points)
+                self.assertEqual((field(lines, "State"), code), ([state], 3))
+                self.assertIn("decision point D-7-1 is open (mode stop)", field(lines, "Human")[-1])
+                self.assertEqual(field(lines, "Rule"), ["`process.md`, Approved text"])
+
+    def test_a_stop_point_beside_a_continued_one_still_waits(self):
+        points = self.points(ledger_point(1, "continue"), ledger_point(2, "stop"))
+        for state, comments in self.STEPS.items():
+            with self.subTest(state=state):
+                lines, code = advise(comments, points=points)
+                self.assertEqual(code, 3)
+                self.assertEqual(len(field(lines, "Human")), 1)
+                self.assertIn("D-7-2", field(lines, "Human")[0])
+                self.assertEqual(field(lines, "Role"), [])
+
+    def test_the_budget_is_the_issues(self):
+        values = dict(VALUES, DECISION_BUDGET=("1", "issue #7 ruling"))
+        context = ctx([pm(), eng(1)], points=self.points(ledger_point(1, "continue")))
+        self.assertEqual(nxt.advise(context)[1], 0)
+        self.assertEqual(nxt.advise(dict(context, values=values))[1], 3)
+
+
 class InProcessReflectionTest(unittest.TestCase):
     """C6, the ordering: a pending reflection holds back launches, not the Assert clean record."""
 
@@ -549,7 +648,7 @@ def next_ctx(issue):
         recorded = None
     return {"number": 7, "issue": issue, "repo": {"owner": {"login": tic.OWNER}},
             "dump": dict(issue, repositoryOwner={"login": tic.OWNER}), "recorded": recorded,
-            "values": VALUES, "points": {}, "reflections": [], "head": "abc1234"}
+            "values": VALUES, "points": {}, "open_total": 0, "reflections": [], "head": "abc1234"}
 
 
 # ---- End to end -------------------------------------------------------------------------------
@@ -641,6 +740,25 @@ class EndToEndTest(EndToEndBase):
         self.assertEqual(field(lines, "Commit"), [head])
         self.assertEqual(field(lines, "State"), ["qa-due"])
         self.assertEqual(field(lines, "Input"), [f"the Engineer comment {url(1)}"])
+
+    def test_the_open_points_of_every_ledger_file_count(self):  # #242 C16
+        folder = self.proj / "_docs" / "records" / "decisions"
+        folder.mkdir()
+
+        def write(number, *efforts):
+            entries = [{"event": "open", "id": f"D-{number}-{k}", "at": "2026-12-10T10:00Z", "kind": "files",
+                        "mode": "continue", "impact": "L", "effort": effort,
+                        "questions": [{"q": "q1", "text": "?", "options": {"A": "a", "B": "b"}, "recommended": "A"}],
+                        "dependents": [], "rollback": "revert it"} for k, effort in enumerate(efforts, 1)]
+            (folder / f"{number}.jsonl").write_text("".join(json.dumps(e) + "\n" for e in entries), encoding="utf-8")
+        write(7, "S")
+        write(8, "E")
+        done = self.run_next()
+        self.assertEqual((done.returncode, field(done.stdout.splitlines(), "Human")), (0, ["none"]), done.stderr)
+        write(8, "E", "S")
+        done = self.run_next()
+        self.assertEqual(done.returncode, 3, done.stdout + done.stderr)
+        self.assertEqual(len(field(done.stdout.splitlines(), "Human")), 1)
 
     def test_unknown_exits_one(self):
         self.config([pm(), eng(1)], labels=("approved", "tier:light"))

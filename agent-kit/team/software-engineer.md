@@ -16,7 +16,7 @@ You implement one groomed task at a time.
 - Read the issue and implement what it describes
 - Implement against the acceptance criteria, do not change them. If you see before building that a criterion can't be met as written, raise it at once in your return (a decision question, `Needs the human: yes`) instead of failing it through the QA loop, and list it as `challenged` in your `Criteria list`. You may propose new wording; only the human amends an approved criterion (`_docs/agent-kit/process.md`, Approved text)
 - Stay inside the files and constraints the issue names
-- For a choice the issue doesn't settle (a decision point, `_docs/agent-kit/process.md`, Decision points), run `make decisions N=<n>`. The questions you meet at one stop are one point. Open a continue point only for kind `choice` within `DECISION_BUDGET`: take the recommendation and append its `open` entry, with its rollback and dependents, to the ledger (`_docs/agent-kit/procedures/formats.md`, Decision ledger). Otherwise append its `open` entry with mode `stop` and return `Needs the human: yes` with the decision question, and build nothing that depends on the answer. List your points' ids in your comment and on the role return's `Decisions:` line
+- For a choice the issue doesn't settle (a decision point, `_docs/agent-kit/process.md`, Decision points), run `make decisions N=<n>`. Open a continue point only for the kinds `choice`, `docs`, `files` and `body`, within `DECISION_BUDGET`: take the recommendation and append its `open` entry, with its rollback and dependents, to the ledger (`_docs/agent-kit/procedures/formats.md`, Decision ledger). Put its `Decision:` trailer on each commit. Otherwise append its `open` entry with mode `stop` and return `Needs the human: yes` with the decision question, and build nothing that depends on the answer. List your points' ids in your comment and on the role return's `Decisions:` line
 - A rework item `make decisions` lists for your issue is yours to do when the orchestrator relaunches you: apply the rollback or build the chosen option, commit, then append the `reworked` entry naming that commit
 - Read each standard on the issue's `Standards:` line (in `_docs/standards/`) before building, and run its check before handing over
 - On an issue that changes a kit doc, your `Engineer:` comment answers the five questions of `procedures/writing-kit-docs.md`, The checklist, with the `make doc-words BASE=<branch point>` output and the `make doc-words ROLE=<role>` output, before and after, for each role whose path changed
@@ -25,7 +25,7 @@ You implement one groomed task at a time.
 - If your code starts a paid or external process (an AI agent, a cloud service), give it a setting that swaps in a stub, and use the stub in tests and smoke checks
 - Commit at logical milestones, following **Commits** below
 - Before handing over, run **Verify** following `_docs/agent-kit/procedures/verify.md`, and fix anything it reports. Stop anything you started and remove large installs from `.scratch/`
-- Do not close the issue, and do not push
+- Do not close the issue or push
 - If the human must run or check something by hand, draft a task file from `_docs/agent-kit/templates/human-task.md` and return it to the orchestrator instead of listing the steps in a comment
 - Do not edit protected files (listed in `agent-kit.conf`). If your change affects how the project is installed, run, tested or configured, put the exact proposed change under "Proposed AGENTS.md changes" in your issue comment
 
@@ -68,6 +68,6 @@ Where the tool can launch subagents, the orchestrator launches a fresh basic-rea
 - Stage explicit paths only (`git add path/to/file`). Never use `git add .`, `git add -A` or `git commit -a`.
 - Before each commit, show `git status --short`, `git diff --check`, and the exact paths being staged.
 - Don't add co-author lines to commit messages yourself. Any attribution comes from your tool's settings.
-- Protected files (listed in `agent-kit.conf`, including `AGENTS.md` and the spec) change only with human approval. Commit them with `HUMAN_APPROVED=1` only after the human has approved that specific change in this session; `scripts/check-staged.sh` refuses them otherwise.
+- A commit that touches a protected file (listed in `agent-kit.conf`) needs `HUMAN_APPROVED=1`, set only after the human has approved that specific change in this session; `scripts/check-staged.sh` refuses it otherwise. Which commits stop for it: `process.md`, Decision points.
 - Never bypass git hooks with `--no-verify`. If a hook blocks you, fix the cause or ask the human.
 - Don't push. The orchestrator pushes the issue branch (`_docs/agent-kit/process.md`, Commits and pushes).

@@ -562,10 +562,10 @@ class MessageTest(Runner):
             "decision without Impact": (swap(MESSAGE, "Question: Should signup log usernames at all?\nImpact: L\n",
                                              "Question: Should signup log usernames at all?\n"), "Impact"),
             "Impact: High": (swap(MESSAGE, "Impact: L", "Impact: High"), "Impact has 'High'"),
-            "counts above the blocks": (swap(MESSAGE, "2 decision points", "3 decision points"), "Decision block"),
+            "counts above the blocks": (swap(MESSAGE, "1 decision points", "2 decision points"), "Decision block"),
             "ship-or-fix counts": (swap(MESSAGE, "1 ship-or-fix", "0 ship-or-fix"), "Ship-or-fix block"),
             "missing Status": (MESSAGE.rsplit("\nStatus:", 1)[0], "Status"),
-            "first line wording": (swap(MESSAGE, "Needs you: 2 decision points", "Needs you: 2 decisions"), "Needs you has"),
+            "first line wording": (swap(MESSAGE, "Needs you: 1 decision points", "Needs you: 1 decisions"), "Needs you has"),
             "Effort: L": (swap(MESSAGE, "Effort: S", "Effort: L"), "Effort has"),
             "decision id": (swap(MESSAGE, "Decision: D-12-1", "Decision: D12"), "Decision has"),
             "ship-or-fix id": (swap(MESSAGE, "Ship-or-fix: F-12-2", "Ship-or-fix: L2"), "Ship-or-fix has"),
@@ -578,42 +578,131 @@ class MessageTest(Runner):
             with self.subTest(case=name):
                 self.assert_refused("message", text, reason=reason)
 
-    # Issue #204 C9: the decision block gains Effort: and, for a continued point only, Rollback:.
+    # Issue #204 C9: the decision block has Effort:. Issue #242 C9: it is always a stop point, and
+    # the continued points go in one review block after line 1.
     STOP = ("Decision: D-12-1\nQuestion: Should signup log usernames at all?\nImpact: L\nEffort: S\n"
             "Recommended: No; drop the log line in #14.\n")
-    CONTINUED = ("Decision: D-12-3\nQuestion: Where do the signup fixtures live?\nImpact: L\nEffort: R\n"
-                 "Rollback: move tests/fixtures/signup/ back to tests/signup/; tests/test_signup.py and 5e6f7a8 "
-                 "depend on it.\nRecommended: q1=A, tests/fixtures/signup/ (taken).\n")
+    LINE = ("  review: D-12-3 q1=A (tests/fixtures/signup/); Effort R; commits 5e6f7a8; "
+            "Rollback: move tests/fixtures/signup/ back to tests/signup/\n")
+    SECOND = ("  review: D-13-1 q1=B (x (y); z), q2=A (w); Effort S; commits 1a2b3c4, 2b3c4d5; Rollback: revert both\n")
+    LABEL = "Continued since the last stop"
 
-    def message(self, *blocks: str) -> str:
-        return (f"Needs you: {len(blocks)} decision points, 0 ship-or-fix\n\n" + "".join(b + "\n" for b in blocks)
-                + "Status: #12 waits for the points above.\n")
+    def message(self, *blocks: str, review: str = "") -> str:
+        return (f"Needs you: {len(blocks)} decision points, 0 ship-or-fix\n\n" + (review + "\n" if review else "")
+                + "".join(b + "\n" for b in blocks) + "Status: #12 waits for the points above.\n")
 
-    def test_the_example_holds_a_stop_block_and_a_continued_block(self):
+    def review(self, *lines: str, count=None) -> str:
+        return f"{self.LABEL}: {len(lines) if count is None else count}\n" + "".join(lines)
+
+    def ledger(self, *points, issue: int = 12) -> None:
+        """A ledger file of the project; each point is (n, mode, answered)."""
+        folder = self.project / "_docs" / "records" / "decisions"
+        folder.mkdir(parents=True, exist_ok=True)
+        self.addCleanup(shutil.rmtree, folder, True)
+        entries = []
+        for number, mode, answered in points:
+            entry = {"event": "open", "id": f"D-{issue}-{number}", "at": "2026-12-01T10:00Z",
+                     "kind": "choice" if mode == "continue" else "scope", "mode": mode, "impact": "L", "effort": "R",
+                     "questions": [{"q": "q1", "text": "Where?", "options": {"A": "here", "B": "there"},
+                                    "recommended": "A"}], "dependents": []}
+            if mode == "continue":
+                entry["rollback"] = "move it back"
+            entries.append(entry)
+            if answered:
+                entries.append({"event": "answer", "id": entry["id"], "at": "2026-12-01T11:00Z", "answer": "approve"})
+        (folder / f"{issue}.jsonl").write_text("".join(json.dumps(e) + "\n" for e in entries), encoding="utf-8")
+
+    def test_the_example_holds_a_review_block_and_a_stop_block(self):
         self.assertIn(self.STOP, MESSAGE)
-        self.assertIn(self.CONTINUED, MESSAGE)
+        self.assertIn(self.review(self.LINE) + "\n" + self.STOP, MESSAGE)
 
-    def test_a_stop_block_and_a_continued_block_both_pass(self):
+    def test_a_message_with_and_without_a_review_block(self):
         self.assert_ok("message", self.message(self.STOP))
-        self.assert_ok("message", self.message(self.CONTINUED))
-        self.assert_ok("message", self.message(self.STOP, self.CONTINUED))
-        self.assert_ok("message", self.message(swap(self.CONTINUED, "Effort: R", "Effort: E")))
+        self.assert_ok("message", self.message(self.STOP, review=self.review(self.LINE, self.SECOND)))
+        self.assert_ok("message", self.message(review=self.review(self.LINE)))  # a stop just for the review
+
+    def test_review_block_refusals(self):  # #242 C9
+        block = self.review(self.LINE)
+        late = f"Needs you: 1 decision points, 0 ship-or-fix\n\n{self.STOP}\n{block}\nStatus: x\n"
+        cases = {
+            "count above the lines": (self.review(self.LINE, count=2), "counts 2 but there are 1 review line(s)"),
+            "count below the lines": (self.review(self.LINE, self.SECOND, count=1), "counts 1 but there are 2"),
+            "no lines": (self.review(count=1), "counts 1 but there are 0"),
+            "count 0": (self.review(count=0), "leave the block out"),
+            "a word count": (self.review(self.LINE, count="one"), "allowed: a whole number from 1"),
+            "a leading zero": (self.review(self.LINE, count="01"), "allowed: a whole number from 1"),
+            "a point twice": (self.review(self.LINE, self.LINE), "D-12-3 is reviewed twice"),
+            "a stop point too": (self.review(swap(self.LINE, "D-12-3", "D-12-1")), "never both"),
+            "an indented label": ("  " + block, "must start at column 1"),
+            "another case": (swap(block, "Continued", "continued"), "must be written"),
+            "no indent": (self.review(self.LINE.lstrip(" ")), "copied from `make decisions`"),
+            "a list marker": (self.review("- " + self.LINE.lstrip(" ")), "copied from `make decisions`"),
+            "no rollback": (self.review(self.LINE.split("; Rollback")[0] + "\n"), "copied from `make decisions`"),
+            "no commits": (self.review(swap(self.LINE, "commits 5e6f7a8; ", "")), "copied from `make decisions`"),
+            "Effort L": (self.review(swap(self.LINE, "Effort R", "Effort L")), "copied from `make decisions`"),
+            "a bad id": (self.review(swap(self.LINE, "D-12-3", "D12")), "copied from `make decisions`"),
+        }
+        for name, (review, reason) in cases.items():
+            with self.subTest(case=name):
+                self.assert_refused("message", self.message(self.STOP, review=review), reason=reason)
+        self.assert_refused("message", late, reason="goes after line 1")
+        self.assert_refused("message", self.message(self.STOP, review=block + "\n" + self.review(self.SECOND)),
+                            reason="write it once")
+
+    def test_with_n_the_block_matches_the_ledger(self):  # #242 C9
+        self.ledger((1, "stop", False), (2, "continue", True), (3, "continue", False))
+        self.ledger((1, "continue", False), issue=13)
+        both = self.review(self.LINE, self.SECOND)
+        for n in ("12", "14"):  # every ledger file counts, whichever issue the message is about
+            self.assert_ok("message", self.message(self.STOP, review=both), n)
+        cases = {
+            "a missing point": (self.review(self.LINE), "lists D-12-3, but the open continued points are D-12-3, D-13-1"),
+            "another point": (self.review(self.LINE, self.SECOND, swap(self.LINE, "D-12-3", "D-12-2")), "D-12-2, but the open"),
+            "no block": ("", "no `Continued since the last stop` block, but D-12-3, D-13-1 are open"),
+        }
+        for name, (review, reason) in cases.items():
+            with self.subTest(case=name):
+                text = self.message(self.STOP, review=review)
+                self.assert_refused("message", text, "12", reason)
+                self.assert_ok("message", text)  # without N the ledger isn't read
+
+    def test_with_n_and_nothing_open(self):
+        self.assert_ok("message", self.message(self.STOP), "12")
+        self.ledger((3, "continue", True))
+        self.assert_ok("message", self.message(self.STOP), "12")
+        self.assert_refused("message", self.message(self.STOP, review=self.review(self.LINE)), "12",
+                            "the open continued points are none")
+
+    def test_with_n_a_bad_ledger_is_refused(self):
+        self.ledger((3, "continue", False))
+        path = self.project / "_docs" / "records" / "decisions" / "12.jsonl"
+        path.write_text("not json\n", encoding="utf-8")
+        done = self.check("message", self.message(self.STOP), "12")
+        self.assertEqual((done.returncode, done.stdout), (1, ""))
+        self.assertTrue(done.stderr.startswith("check-format: _docs/records/decisions/12.jsonl line 1: not one JSON"),
+                        done.stderr)
+
+    def test_the_line_make_decisions_prints_is_accepted(self):  # #242 C8 and C9, both scripts
+        self.ledger((3, "continue", False))
+        self.ledger((1, "continue", False), issue=13)
+        done = subprocess.run([sys.executable, "-I", "-B", str(KIT / "scripts" / "decisions.py")], cwd=self.project,
+                              capture_output=True, text=True, timeout=60)
+        lines = [line + "\n" for line in done.stdout.splitlines() if line.startswith("  review: ")]
+        self.assertEqual(len(lines), 2, done.stdout + done.stderr)
+        self.assert_ok("message", self.message(self.STOP, review=self.review(*lines)), "12")
 
     def test_decision_block_refusals(self):
-        rollback = "Rollback: move tests/fixtures/signup/ back to tests/signup/; tests/test_signup.py and 5e6f7a8 depend on it.\n"
+        rollback = "Rollback: move it back\n"
         cases = {
             "stop block without Effort": (swap(self.STOP, "Effort: S\n", ""), "missing the Effort: line"),
-            "continued block without Effort": (swap(self.CONTINUED, "Effort: R\n", ""), "missing the Effort: line"),
             "Effort: L": (swap(self.STOP, "Effort: S", "Effort: L"), "Effort has 'L'"),
             "Effort: 2": (swap(self.STOP, "Effort: S", "Effort: 2"), "Effort has '2'"),
             "Effort: s": (swap(self.STOP, "Effort: S", "Effort: s"), "Effort has 's'"),
-            "empty Rollback": (swap(self.CONTINUED, rollback, "Rollback: \n"), "Rollback has an empty value"),
-            "bare Rollback": (swap(self.CONTINUED, rollback, "Rollback:\n"), "Rollback has an empty value"),
-            "Rollback before Effort": (swap(swap(self.CONTINUED, rollback, ""), "Impact: L\n", "Impact: L\n" + rollback),
-                                       "missing the Effort: line"),
-            "Rollback after Recommended": (swap(self.CONTINUED, rollback, "") + rollback, "expected a blank line"),
+            # #242 C9: the layout of a continued point until then.
+            "Rollback after Effort": (swap(self.STOP, "Effort: S\n", "Effort: S\n" + rollback), "no Rollback: line"),
+            "Rollback after Recommended": (self.STOP + rollback, "no Rollback: line"),
+            "empty Rollback": (swap(self.STOP, "Effort: S\n", "Effort: S\nRollback:\n"), "no Rollback: line"),
             "Point: line": (swap(self.STOP, "Effort: S\n", "Effort: S\nPoint: stop\n"), "no Point: line"),
-            "Point: continued": (swap(self.CONTINUED, "Effort: R\n", "Effort: R\nPoint: continued\n"), "no Point: line"),
             "Weight: line": (swap(self.STOP, "Impact: L\n", "Impact: L\nWeight: 2\n"), "no Weight: line"),
             "Point: after Recommended": (self.STOP + "Point: stop\n", "no Point: line"),
             "indented point": (swap(self.STOP, "Effort: S\n", "Effort: S\n  - point: stop\n"), "no point: line"),
@@ -685,6 +774,11 @@ class CommandTest(Runner):
             "finding with a bad N": ("KIND=finding", f"FILE={file}", "N=01"),
             "finding with a word N": ("KIND=finding", f"FILE={file}", "N=x"),
             "shell in N": ("KIND=qa", f"FILE={file}", "N=$(shell touch .scratch/pwned)"),
+            # #242 C9: N is optional for message, and checked when given.
+            "message with a bad N": ("KIND=message", f"FILE={file}", "N=01"),
+            "message with a word N": ("KIND=message", f"FILE={file}", "N=x"),
+            "message with a command in N": ("KIND=message", f"FILE={file}", "N=1;touch .scratch/pwned"),
+            "message with shell in N": ("KIND=message", f"FILE={file}", "N=$(shell touch .scratch/pwned)"),
         }
         for name, args in cases.items():
             with self.subTest(case=name):
@@ -698,7 +792,8 @@ class CommandTest(Runner):
     def test_the_script_refuses_bad_arguments_with_2(self):
         file = self.put(RETURN)
         for args in ((), ("bogus", file), ("return", "../x"), ("return", "/etc/passwd"), ("return", ".scratch/a b"),
-                     ("qa", file), ("qa", file, "0"), ("return", file, "5"), ("return", file, "5", "6")):
+                     ("qa", file), ("qa", file, "0"), ("return", file, "5"), ("return", file, "5", "6"),
+                     ("message", file, "0"), ("message", file, "x"), ("message", file, "")):
             with self.subTest(args=args):
                 done = self.run_script(*args)
                 self.assertEqual(done.returncode, 2)
@@ -1053,6 +1148,21 @@ class CloseMakeTest(unittest.TestCase):
                     self.assertEqual((done.returncode, done.stdout), (2, ""), done.stderr)
                     self.assertIn("Usage: make check-format KIND=<finding|qa|close> N=<issue number>", done.stderr)
                     self.assertFalse((folder / ".scratch" / "ran").exists(), "check-format.py ran")
+
+    def test_message_passes_n_only_when_given(self):  # #242 C9
+        cases = ((("KIND=message", "N=5"), "message .scratch/d.md 5"), (("KIND=message",), "message .scratch/d.md"),
+                 (("KIND=return", "N=5"), "return .scratch/d.md"))
+        for makefile, root in self.TARGETS:
+            for args, expected in cases:
+                with self.subTest(makefile=makefile.name, args=args):
+                    folder = self.project(root)
+                    done = self.make(folder, makefile, "FILE=.scratch/d.md", *args)
+                    self.assertEqual(done.returncode, 0, done.stderr)
+                    self.assertEqual((folder / ".scratch" / "ran").read_text(encoding="utf-8"), expected)
+            folder = self.project(root)
+            done = self.make(folder, makefile, "KIND=message", "FILE=.scratch/d.md", "N=1;true")
+            self.assertEqual((done.returncode, done.stdout), (2, ""), done.stderr)
+            self.assertFalse((folder / ".scratch" / "ran").exists(), "check-format.py ran")
 
     def test_close_with_n_runs_the_script_and_the_usage_lists_close(self):
         for makefile, root in self.TARGETS:

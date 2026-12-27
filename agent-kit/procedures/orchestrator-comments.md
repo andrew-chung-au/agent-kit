@@ -19,7 +19,7 @@ Fixed: the claim is released; nothing is merged or closed.
 
 ## Confirm
 
-Fixed: the human confirmed the new body; the hash re-check ran; the PM records the hash in a `PM:` comment. After a label first: `Approved by: human confirmation in session, <date>` and the new hash; the label stays.
+Fixed: the human confirmed the new body; the hash re-check ran; the PM records the hash in a `PM:` comment. After a label first: `Approved by: human confirmation in session, <date>` and the new hash; the label stays. No Confirm for a `body` point: the review replaces it (`process.md`, Approved text).
 **Fact:** the new hash, the old hash, what changed; an amend's criterion id and its finding or review.
 
 ## Ruling

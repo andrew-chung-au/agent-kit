@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Print an issue's next allowed step from its recorded history, and change nothing (#294).
 
+Doc: `process.md`, Decision points
 Doc: `process.md`, Second QA launch
 Doc: `process.md`, Reading a return
 Doc: `procedures/orchestrator-comments.md`, Assert clean record
@@ -62,8 +63,10 @@ States (the order they are tested in):
     close-comment-due  the PASSes the tier needs are recorded
 Choices (D-294-4): the hash check gates every state but issue-close-due and records-missing,
 where the close gate's own tier rule decides, so the two agree (C7). Any Human line (an open
-decision point, a finding routed to the human, an order breach, a hash mismatch) makes Next
-wait for the human. A pending reflection (C6) holds back every launch, but not the Assert clean
+stop point, a finding routed to the human, an order breach, a hash mismatch) makes Next
+wait for the human. An open continued point is a Human line only from close-comment-due on;
+before that, one Human line asks for the review when the open points of every ledger file reach
+DECISION_BUDGET (#242). A pending reflection (C6) holds back every launch, but not the Assert clean
 record, which comes first after a QA launch.
 
 Exit codes: 0 a step is offered; 3 the step waits for the human; 1 State: unknown; 2 usage.
@@ -212,10 +215,19 @@ def derive(ctx):
                 return clean
         return None
 
-    def add_points():
+    def ask_points(mode=None):
+        """A Human line per open point, or per open point of one mode."""
         for p in open_points:
-            advice.ask(f"decision point {p['id']} is open (mode {p['mode']}); answer it first "
-                       f"(`make decisions N={number}`)", RULE["points"])
+            if mode in (None, p["mode"]):
+                advice.ask(f"decision point {p['id']} is open (mode {p['mode']}); answer it first "
+                           f"(`make decisions N={number}`)", RULE["points"])
+
+    def ask_review():
+        """One Human line when the open continued points of every issue reach the budget (#242)."""
+        total, budget = ctx["open_total"], int(check_format.setting(ctx["values"], "DECISION_BUDGET"))
+        if decisions.budget_state(total, budget) != "within budget":
+            advice.ask(f"the open continued points ({total}) have reached DECISION_BUDGET ({budget}): stop for the "
+                       "review alone, and launch no role until it is answered (`make decisions`)", RULE["points"])
 
     # The close gate decides first: make next offers make issue-close only when it would close.
     try:
@@ -254,7 +266,7 @@ def derive(ctx):
                        "the record doesn't show QA changed nothing; the human decides", RULE["assert"])
         else:
             advice.set("issue-close-due", f"make issue-close N={number}", RULE["close"])
-        add_points()
+        ask_points()
         if rework:
             advice.missing += [f"rework {p['id']}: its reworked entry (`make decisions N={number}`)" for p in rework]
             advice.ask("a rework item has no reworked entry, and Lifecycle step 9 refuses the close", RULE["close"])
@@ -264,6 +276,7 @@ def derive(ctx):
         advice.set("not-approved", "waits for the human", RULE["approved"])
         advice.ask("the issue has no approved label; the human reads the groomed body and labels it",
                    RULE["approved"])
+        ask_points("stop")
         return advice.lines()
     body = data["body"]
     if not isinstance(body, str):
@@ -273,6 +286,7 @@ def derive(ctx):
         advice.set("hash-mismatch", "waits for the human", RULE["approved"])
         advice.ask(f"Body sha256 {digest} is not the recorded {ctx['recorded'] or 'none'} "
                    f"(`make issue-hash N={number}`); show the human the diff of the body", RULE["approved"])
+        ask_points("stop")
         return advice.lines()
     pm = [c for c in comments if c[2].startswith("PM:") and issue_record.recorded_hash(c[2]) == digest]
     if pm and re.search(r"^Grooming authorised by: approved label", pm[-1][2], re.M):
@@ -283,6 +297,7 @@ def derive(ctx):
             advice.set("confirm-missing", "waits for the human", RULE["approved"])
             advice.ask("label-first path: no owner Orchestrator Confirm comment with `Approved by: human "
                        f"confirmation in session` names Body sha256 {digest}", RULE["approved"])
+            ask_points("stop")
             return advice.lines()
     try:
         tier = issue_record.effective_tier(names, comments, body)
@@ -292,7 +307,6 @@ def derive(ctx):
         raise Unknown("the effective tier can't be read")
     if tier == "light":
         raise Unknown("Light is not covered")
-    add_points()
 
     for (first, v1), (second, _) in zip(after, after[1:]):
         between = record(first, before=second[0])
@@ -359,6 +373,16 @@ def derive(ctx):
                        "comment, after the human's merge and git fetch origin)", RULE["close-comment"])
             advice.missing.append("the human's merge of the pull request, named on the Close comment's "
                                   "Merge commit: line")
+
+    # An open stop point waits in every state. A continued point waits only once the Close comment
+    # is due, or, as one review line, at the budget (#242). Points come first in the Human lines.
+    others, advice.human = advice.human, []
+    if advice.state == "close-comment-due":
+        ask_points()
+    else:
+        ask_points("stop")
+        ask_review()
+    advice.human += others
 
     pending = ctx["reflections"]
     if pending:
@@ -444,11 +468,12 @@ def gather(number: int) -> dict:
     except (settings.SettingsError, KeyError, TypeError) as error:
         raise Unknown(f"the settings refuse: {error}")
     try:
-        points = decisions.read_ledger(decisions.LEDGER).get(number, {})
+        ledger = decisions.read_ledger(decisions.LEDGER)
     except decisions.Refusal as error:
         raise Unknown(f"make decisions would refuse: {error.place}: {error.reason}")
     return {"number": number, "issue": issue, "repo": repo, "dump": dump, "recorded": recorded,
-            "values": values, "points": points, "reflections": pending_reflections(number),
+            "values": values, "points": ledger.get(number, {}), "open_total": decisions.open_points(ledger),
+            "reflections": pending_reflections(number),
             "head": git("rev-parse", "--short", "HEAD").strip()}
 
 
