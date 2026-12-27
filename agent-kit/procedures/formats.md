@@ -8,7 +8,7 @@ Every field is `<Label>: <value>` alone on its line from column 1, as in "Lines 
 
 A recommendation is never empty. `none` is allowed only as `none, because <reason>`.
 
-Check a file before you send or post it: `make check-format KIND=<return|finding|qa|message|close> FILE=.scratch/<name> [N=<issue number>]` (N for `finding`, `qa` and `close`). It prints `ok`, or one line per problem. It checks shape, not truth. For `qa` it also reads the issue's settings (`agent-kit.conf` and the dump `.scratch/issue-<n>.json`), so run `make settings N=<n>` first; it then checks that the verdict and the `Findings:` counts follow from the findings (`team/qa-engineer.md`). `close` checks a Close comment draft as posted, CRLF refused, against the dump of `make issue-dump N=<n>` (`procedures/orchestrator-comments.md`, Close).
+Check a file before you send or post it: `make check-format KIND=<return|finding|qa|message|close> FILE=.scratch/<name> [N=<issue number>]` (N for `finding`, `qa` and `close`; optional for `message`, where it also compares the review block with the open continued points of the decision ledger). It prints `ok`, or one line per problem. It checks shape, not truth. For `qa` it also reads the issue's settings (`agent-kit.conf` and the dump `.scratch/issue-<n>.json`), so run `make settings N=<n>` first; it then checks that the verdict and the `Findings:` counts follow from the findings (`team/qa-engineer.md`). `close` checks a Close comment draft as posted, CRLF refused, against the dump of `make issue-dump N=<n>` (`procedures/orchestrator-comments.md`, Close).
 
 ## Role return
 
@@ -157,8 +157,8 @@ The sweep's rulings go in `_docs/records/findings-rulings.jsonl`, append-only, o
 
 Where decision points live while the work runs (`process.md`, Decision points): one file per issue, `_docs/records/decisions/<issue>.jsonl`, append-only, one JSON object per line. A line is never edited or deleted; the role that writes a line commits it with its work. The ledger is a process record, as the findings log is, so writing it is never `scope` work. Three events:
 
-- `open`: a role met a decision point. Keys: `event`, `id` (`D-<issue>-<n>`, of the issue the file names), `at` (UTC, `YYYY-MM-DDTHH:MMZ`), `kind` (a stop kind or `choice`), `mode` (`stop` or `continue`; `continue` only for `choice`), `impact` (`L`, `M`, `C`), `effort` (`S`, `R`, `E`: the rework if the answer changes), `questions` (`q1`, `q2`, ... in order, each with `text`, lettered `options` from `A` and a `recommended` option it offers), `dependents` (paths, commits or issue ids; may be empty), and for `continue` only `rollback` (what to undo, and where). No `points` key: points come from `effort`.
-- `answer`: the orchestrator records the human's answer. Keys: `event`, `id`, `at`, `answer` (`approve`, `reject`, or `q<n>=<option>` pairs separated by a comma). One per point; it closes the point.
+- `open`: a role met a decision point. Keys: `event`, `id` (`D-<issue>-<n>`, of the issue the file names), `at` (UTC, `YYYY-MM-DDTHH:MMZ`), `kind` (a stop kind or a continue kind), `mode` (`stop` or `continue`; a stop kind is never `continue`, `docs` and `files` are never `stop`, and `body` is `continue` only at impact `L`), `impact` (`L`, `M`, `C`), `effort` (`S`, `R`, `E`: the rework if the answer changes), `questions` (`q1`, `q2`, ... in order, each with `text`, lettered `options` from `A` and a `recommended` option it offers), `dependents` (paths, commits or issue ids; may be empty), and for `continue` only `rollback` (what to undo, and where). No `points` key: points come from `effort`.
+- `answer`: the orchestrator records the human's answer. Keys: `event`, `id`, `at`, `answer` (`approve`, `reject`, or `q<n>=<option>` pairs separated by a comma), and optionally `by`: only `silence`, only with `approve` on a continued point (`asking-the-human.md`, Answer per point). One per point; it closes the point.
 - `reworked`: the Engineer finished a rework item. Keys: `event`, `id`, `at`, `commit` (7 to 40 lowercase hex).
 
 ```
@@ -167,4 +167,10 @@ Where decision points live while the work runs (`process.md`, Decision points): 
 {"event": "reworked", "id": "D-12-3", "at": "2026-11-24T11:30Z", "commit": "9a8b7c6"}
 ```
 
-A continue point answered `reject`, or with an option other than the one taken, is a rework item until a `reworked` entry names the commit. `make decisions [N=<n>]` (read-only) lists each open point with its id, impact, effort, points, mode, age in whole days and dependents, then each rework item, then `open points <p>, budget <b>:` and `within budget`, `budget reached` or `over budget` (exit 1); with N, the issue's points against the open points of every issue, with the issue's `DECISION_BUDGET` (read as `make settings N=<n>` reads it). It prints `none` when nothing is open, and refuses a bad file or line by name (`scripts/decisions.py`).
+Its text values are one line each, with no control character or Unicode line separator. A continue point answered `reject`, or with an option other than the one taken, is a rework item until a `reworked` entry names the commit. `make decisions [N=<n>]` (read-only) lists each open point with its id, impact, effort, points, mode, age in whole days and dependents, and under each continued one its review line, which the message to the human copies:
+
+```
+  review: D-<issue>-<n> <q>=<option> (<option text>), ...; Effort <S|R|E>; commits <short shas, or none>; Rollback: <rollback>
+```
+
+The commits are those on the current branch with the point's `Decision:` trailer, from one `git log`; when git can't be read, the command refuses. Then it lists each rework item, with the commits to revert and the rollback, then `open points <p>, budget <b>:` and `within budget`, `budget reached` or `over budget` (exit 1); with N, the issue's points against the open points of every issue, with the issue's `DECISION_BUDGET` (read as `make settings N=<n>` reads it). It prints `none` when nothing is open, and refuses a bad file or line by name (`scripts/decisions.py`).

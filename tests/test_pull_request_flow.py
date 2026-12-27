@@ -46,18 +46,73 @@ class DecisionPointsTest(unittest.TestCase):
                       DECISION_POINTS)
 
     def test_the_gate_kind_keeps_merge_label_and_waiver(self):  # C1, C6
-        self.assertIn("- `gate`: a label, a merge, a push other than the session's own branch under the "
-                      "project's push opt-in, a waiver or an override.", DECISION_POINTS)
-        self.assertNotIn("`gate`: a label, a merge, a push, a waiver", DECISION_POINTS)
+        # #242 C1: each case named, with the merge of the default branch left out (C5).
+        self.assertIn("- `gate`: a label; a push to `main` or a merge of a pull request into it (the human's only); a "
+                      "merge of any branch but the default one into the issue's branch; a push other than the issue's "
+                      "own branch under the project's push opt-in; a waiver; an override.", DECISION_POINTS)
+        self.assertNotIn("`gate`: a label, a merge,", DECISION_POINTS)
+
+    def test_the_narrowed_stop_kinds_and_the_rule(self):  # #242 C1
+        for phrase in ("A point whose effect git can roll back on a branch other than the default branch is a continue "
+                       "point. A point whose effect a revert doesn't undo is a stop point",
+                       "- `protected`: a change or commit that touches a live path, `AGENTS.md` included.",
+                       "- `scope`: a change of what the issue delivers, such as new behaviour or a dropped criterion.",
+                       "- `amend`: amending an approved criterion (Approved text)."):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, DECISION_POINTS)
+
+    def test_doc_paths_and_live_paths(self):  # #242 C2
+        part = DECISION_POINTS.split("**Doc paths and live paths.**", 1)[1].split("**Stop kinds**", 1)[0]
+        doc, live = part.split("Every other protected path is live:", 1)
+        for path in ("the `.md` files directly in the kit folder", "`procedures/`", "`team/`", "`templates/`"):
+            with self.subTest(doc=path):
+                self.assertIn(path, doc)
+        for path in ("`scripts/`", "`githooks/`", "`environments/`", "`claude-code/`", "`opencode/`", "`codebuddy/`",
+                     "`antigravity/`", "`kiro/`", "with any `.md` file inside them", "`agent-kit.conf`", "`AGENTS.md`",
+                     "`CLAUDE.md`", "`Makefile`", "the tool settings",
+                     "the repo-root paths the pre-commit dispatcher guards"):
+            with self.subTest(live=path):
+                self.assertIn(path, live)
+                self.assertNotIn(path, doc)
+
+    def test_doc_commits_wait_until_the_guard_issue_lands(self):  # #242, D-242-2 q1=A: one sentence
+        self.assertEqual(DECISION_POINTS.count("#258"), 1)
+        self.assertIn("Until #258 lands, every commit that touches a protected path, and every merge the "
+                      "`pre-merge-commit` hook refuses, still waits for the human's approval before it is made with "
+                      "`HUMAN_APPROVED=1`, and is logged as a `protected` stop.", DECISION_POINTS)
+
+    def test_merging_the_default_branch(self):  # #242 C5
+        part = DECISION_POINTS.split("**Merging the default branch**", 1)[1].split("**Answers and rework.**", 1)[0]
+        for phrase in ("A clean merge is no decision point",
+                       "equals `main`'s version (`MERGE_HEAD`) or the branch's (`HEAD`)",
+                       "A doc path that had a conflict and equals neither, because you resolved it, makes a `docs` "
+                       "point; the merge commit carries its trailer.",
+                       "A live path that had a conflict and equals neither is a `protected` stop: show the conflicted "
+                       "hunks and your resolution, and commit with `HUMAN_APPROVED=1` only after the human approves."):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, part)
+
+    def test_rework_reverts_through_the_hooks(self):  # #242 C11
+        self.assertIn("Revert with `git revert --no-commit` and then `git commit`, so the hooks run; cherry-pick and "
+                      "rebase are not gated (`blueprints.md`, Git hooks). The revert commit carries the same "
+                      "`Decision:` trailer.", DECISION_POINTS)
+
+    def test_the_review_stop_at_the_budget(self):  # #242 C12
+        orchestrator = section(PROCESS, "Orchestrator")
+        self.assertIn("makes a stop just for the review, with no other question, and launches no new role until it is "
+                      "answered", orchestrator)
+        step3 = LIFECYCLE.split("3. Before launching", 1)[1].split(" 4. ", 1)[0]
+        self.assertIn("launch no new role and stop just for the review", step3)
+        step7 = LIFECYCLE.split("7. On PASS", 1)[1].split(" 8. ", 1)[0]
+        self.assertIn("the review of the open continued points", step7)
+        self.assertIn("A stop just for the review, at the budget, comes earlier.", step7)
 
 
 class CommitsAndPushesTest(unittest.TestCase):
     def test_who_pushes(self):  # #239 C2, rewritten by #257 C2 and C3
         for phrase in ("Only the human pushes to `main` and merges a pull request into `main`.",
-                       "An agent may merge the default branch into its own issue branch to update it; when that "
-                       "merge needs `HUMAN_APPROVED=1` is #242 C5 and #258 C6.",
-                       "Until #258 lands, `pre-merge-commit` asks for `HUMAN_APPROVED=1` on every merge commit, so "
-                       "the agent asks the human first.",
+                       "An agent may merge the default branch into its own issue branch; whether that "
+                       "merge waits for the human is in Decision points, Merging the default branch.",  # #242 C5
                        "A merge into the default branch, and a merge of any other branch into the issue branch, stay "
                        "the human's (`gate`).",
                        "The orchestrator pushes the issue branch with the plain `git push -u origin <current branch>`",
@@ -70,7 +125,7 @@ class CommitsAndPushesTest(unittest.TestCase):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, COMMITS)
         for gone in ("Merges into `main` need approval too", "AGENT_KIT_CLOUD_PUSH",
-                     "an agent makes it only after the human approves it",
+                     "an agent makes it only after the human approves it", "is #242 C5 and #258 C6",
                      "Lifecycle step 10 is unchanged"):
             with self.subTest(gone=gone):
                 self.assertNotIn(gone, COMMITS)
@@ -112,7 +167,10 @@ class CommitsAndPushesTest(unittest.TestCase):
                        "**Assert clean** passed after each",
                        "A head whose only later commits touch `_docs/records/`",
                        "the body hash matches the recorded one (`make issue-hash N=<n>`)",
-                       "every commit that touched a protected path was approved by the human",
+                       # #242 C13: three ways a protected commit counts, and the one that keeps the draft.
+                       "every commit that touched a protected path was approved by the human, or is a merge Decision "
+                       "points clears, or touched no live path and carries the `Decision:` trailer of a closed `docs` "
+                       "or `files` point; a doc commit with neither keeps the draft;",
                        "**Verify**, and CI on the head commit, fail only on pre-existing failures named by finding id",
                        "`make decisions N=<n>` lists no open point and no rework item of the issue",
                        "no ship-or-fix, waiver or amend is waiting",

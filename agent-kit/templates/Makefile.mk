@@ -68,12 +68,14 @@ issue-hash: ## Print an issue body's sha256, author and owner check: make issue-
 # data; for qa it also reads agent-kit.conf and the dump .scratch/issue-<N>.json, so run
 # `make settings N=<n>` first, and for close the same two, so run `make issue-dump N=<n>`.
 # KIND is one word from the list; N, the issue number, is required for finding, qa and
-# close and not passed for the others.
+# close, optional for message (it then also reads the decision ledger, to compare the review
+# block with the open continued points) and not passed for return.
 check-format: ## Check a report's fixed fields (see _docs/agent-kit/procedures/formats.md): make check-format KIND=<return|finding|qa|message|close> FILE=.scratch/<name> [N=<issue number>]
 	$(if $(and $(filter 1,$(words $(value KIND))),$(filter return finding qa message close,$(value KIND))),,$(error Usage: make check-format KIND=<return|finding|qa|message|close> FILE=.scratch/<name> [N=<issue number>]))
 	$(if $(filter finding qa close,$(value KIND)),$(if $(call issue-number-ok,$(value N)),,$(error Usage: make check-format KIND=<finding|qa|close> N=<issue number> FILE=.scratch/<name> - N is required for finding, qa and close)))
+	$(if $(and $(filter message,$(value KIND)),$(value N)),$(if $(call issue-number-ok,$(value N)),,$(error Usage: make check-format KIND=message FILE=.scratch/<name> [N=<issue number>] - N compares the review block with the decision ledger)))
 	$(if $(call issue-file-ok,$(value FILE)),,$(error Usage: make check-format KIND=<return|finding|qa|message|close> FILE=.scratch/<name> [N=<issue number>] - FILE: one word under .scratch/ with letters digits . _ / - only))
-	@python3 -B _docs/agent-kit/scripts/check-format.py "$$KIND" "$$FILE" $(if $(filter finding qa close,$(value KIND)),"$$N")
+	@python3 -B _docs/agent-kit/scripts/check-format.py "$$KIND" "$$FILE" $(if $(and $(value N),$(filter finding qa message close,$(value KIND))),"$$N")
 
 # route-findings is read-only. It checks N as issue-hash does, writes the issue's dump as
 # settings does (needs gh), then prints one line per failing finding of the latest owner

@@ -8,14 +8,13 @@ Doc: `procedures/orchestrator-comments.md`, Close
 Run from the project folder as
     make check-format KIND=<return|finding|qa|message|close> FILE=.scratch/<name> [N=<issue number>]
 or directly: python3 -B <kit>/scripts/check-format.py KIND FILE [N]. N is required for
-`finding`, `qa` and `close` and refused for the others.
+`finding`, `qa` and `close`, optional for `message` and refused for `return`.
 
 The layouts are defined once each: the role return and the finding in
 procedures/formats.md, the QA comment in team/qa-engineer.md, the message to the human in
 procedures/asking-the-human.md. This file holds them in one table, FORMATS (KIND to its
-fields, each with its allowed values); a later KIND adds a row there. A block field may be
-optional (OPTIONAL: the decision block's `Rollback:` line, issue #204), and a block may refuse
-labels by name (REFUSED_LINES: `Point:` and `Weight:` in a decision block).
+fields, each with its allowed values); a later KIND adds a row there. A block may refuse
+labels by name (REFUSED_LINES: `Point:`, `Weight:` and `Rollback:` in a decision block).
 
 The line rule (procedures/orchestrator-comments.md, "Lines scripts read"): every field is
 `<Label>: <value>` alone on its line from column 1, the label worded exactly (case
@@ -29,6 +28,13 @@ through settings.read_settings at the issue level, then checks that the comment 
 `QA: FAIL` exactly when a finding block fails (finding_fails below), that the `Findings:`
 counts match the failing and logged blocks, and that a `Related:` id of this issue is in a
 block of the same comment or of an earlier owner `QA:` comment in the dump.
+
+`message` may hold one review block (issue #242) after line 1 and one blank line, before the
+first other block: `Continued since the last stop: <n>`, then n review lines as `make
+decisions` prints them. Its count, line shape and ids are checked. With N it also reads every
+ledger file, through decisions.py loaded by path, and refuses a block whose ids differ from
+the open continued points, and a missing block while any are open. N names the issue the
+message is about; the points compared are those of every issue, as the budget counts them.
 
 `close` checks a Close comment draft before it is posted (issue #288). It has no FORMATS
 row: it reads the Close lines through issue_record.py, the module `make issue-close`
@@ -55,8 +61,8 @@ Output: `ok` and exit 0, or one line per problem on standard error,
 (or `check-format: <FILE>: <reason>` when the file or, for `qa`, the dump or the settings
 can't be read) and exit 1. A usage error prints the usage and exits 2 without reading
 anything. File text in a reason goes through settings.py's clip()/echo(). The script reads
-FILE, and for `qa` and `close` the conf and the dump, as data, writes nothing, and starts no
-process.
+FILE, for `qa` and `close` the conf and the dump, and for `message` with N the ledger, as data,
+writes nothing, and starts no process.
 
 Interface for other kit scripts: FINDING_FIELDS (the eleven findings-log JSON keys in
 order) and check_finding(finding, issue), which checks a finding given as a dict of key to
@@ -156,22 +162,24 @@ def key_of(label: str) -> str:
 
 FINDING_LABELS = tuple((label_of(key), FINDING_KINDS[key]) for key in FINDING_FIELDS)
 
-# A field whose label is in OPTIONAL may be left out; when present it sits in its place in
-# the order. A decision block has one (issue #204): `Rollback:`, only for a continued point,
-# between `Effort:` and `Recommended:`; no `Rollback:` line means a stop point. The labels in
-# REFUSED_LINES are refused inside the block they name, with the reason given.
+# A decision block is always a stop point. The points continued since the last stop go in one
+# review block (issue #242): `Continued since the last stop: <n>`, then n lines copied from
+# `make decisions`. The labels in REFUSED_LINES are refused inside the block they name, with the
+# reason given.
+REVIEW_LABEL = "Continued since the last stop"
+REVIEW_COUNT = re.compile(r"[1-9][0-9]{0,5}")
+REVIEW_LINE = re.compile(rf"  review: ({DECISION_ID}) q1=[A-Z] \(.+\); Effort (?:{'|'.join(SRE[1])}); "
+                         r"commits (?:none|[0-9a-f]{4,40}(?:, [0-9a-f]{4,40})*); Rollback: .*\S.*")
 DECISION_BLOCK = (
     ("Decision", ("pattern", DECISION_ID, "`D-<issue>-<n>`")),
     ("Question", ("text",)),
     ("Impact", LMC),
     ("Effort", SRE),
-    ("Rollback", ("text",)),
     ("Recommended", ("recommendation",)),
 )
-OPTIONAL = {"Decision": ("Rollback",)}
-REFUSED_LINES = {"Decision": (("Point", "Weight"),
-                              "a decision block has no {label}: line; a Rollback: line marks a continued point, "
-                              "and its absence a stop point")}
+REFUSED_LINES = {"Decision": (("Point", "Weight", "Rollback"),
+                              "a decision block has no {label}: line; it is always a stop point, and a continued "
+                              f"point goes in the `{REVIEW_LABEL}` block")}
 SHIP_OR_FIX_BLOCK = (
     ("Ship-or-fix", ("pattern", FINDING_ID, "`F-<issue>-<n>`")),
     ("Impact", LMC),
@@ -182,8 +190,8 @@ SHIP_OR_FIX_BLOCK = (
 
 # The one table. Each row: the first line (a fixed pattern, or None), the field lines that
 # follow it, the blocks (first label -> fields; each block after one blank line), which
-# head field holds the block counts, the tail fields (after one blank line) and what may
-# follow ("nothing", "requests" after `Needs the human: yes`, "detail" unchecked, or
+# head field holds the block counts, the tail fields (after one blank line), the label of a
+# review block that may come before the other blocks (`message` only) and what may follow ("nothing", "requests" after `Needs the human: yes`, "detail" unchecked, or
 # "detail-no-findings": unchecked but holding no finding label).
 FORMATS = {
     "return": {"first": None, "head": RETURN_FIELDS, "blocks": {}, "counts": None,
@@ -199,11 +207,12 @@ FORMATS = {
                 "head": (("Needs you", ("pattern", rf"{WHOLE} decision points, {WHOLE} ship-or-fix",
                                         "`<n> decision points, <n> ship-or-fix`")),),
                 "blocks": {"Decision": DECISION_BLOCK, "Ship-or-fix": SHIP_OR_FIX_BLOCK},
-                "counts": "Needs you", "tail": (("Status", ("text",)),), "after": "detail"},
+                "counts": "Needs you", "tail": (("Status", ("text",)),), "review": REVIEW_LABEL, "after": "detail"},
 }
 CLOSE = "close"  # no FORMATS row: the Close lines are read through issue_record.py (see run_close)
 KINDS = (*FORMATS, CLOSE)
 NEEDS_N = ("finding", "qa", CLOSE)
+TAKES_N = ("message",)  # N is optional: it turns on the comparison with the decision ledger
 
 
 def verdict_of(first_line: str):
@@ -214,7 +223,7 @@ REQUEST_LABELS = ("Approval needed", "Decision needed")
 REQUEST_HEADER = re.compile(r"(?:Approval needed|Decision needed): \S")
 ALL_LABELS = sorted({label for row in FORMATS.values()
                      for fields in [row["head"], row["tail"], *row["blocks"].values()]
-                     for label, _ in fields}, key=len, reverse=True)
+                     for label, _ in fields} | {REVIEW_LABEL}, key=len, reverse=True)
 # A line that carries a label, perhaps indented or after a list marker, any case, any spacing.
 LABELLED = re.compile(r"([ \t]*(?:(?:[-*+]|[0-9]+\.)[ \t]+)?)(" + "|".join(re.escape(x) for x in ALL_LABELS)
                       + r"):(.*)", re.I | re.S)
@@ -341,6 +350,8 @@ class Checker:
         self.problems = []  # (line number, reason)
         self.ids = {}
         self.findings = []  # (dict of key -> value, dict of key -> line index) per finding block
+        self.review = None  # `message`: decision id -> line index in the review block, once read
+        self.continued = None  # `message` with N: the ids of the open continued points
 
     def problem(self, index: int, reason: str) -> None:
         self.problems.append((index + 1, reason))
@@ -381,15 +392,12 @@ class Checker:
 
     def read_fields(self, i: int, fields: tuple, what: str, block: str | None = None):
         """Read field lines in order from line index i. Returns (next index, {label: (value, index)}).
-        `block` names the block, for its OPTIONAL fields and REFUSED_LINES."""
+        `block` names the block, for its REFUSED_LINES."""
         values = {}
         labels = [label for label, _ in fields]
-        optional = OPTIONAL.get(block, ())
         for position, (label, kind) in enumerate(fields):
             i = self.skip_refused(i, block)
             line = self.line(i)
-            if label in optional and (line is None or not self.form_problem(line, label)[0]):
-                continue  # an optional field left out
             if line is None or line.strip(" \t") == "":
                 self.problem(i, f"missing the {label}: line of the {what}")
                 continue
@@ -455,6 +463,50 @@ class Checker:
                 return label
         return None
 
+    def read_review(self, i: int, label: str) -> int:
+        """Read the review block whose label line is at index i: a count, then that many review
+        lines up to the next blank line. Returns the index after the block."""
+        start, ids, found = i, {}, 0
+        _, reason = self.form_problem(self.line(i), label)
+        count = "" if reason else self.line(i)[len(label) + 2:].rstrip(" \t")
+        if reason:
+            self.problem(i, reason)
+        elif not REVIEW_COUNT.fullmatch(count):
+            self.problem(i, f"{label} has {echo(count)}; allowed: a whole number from 1, no leading zero (with no "
+                            "open continued point, leave the block out)")
+            count = ""
+        i += 1
+        while self.line(i) not in (None, ""):
+            found += 1
+            match = REVIEW_LINE.fullmatch(self.line(i))
+            if match is None:
+                self.problem(i, "a review line must be copied from `make decisions` with its two spaces, as `  review: "
+                                "D-<issue>-<n> <q>=<option> (<text>), ...; Effort <S|R|E>; commits <shas or none>; "
+                                f"Rollback: <text>`, found {echo(self.line(i))}")
+            elif match.group(1) in ids:
+                self.problem(i, f"{match.group(1)} is reviewed twice (first at line {ids[match.group(1)] + 1})")
+            else:
+                ids[match.group(1)] = i
+            i += 1
+        if count and int(count) != found:
+            self.problem(start, f"{label} counts {count} but there are {found} review line(s)")
+        self.review = {**(self.review or {}), **ids}
+        return i
+
+    def check_continued(self, label: str) -> None:
+        """`message` with N: the review block lists the open continued points of every ledger file."""
+        if self.continued is None:
+            return
+        wanted = ", ".join(self.continued)
+        if self.review is None:
+            if self.continued:
+                self.problem(0, f"no `{label}` block, but {wanted} are open continued points (`make decisions` "
+                                "prints their review lines)")
+        elif set(self.review) != set(self.continued):
+            self.problem(min(self.review.values(), default=0),
+                         f"the `{label}` block lists {', '.join(self.review) or 'no point'}, but the open continued "
+                         f"points are {wanted or 'none'} (`make decisions` lists them)")
+
     def run(self, row: dict) -> None:
         i = 0
         if row["first"] is not None:
@@ -466,7 +518,15 @@ class Checker:
         i, head = self.read_fields(i, row["head"], "header")
         self.check_values(head, row["head"])
         counts = {label: 0 for label in row["blocks"]}
+        review = row.get("review")
         while True:
+            if review and self.block_start(i, (review,)):
+                if self.review is not None:
+                    self.problem(i + 1, f"a second `{review}` block; write it once")
+                elif any(counts.values()):
+                    self.problem(i + 1, f"the `{review}` block goes after line 1, before the first other block")
+                i = self.read_review(i + 1, review)
+                continue
             label = self.block_start(i, row["blocks"])
             if label is None:
                 break
@@ -477,10 +537,15 @@ class Checker:
                 self.check_finding_block(values, start)
             else:
                 self.check_values(values, row["blocks"][label])
+            if self.review and label in values and values[label][0] in self.review:
+                self.problem(start, f"{values[label][0]} is in the `{review}` block too; a point stopped or was "
+                                    "continued, never both")
             counts[label] += 1
         if row["counts"] and row["counts"] in head:
             self.check_counts(row, head[row["counts"]], counts)
         self.check_related()
+        if review:
+            self.check_continued(review)
         if row["tail"]:
             if self.line(i) != "":
                 self.problem(i, f"expected a blank line, then the {row['tail'][0][0]}: line")
@@ -593,7 +658,7 @@ class Checker:
                 fence = marker
 
 
-def run_checker(kind: str, text: str, issue: int | None, values=None, known=None):
+def run_checker(kind: str, text: str, issue: int | None, values=None, known=None, continued=None):
     """The problems of a file's text, and the Checker that read it (None after a BOM)."""
     if text.startswith(BOM):
         return [(1, "starts with a UTF-8 byte order mark; save the file without one")], None
@@ -609,15 +674,17 @@ def run_checker(kind: str, text: str, issue: int | None, values=None, known=None
             checker.problem(1, "no finding block; a finding starts with an Id: line")
         return [(max(n - 1, 1), reason) for n, reason in checker.problems], checker
     checker = Checker(lines, issue, values, known)
+    checker.continued = continued
     checker.run(row)
     return checker.problems, checker
 
 
-def check_text(kind: str, text: str, issue: int | None, values=None, known=None) -> list:
+def check_text(kind: str, text: str, issue: int | None, values=None, known=None, continued=None) -> list:
     """(line number, reason) for each problem in a file's text. For `qa`, `values` (read_settings'
     result) turns on the verdict checks and `known` (ids of earlier owner QA: comments) the
-    Related: check."""
-    return run_checker(kind, text, issue, values, known)[0]
+    Related: check. For `message`, `continued` (the ids of the open continued points) turns on
+    the comparison with the review block."""
+    return run_checker(kind, text, issue, values, known, continued)[0]
 
 
 def read_qa(text: str, issue: int, values=None, known=None):
@@ -704,18 +771,34 @@ NO_CLOSE = "no owner Orchestrator Close comment"
 CANNOT_TELL = "cannot tell whether the issue may be closed (the record or a setting cannot be read)"
 
 
-def load_issue_record():
-    """issue_record.py, loaded by path from this folder as settings.py is, only when KIND=close
-    runs. It imports `settings` by name when a rule needs a setting; that name resolves to the
-    settings module this file already loaded, so it works under `python3 -I`. No bytecode is
-    written."""
+def load_script(file_name: str):
+    """A script of this folder, loaded by path as settings.py is, only when a KIND needs it. No
+    bytecode is written."""
     sys.dont_write_bytecode = True
-    sys.modules.setdefault("settings", settings)
-    path = Path(__file__).resolve().parent / "issue_record.py"
-    spec = importlib.util.spec_from_file_location("kit_issue_record_for_check_format", path)
+    path = Path(__file__).resolve().parent / file_name
+    spec = importlib.util.spec_from_file_location(f"kit_{path.stem}_for_check_format", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def load_issue_record():
+    """issue_record.py, for KIND=close. It imports `settings` by name when a rule needs a
+    setting; that name resolves to the settings module this file already loaded, so it works
+    under `python3 -I`."""
+    sys.modules.setdefault("settings", settings)
+    return load_script("issue_record.py")
+
+
+def open_continued_points() -> list:
+    """The ids of the open continued points of every ledger file, read as `make decisions` reads
+    them (decisions.py, loaded here because it loads this file). CheckError on a bad ledger."""
+    decisions = load_script("decisions.py")
+    try:
+        ledger = decisions.read_ledger(decisions.LEDGER)
+    except decisions.Refusal as error:
+        raise CheckError(error.place, error.reason)
+    return [p["id"] for number in sorted(ledger) for p in ledger[number].values() if decisions.is_open_continue(p)]
 
 
 def load_close_dump(number: int) -> dict:
@@ -875,7 +958,7 @@ def print_problems(name: str, problems: list, others: list) -> int:
 
 
 USAGE = ("Usage: make check-format KIND=<return|finding|qa|message|close> FILE=.scratch/<name> [N=<issue number>] "
-         "(N is required for finding, qa and close, and not used for the others)")
+         "(N is required for finding, qa and close, optional for message, and not used for return)")
 FILE_CHARS = re.compile(r"[A-Za-z0-9._/-]+")
 
 
@@ -896,16 +979,14 @@ def main(argv=None) -> int:
         print(USAGE, file=sys.stderr)
         return 2
     kind, name = args[0], args[1]
-    if kind in NEEDS_N:
-        if len(args) != 3 or not re.fullmatch(ISSUE, args[2]):
-            print(USAGE, file=sys.stderr)
-            return 2
-        issue = int(args[2])
+    if len(args) == 3:
+        usable = kind in (*NEEDS_N, *TAKES_N) and re.fullmatch(ISSUE, args[2])
     else:
-        if len(args) == 3:
-            print(USAGE, file=sys.stderr)
-            return 2
-        issue = None
+        usable = kind not in NEEDS_N
+    if not usable:
+        print(USAGE, file=sys.stderr)
+        return 2
+    issue = int(args[2]) if len(args) == 3 else None
     path = Path(name)
     if symlink_on_path(name):
         print(f"{PROG}: {name}: FILE or a folder on its path is a symbolic link", file=sys.stderr)
@@ -926,7 +1007,13 @@ def main(argv=None) -> int:
         return 1
     if kind == CLOSE:
         return run_close(name, text, issue)
-    values = known = None
+    values = known = continued = None
+    if kind == "message" and issue is not None:
+        try:
+            continued = open_continued_points()
+        except CheckError as error:
+            print(f"{PROG}: {error.place}: {error.reason}", file=sys.stderr)
+            return 1
     if kind == "qa":
         try:
             values, dumped = load_issue_settings(issue)
@@ -934,7 +1021,7 @@ def main(argv=None) -> int:
             print(f"{PROG}: {error.place}: {error.reason}", file=sys.stderr)
             return 1
         known = finding_ids(owner_qa_comments(dumped), issue)
-    problems = check_text(kind, text, issue, values, known)
+    problems = check_text(kind, text, issue, values, known, continued)
     if not problems:
         print("ok")
         return 0
