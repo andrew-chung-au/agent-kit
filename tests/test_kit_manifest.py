@@ -7,7 +7,11 @@ before-and-after snapshot of the whole tree, never only an exit code.
 """
 from __future__ import annotations
 
+import builtins
+import contextlib
 import hashlib
+import importlib.util
+import io
 import os
 import re
 import shutil
@@ -16,6 +20,7 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from kit_repo import new_workdir
 
@@ -757,6 +762,200 @@ class DocsTest(unittest.TestCase):
         for needle in ("| `kit-check` target |", "`scripts/kit-check.py`", "| Kit version claim `KIT_VERSION` |",
                        "| Kit hash manifest `MANIFEST.sha256` |", "`scripts/kit-manifest.py <kit folder> <version>`"):
             self.assertIn(needle, text)
+
+
+def load_manifest_script(name="kit_manifest_321"):
+    spec = importlib.util.spec_from_file_location(name, GENERATOR)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class UnreadableFolderTest(Base):
+    """#321 C1 and C4: an unreadable folder is refused, and __pycache__ is never listed."""
+
+    def assert_unreadable(self, target, rel):
+        module = load_manifest_script()
+        real = os.scandir
+
+        def fake(path="."):
+            if Path(path) == target:
+                raise PermissionError(13, "Permission denied", str(path))
+            return real(path)
+
+        with mock.patch.object(os, "scandir", fake):
+            with self.assertRaises(module.KitError) as raised:
+                module.kit_files(self.kit)
+        message = str(raised.exception)
+        self.assertNotIn("\n", message)
+        self.assertIn(repr(rel), message)
+        self.assertIn("Permission denied", message)
+
+    def test_an_unreadable_kit_root_is_named_dot(self):
+        self.assert_unreadable(self.kit, ".")
+
+    def test_an_unreadable_subfolder_is_named_relative_to_the_kit(self):
+        self.assert_unreadable(self.kit / "scripts", "scripts")
+
+    def test_an_unreadable_nested_folder_is_named_relative_to_the_kit(self):
+        self.assert_unreadable(self.kit / "templates" / "deep" / "er", "templates/deep/er")
+
+    def test_a_folder_with_a_newline_in_its_name_gives_a_quoted_one_line_message(self):
+        folder = self.kit / "line\nbreak"
+        folder.mkdir()
+        self.assert_unreadable(folder, "line\nbreak")
+
+    def test_an_unreadable_pycache_is_not_listed_and_does_not_error(self):
+        self.write("__pycache__/hidden.txt", "skipped\n")
+        self.write("scripts/__pycache__/hidden.txt", "skipped\n")
+        module = load_manifest_script()
+        real = os.scandir
+
+        def fake(path="."):
+            if Path(path).name == "__pycache__":
+                raise PermissionError(13, "Permission denied", str(path))
+            return real(path)
+
+        with mock.patch.object(os, "scandir", fake):
+            found = module.kit_files(self.kit)
+        self.assertIn("process.md", found)
+        self.assertNotIn("__pycache__/hidden.txt", found)
+        self.assertNotIn("scripts/__pycache__/hidden.txt", found)
+
+
+class ScanOSErrorTest(Base):
+    """#321 C2: every filesystem error inside kit_files becomes a one-line KitError."""
+
+    def assert_kit_error(self, module, expected, patch):
+        with patch:
+            with self.assertRaises(module.KitError) as raised:
+                module.kit_files(self.kit)
+        message = str(raised.exception)
+        self.assertNotIn("\n", message)
+        self.assertIn(expected, message)
+
+    def path_error(self, method, target, error):
+        real = getattr(Path, method)
+
+        def fake(self_path, *args, **kwargs):
+            if self_path == target:
+                raise error
+            return real(self_path, *args, **kwargs)
+
+        return mock.patch.object(Path, method, fake)
+
+    def test_root_symlink_check_failure(self):
+        module = load_manifest_script()
+        patch = self.path_error("is_symlink", self.kit,
+                                PermissionError(13, "Permission denied", str(self.kit)))
+        self.assert_kit_error(module, "Permission denied", patch)
+
+    def test_root_is_dir_check_failure(self):
+        module = load_manifest_script()
+        patch = self.path_error("is_dir", self.kit,
+                                PermissionError(13, "Permission denied", str(self.kit)))
+        self.assert_kit_error(module, "Permission denied", patch)
+
+    def test_folder_symlink_check_failure(self):
+        module = load_manifest_script()
+        target = self.kit / "templates"
+        patch = self.path_error("is_symlink", target,
+                                PermissionError(13, "Permission denied", str(target)))
+        self.assert_kit_error(module, "Permission denied", patch)
+
+    def test_lstat_failure(self):
+        module = load_manifest_script()
+        target = self.kit / "process.md"
+        real = os.lstat
+
+        def fake(path, *args, **kwargs):
+            if Path(path) == target:
+                raise PermissionError(13, "Permission denied", str(path))
+            return real(path, *args, **kwargs)
+
+        self.assert_kit_error(module, "Permission denied", mock.patch.object(os, "lstat", fake))
+
+    def test_a_file_that_vanishes_during_the_scan(self):
+        module = load_manifest_script()
+        target = self.kit / "process.md"
+        real = os.lstat
+
+        def fake(path, *args, **kwargs):
+            if Path(path) == target:
+                raise FileNotFoundError(2, "No such file or directory", str(path))
+            return real(path, *args, **kwargs)
+
+        self.assert_kit_error(module, "No such file or directory", mock.patch.object(os, "lstat", fake))
+
+    def test_open_failure(self):
+        module = load_manifest_script()
+        target = self.kit / "process.md"
+        real = builtins.open
+
+        def fake(file, *args, **kwargs):
+            if Path(file) == target:
+                raise PermissionError(13, "Permission denied", str(file))
+            return real(file, *args, **kwargs)
+
+        self.assert_kit_error(module, "Permission denied", mock.patch.object(builtins, "open", fake))
+
+    def test_a_read_that_fails_part_way(self):
+        module = load_manifest_script()
+        target = self.kit / "process.md"
+        real = builtins.open
+
+        class FailingRead:
+            def __init__(self):
+                self.reads = 0
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, size=-1):
+                self.reads += 1
+                if self.reads == 1:
+                    return b"partial"
+                raise OSError("input/output error part-way")
+
+        def fake(file, *args, **kwargs):
+            if Path(file) == target:
+                return FailingRead()
+            return real(file, *args, **kwargs)
+
+        self.assert_kit_error(module, "input/output error part-way", mock.patch.object(builtins, "open", fake))
+
+
+class ManifestScanFailureTest(Base):
+    """#321 C3: kit-manifest exits 2 and writes nothing when the shared scan fails."""
+
+    def assert_refused_by_scan(self, kind):
+        module = load_manifest_script("kit_manifest_c3")
+        self.released()
+        before_bytes = (self.kit / "MANIFEST.sha256").read_bytes()
+        before = snapshot(self.project)
+        error = (module.KitError("cannot list kit folder '.': Permission denied")
+                 if kind == "kit" else PermissionError(13, "Permission denied"))
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(module, "kit_files", side_effect=error):
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = module.main([str(self.kit), "1.9"])
+        text = err.getvalue()
+        self.assertEqual(code, 2)
+        self.assertEqual(out.getvalue(), "")
+        self.assertRegex(text, r"\Akit-manifest: [^\n]+; nothing written\n\Z")
+        self.assertNotIn("Traceback", text)
+        self.assertEqual((self.kit / "MANIFEST.sha256").read_bytes(), before_bytes)
+        self.assertFalse((self.kit / "MANIFEST.sha256.tmp").exists())
+        self.assertEqual(snapshot(self.project), before)
+
+    def test_scan_kit_error(self):
+        self.assert_refused_by_scan("kit")
+
+    def test_scan_os_error(self):
+        self.assert_refused_by_scan("os")
 
 
 if __name__ == "__main__":

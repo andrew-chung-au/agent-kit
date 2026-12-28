@@ -39,8 +39,11 @@ nothing compared (a one-line `kit-check: ...` reason): no manifest, a malformed 
 line, a manifest path that is absolute, holds "..", or leaves the kit folder, a symlink in
 the kit folder, a malformed or duplicate KIT_VERSION, a claim whose base is not the
 manifest version, a map entry the parser rejects (named in the reason; no installed
-file is read for that run), or a filesystem error such as a folder that cannot be searched
-(every file call goes through kit_map.fs(), so a crash never exits 1, the drift code).
+file is read for that run), or a filesystem error such as a folder that cannot be searched.
+The config, manifest, map and installed-file calls go through kit_map.fs(); the shared
+kit_files scan in kit-manifest.py refuses an unreadable folder or file itself. A failed
+import of a sibling script or a name a strict stdout cannot print can still exit 1, the
+drift code.
 
 The claim format is <base> or <base>+<repo>.<n> (^[0-9]+(\\.[0-9]+)*(\\+[A-Za-z0-9]
 [A-Za-z0-9-]*\\.[1-9][0-9]*)?$); "+" is SemVer build metadata, so a derivative sorts as
@@ -183,6 +186,8 @@ def main(argv=None) -> int:
             current = kit_manifest.kit_files(kit)
         except kit_manifest.KitError as error:
             raise CheckError(str(error))
+        except OSError as error:
+            raise CheckError(kit_manifest.one_line(error))
         # The installed-file scan runs before any line is printed, so a map the parser
         # rejects exits 2 (naming the entry) with no partial output, and no installed file
         # is read for that run. The shared driver is kit_map.scan_installed: no second

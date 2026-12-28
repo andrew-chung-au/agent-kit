@@ -7,7 +7,9 @@ exit code.
 """
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import os
 import re
 import shutil
@@ -16,6 +18,7 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from kit_repo import new_workdir
 
@@ -520,6 +523,61 @@ class UntrustedDataTest(Base):
         for needle in ("write", "mkdir", "open(", "unlink", "rename", "replace(", "shutil", "subprocess", "os.system",
                        "exec(", "eval(", "import_module", "__import__", "sys.path"):
             self.assertNotIn(needle, text, needle)
+
+
+class ScanFailureTest(Base):
+    """#321 C3: a scan failure in either root exits 2, prints nothing and never says identical."""
+
+    def setUp(self):
+        super().setUp()
+        spec = importlib.util.spec_from_file_location("kit_compare_321", SCRIPT)
+        self.module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.module)
+
+    def run_main(self, args):
+        out, err = io.StringIO(), io.StringIO()
+        before = os.getcwd()
+        os.chdir(self.project)
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = self.module.main(list(args))
+        finally:
+            os.chdir(before)
+        return code, out.getvalue(), err.getvalue()
+
+    def assert_scan_refused(self, side, error):
+        self.both("x.md")
+        args = (LIVE, OTHER) if side == "A" else (OTHER, LIVE)
+        target = self.project / args[0]
+        real = self.module.kit_manifest.kit_files
+
+        def fake(path):
+            if Path(path) == target:
+                raise error
+            return real(path)
+
+        with mock.patch.object(self.module.kit_manifest, "kit_files", side_effect=fake):
+            code, out, err = self.run_main(args)
+        self.assertEqual(code, 2, (out, err))
+        self.assertEqual(out, "")
+        self.assertRegex(err, r"\Akit-compare: [^\n]+\n\Z")
+        self.assertIn("Permission denied", err)
+        self.assertNotIn("identical", out + err)
+        self.assertNotIn("Traceback", err)
+
+    def test_scan_kit_error_in_root_a(self):
+        self.assert_scan_refused("A", self.module.kit_manifest.KitError(
+            "cannot list kit folder '.': Permission denied"))
+
+    def test_scan_os_error_in_root_a(self):
+        self.assert_scan_refused("A", PermissionError(13, "Permission denied"))
+
+    def test_scan_kit_error_in_root_b(self):
+        self.assert_scan_refused("B", self.module.kit_manifest.KitError(
+            "cannot list kit folder '.': Permission denied"))
+
+    def test_scan_os_error_in_root_b(self):
+        self.assert_scan_refused("B", PermissionError(13, "Permission denied"))
 
 
 class ReadOnlyTest(Base):

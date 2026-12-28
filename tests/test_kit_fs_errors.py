@@ -307,6 +307,22 @@ class KitCheckSitesTest(Base):
         self.assert_exit_two(deny("is_file", self.project / ".devcontainer" / "dev.json"))
         self.assert_exit_two(deny("read_bytes", self.kit / "env" / "dev.json"))
 
+    def test_a_scan_kit_error_exits_two_with_no_file_line_and_no_verdict(self):
+        error = kit_check.kit_manifest.KitError("cannot list kit folder '.': Permission denied")
+        with mock.patch.object(kit_check.kit_manifest, "kit_files", side_effect=error):
+            result = self.run_check()
+        self.assert_error(result, "kit-check")
+        self.assertNotIn("unchanged ", result[1])
+        self.assertNotIn("pristine", result[1] + result[2])
+
+    def test_a_scan_os_error_exits_two_with_no_file_line_and_no_verdict(self):
+        with mock.patch.object(kit_check.kit_manifest, "kit_files",
+                               side_effect=PermissionError(13, "Permission denied")):
+            result = self.run_check()
+        self.assert_error(result, "kit-check")
+        self.assertNotIn("unchanged ", result[1])
+        self.assertNotIn("pristine", result[1] + result[2])
+
 
 class KitCompareSitesTest(Base):
     """Each filesystem call in kit-compare.py."""

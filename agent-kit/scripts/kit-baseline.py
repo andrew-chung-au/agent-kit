@@ -114,8 +114,10 @@ def live_blobs(live: Path) -> dict:
     """{path inside the kit: git blob id} for every kit file; symlinks are refused."""
     try:
         files = kit_manifest.kit_files(live)
-    except (kit_manifest.KitError, OSError) as error:
+    except kit_manifest.KitError as error:
         raise BaselineError(str(error))
+    except OSError as error:
+        raise BaselineError(kit_manifest.one_line(error))
     try:
         return {rel: blob_id((live / rel).read_bytes()) for rel in files}
     except OSError as error:

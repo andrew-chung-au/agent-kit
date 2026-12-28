@@ -28,8 +28,11 @@ compared as before. Only the map text is read: no install path is opened here.
 Exit codes: 0 identical; 1 something differs; 2 error, nothing compared (a one-line
 `kit-compare: ...` reason on stderr): not exactly two arguments, a root that is not a
 plain path, missing, not a folder or a symlink, the two roots being the same folder, a
-map entry the parser rejects, a filesystem error (every file call goes through kit_map.fs()), a symlink or other non-regular entry or a control-character
-name in either tree, a name that is not valid UTF-8, or an unreadable file.
+map entry the parser rejects, a filesystem error (the root and map calls go through
+kit_map.fs(), and the shared kit_files scan refuses an unreadable folder), a symlink or
+other non-regular entry or a control-character name in either tree, a name that is not
+valid UTF-8, or an unreadable file. A failed import of a sibling script or a name a strict
+stdout cannot print can still exit 1, which would read as a difference.
 
 Read-only: it opens files only to read and hash them, creates nothing and writes nothing
 under either root. Both folders are untrusted data: the script hashes files and prints
@@ -117,8 +120,10 @@ def main(argv=None) -> int:
         try:
             tree_a = kit_manifest.kit_files(dir_a)
             tree_b = kit_manifest.kit_files(dir_b)
-        except (kit_manifest.KitError, OSError) as error:
+        except kit_manifest.KitError as error:
             raise CompareError(str(error))
+        except OSError as error:
+            raise CompareError(kit_manifest.one_line(error))
         names = sorted(set(tree_a) | set(tree_b))
         for name in names:
             try:

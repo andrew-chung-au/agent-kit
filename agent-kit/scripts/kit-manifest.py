@@ -43,7 +43,7 @@ class _RefusedName:
     """Finds the first character a kit file name may not hold; `.search` works like a regex's.
 
     Refused: ASCII control and DEL, C1 controls U+0080 to U+009F, and every character whose
-    Unicode category is Cf, Cs (the lone surrogate `os.walk` returns for a byte that is not valid UTF-8), Zl or Zp. The one place this set is defined: kit_files, kit-check
+    Unicode category is Cf, Cs (the lone surrogate `os.scandir` returns for a byte that is not valid UTF-8), Zl or Zp. The one place this set is defined: kit_files, kit-check
     and kit-compare all use it, so a name cannot change how a list or message is read.
     """
 
@@ -72,37 +72,62 @@ def file_record(path: Path):
     return digest.hexdigest(), mode
 
 
+def one_line(error: BaseException) -> str:
+    """One line of error text: the OS reason if there is one, with whitespace collapsed."""
+    return " ".join((getattr(error, "strerror", None) or str(error) or type(error).__name__).split())
+
+
+def _scan_folder(kit: Path, folder: Path, found: dict) -> None:
+    try:
+        with os.scandir(folder) as entries:
+            dirs, files = [], []
+            for entry in entries:
+                (dirs if entry.is_dir(follow_symlinks=False) else files).append(entry.name)
+    except OSError as error:
+        rel = folder.relative_to(kit).as_posix()
+        raise KitError(f"cannot list kit folder {rel!r}: {one_line(error)}") from None
+    for name in sorted(dirs):
+        # A symlink is refused whatever its name, before any name is skipped.
+        path = folder / name
+        if path.is_symlink():
+            raise KitError(f"symlink in the kit folder: {path.relative_to(kit).as_posix()}")
+    children = [name for name in sorted(dirs) if name != "__pycache__"]
+    for name in sorted(files):
+        path = folder / name
+        rel = path.relative_to(kit).as_posix()
+        mode = os.lstat(path).st_mode
+        if stat.S_ISLNK(mode):
+            raise KitError(f"symlink in the kit folder: {rel}")
+        if name.endswith(".pyc") or rel == MANIFEST:
+            continue
+        if not stat.S_ISREG(mode):
+            raise KitError(f"not a regular file in the kit folder: {rel}")
+        if any(unicodedata.category(char) == "Cs" for char in rel):
+            raise KitError(f"a kit file name is not valid UTF-8: {rel!r}")
+        if CONTROL.search(rel):
+            raise KitError("a kit file name holds a control character or an invisible or "
+                           f"direction-changing one: {rel!r}")
+        found[rel] = file_record(path)
+    for name in children:
+        _scan_folder(kit, folder / name, found)
+
+
 def kit_files(kit: Path) -> dict:
-    """{relative path: (sha256, mode)} for every kit file. Raises KitError on a symlink."""
-    if kit.is_symlink() or not kit.is_dir():
-        raise KitError(f"kit folder {kit} is missing, not a folder or a symlink")
-    found = {}
-    for folder, dirs, files in os.walk(kit, followlinks=False):
-        dirs.sort()
-        here = Path(folder)
-        for name in list(dirs):
-            # A symlink is refused whatever its name, before any name is skipped.
-            if (here / name).is_symlink():
-                raise KitError(f"symlink in the kit folder: {(here / name).relative_to(kit).as_posix()}")
-            if name == "__pycache__":
-                dirs.remove(name)
-        for name in sorted(files):
-            path = here / name
-            rel = path.relative_to(kit).as_posix()
-            mode = os.lstat(path).st_mode
-            if stat.S_ISLNK(mode):
-                raise KitError(f"symlink in the kit folder: {rel}")
-            if name.endswith(".pyc") or rel == MANIFEST:
-                continue
-            if not stat.S_ISREG(mode):
-                raise KitError(f"not a regular file in the kit folder: {rel}")
-            if any(unicodedata.category(char) == "Cs" for char in rel):
-                raise KitError(f"a kit file name is not valid UTF-8: {rel!r}")
-            if CONTROL.search(rel):
-                raise KitError("a kit file name holds a control character or an invisible or "
-                               f"direction-changing one: {rel!r}")
-            found[rel] = file_record(path)
-    return found
+    """{relative path: (sha256, mode)} for every kit file.
+
+    Raises KitError on a symlink, another non-regular entry, a refused name, or any
+    filesystem error; it never returns a partial tree.
+    """
+    try:
+        if kit.is_symlink() or not kit.is_dir():
+            raise KitError(f"kit folder {kit} is missing, not a folder or a symlink")
+        found: dict = {}
+        _scan_folder(kit, kit, found)
+        return found
+    except KitError:
+        raise
+    except OSError as error:
+        raise KitError(f"cannot read the kit folder {kit!r}: {one_line(error)}") from None
 
 
 def render(version: str, files: dict) -> str:
@@ -123,8 +148,11 @@ def main(argv=None) -> int:
         return 2
     try:
         text = render(version, kit_files(kit))
-    except (KitError, OSError) as error:
+    except KitError as error:
         print(f"kit-manifest: {error}; nothing written", file=sys.stderr)
+        return 2
+    except OSError as error:
+        print(f"kit-manifest: {one_line(error)}; nothing written", file=sys.stderr)
         return 2
     target = kit / MANIFEST
     temporary = kit / (MANIFEST + ".tmp")
