@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# agent-kit-hooks-version: 5
+# agent-kit-hooks-version: 6
 # Repo-wide pre-commit dispatcher, installed at <repo root>/.githooks by `make hooks`.
 # For each folder touched by this commit that has adopted the agent kit (contains
 # agent-kit.conf), runs that folder's own checks. Other folders are left alone.
@@ -9,7 +9,7 @@
 # this with --no-verify.
 # Protected files: it leaves to the commit-msg hook what only that hook can judge (#258),
 # the kit's doc paths in a commit and every protected path in a merge, and only when the
-# kit's own commit-msg hook is beside it and can run. Otherwise it refuses them all.
+# kit's own commit-msg hook is beside it and git will run it. Otherwise it refuses them all.
 # pre-merge-commit calls it with the argument `merge`: git has no MERGE_HEAD yet there.
 set -uo pipefail
 unset CDPATH
@@ -18,12 +18,24 @@ root="$(git rev-parse --show-toplevel)" && [ -n "$root" ] || {
   echo "agent-kit: git can't name the repository folder, so this commit can't be checked." >&2
   exit 1
 }
+# Where git exports GIT_DIR (a linked worktree, --git-dir), a git command run in a project's
+# folder takes that folder for the repository root. Naming the root as well prevents it.
+if [ -n "${GIT_DIR:-}" ]; then
+  GIT_DIR="$(git rev-parse --absolute-git-dir)" && [ -n "$GIT_DIR" ] || {
+    echo "agent-kit: git can't name its own folder, so this commit can't be checked." >&2
+    exit 1
+  }
+  export GIT_DIR GIT_WORK_TREE="$root"
+fi
 cd "$root" || exit 1
 
 # defer: what the commit-msg hook will check. "" (nothing), docs (a commit) or merge.
+# `git rev-parse --git-path` names the file git runs (core.hooksPath): it must be the one
+# beside this hook. Another folder's pre-commit can call this one with no commit-msg there.
 defer=""
 next="$hooks/commit-msg"
-if [ -f "$next" ] && [ -x "$next" ] && grep -qx '# agent-kit-hook: commit-msg' "$next" &&
+if runs="$(git rev-parse --git-path hooks/commit-msg)" && [ "$runs" -ef "$next" ] &&
+  [ -f "$next" ] && [ -x "$next" ] && grep -qx '# agent-kit-hook: commit-msg' "$next" &&
   grep -q '^# agent-kit-hooks-version: [0-9]' "$next"; then
   defer="docs"
   merge_head="$(git rev-parse --git-path MERGE_HEAD)" || defer=""
