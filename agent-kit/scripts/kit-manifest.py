@@ -78,38 +78,40 @@ def one_line(error: BaseException) -> str:
 
 
 def _scan_folder(kit: Path, folder: Path, found: dict) -> None:
-    try:
-        with os.scandir(folder) as entries:
-            dirs, files = [], []
-            for entry in entries:
-                (dirs if entry.is_dir(follow_symlinks=False) else files).append(entry.name)
-    except OSError as error:
-        rel = folder.relative_to(kit).as_posix()
-        raise KitError(f"cannot list kit folder {rel!r}: {one_line(error)}") from None
-    for name in sorted(dirs):
-        # A symlink is refused whatever its name, before any name is skipped.
-        path = folder / name
-        if path.is_symlink():
-            raise KitError(f"symlink in the kit folder: {path.relative_to(kit).as_posix()}")
-    children = [name for name in sorted(dirs) if name != "__pycache__"]
-    for name in sorted(files):
-        path = folder / name
-        rel = path.relative_to(kit).as_posix()
-        mode = os.lstat(path).st_mode
-        if stat.S_ISLNK(mode):
-            raise KitError(f"symlink in the kit folder: {rel}")
-        if name.endswith(".pyc") or rel == MANIFEST:
-            continue
-        if not stat.S_ISREG(mode):
-            raise KitError(f"not a regular file in the kit folder: {rel}")
-        if any(unicodedata.category(char) == "Cs" for char in rel):
-            raise KitError(f"a kit file name is not valid UTF-8: {rel!r}")
-        if CONTROL.search(rel):
-            raise KitError("a kit file name holds a control character or an invisible or "
-                           f"direction-changing one: {rel!r}")
-        found[rel] = file_record(path)
-    for name in children:
-        _scan_folder(kit, folder / name, found)
+    pending = [folder]
+    while pending:
+        folder = pending.pop()
+        try:
+            with os.scandir(folder) as entries:
+                dirs, files = [], []
+                for entry in entries:
+                    (dirs if entry.is_dir(follow_symlinks=False) else files).append(entry.name)
+        except OSError as error:
+            rel = folder.relative_to(kit).as_posix()
+            raise KitError(f"cannot list kit folder {rel!r}: {one_line(error)}") from None
+        for name in sorted(dirs):
+            # A symlink is refused whatever its name, before any name is skipped.
+            path = folder / name
+            if path.is_symlink():
+                raise KitError(f"symlink in the kit folder: {path.relative_to(kit).as_posix()}")
+        children = [name for name in sorted(dirs) if name != "__pycache__"]
+        for name in sorted(files):
+            path = folder / name
+            rel = path.relative_to(kit).as_posix()
+            mode = os.lstat(path).st_mode
+            if stat.S_ISLNK(mode):
+                raise KitError(f"symlink in the kit folder: {rel}")
+            if name.endswith(".pyc") or rel == MANIFEST:
+                continue
+            if not stat.S_ISREG(mode):
+                raise KitError(f"not a regular file in the kit folder: {rel}")
+            if any(unicodedata.category(char) == "Cs" for char in rel):
+                raise KitError(f"a kit file name is not valid UTF-8: {rel!r}")
+            if CONTROL.search(rel):
+                raise KitError("a kit file name holds a control character or an invisible or "
+                               f"direction-changing one: {rel!r}")
+            found[rel] = file_record(path)
+        pending.extend(folder / name for name in reversed(children))
 
 
 def kit_files(kit: Path) -> dict:

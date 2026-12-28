@@ -823,6 +823,64 @@ class UnreadableFolderTest(Base):
         self.assertNotIn("scripts/__pycache__/hidden.txt", found)
 
 
+class DeepTreeTest(Base):
+    """#321 C4 and C1 at any depth: scanning does not recurse on Python's call stack."""
+
+    def deep_chain(self):
+        levels = sys.getrecursionlimit() + 200
+        current = self.kit / "deep"
+        current.mkdir()
+        created = [current]
+        for _ in range(levels):
+            current = current / "d"
+            current.mkdir()
+            created.append(current)
+
+        def cleanup():
+            bottom = current / "bottom.txt"
+            if bottom.exists() or bottom.is_symlink():
+                bottom.unlink()
+            for path in reversed(created):
+                try:
+                    path.rmdir()
+                except OSError:
+                    pass
+
+        self.addCleanup(cleanup)
+        return current
+
+    def test_a_readable_tree_past_the_recursion_limit_is_scanned(self):
+        deepest = self.deep_chain()
+        bottom = deepest / "bottom.txt"
+        bottom.write_bytes(b"bottom\n")
+        rel = bottom.relative_to(self.kit).as_posix()
+        module = load_manifest_script()
+        found = module.kit_files(self.kit)
+        self.assertEqual(found[rel], (sha(b"bottom\n"), "644"))
+        self.assertIn("process.md", found)
+        self.released()
+        self.assertIn("  " + rel + "\n", self.manifest())
+
+    def test_an_unreadable_folder_past_the_recursion_limit_is_refused(self):
+        deepest = self.deep_chain()
+        rel = deepest.relative_to(self.kit).as_posix()
+        module = load_manifest_script()
+        real = os.scandir
+
+        def fake(path="."):
+            if Path(path) == deepest:
+                raise PermissionError(13, "Permission denied", str(path))
+            return real(path)
+
+        with mock.patch.object(os, "scandir", fake):
+            with self.assertRaises(module.KitError) as raised:
+                module.kit_files(self.kit)
+        message = str(raised.exception)
+        self.assertNotIn("\n", message)
+        self.assertIn(repr(rel), message)
+        self.assertIn("Permission denied", message)
+
+
 class ScanOSErrorTest(Base):
     """#321 C2: every filesystem error inside kit_files becomes a one-line KitError."""
 
