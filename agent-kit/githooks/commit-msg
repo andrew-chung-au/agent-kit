@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# agent-kit-hooks-version: 2
+# agent-kit-hooks-version: 3
 # agent-kit-hook: commit-msg
 # Repo-wide commit-msg dispatcher, installed at <repo root>/.githooks by `make hooks` (#258).
 # Runs after pre-commit (or pre-merge-commit for a clean merge), which leave protected files
@@ -50,11 +50,14 @@ staged="$(git write-tree)" && [ -n "$staged" ] || stop "git can't read the stage
 # The files pre-commit checked and left to this hook must be the ones staged now: git commits
 # those, whatever the message editor did to the index since.
 record="$(git rev-parse --git-path agent-kit-commit-tree)" && [ -n "$record" ] || stop "git can't name its own folder"
-if [ -e "$record" ]; then
-  checked="$(cat -- "$record")"
-  rm -f -- "$record"
-  [ "$staged" = "$checked" ] || stop "the staged files changed after pre-commit checked them"
-fi
+# No record means pre-commit didn't run, or something removed it (F-258-22). It is the only proof
+# that the staged files are the ones pre-commit saw, so without it nothing here can be trusted.
+# The guard trusts the files in git's own folder: it doesn't promise to stop a script that
+# rewrites them (agent-kit/blueprints.md, Git hooks).
+[ -e "$record" ] || stop "pre-commit left no record of the files it checked"
+checked="$(cat -- "$record")" || stop "git's record of the checked files can't be read"
+rm -f -- "$record"
+[ "$staged" = "$checked" ] || stop "the staged files changed after pre-commit checked them"
 
 # apart: the empty git folder merge_again makes.
 apart=""
@@ -65,6 +68,56 @@ in_list() { # NEEDLE ITEM...
   shift
   for item in "$@"; do [ "$item" = "$needle" ] && return 0; done
   return 1
+}
+
+# nograph ARGS: git without the commit-graph file. git takes parents (and trees) from it without
+# comparing them with the commits, so a planted one makes a merge base older (F-258-24).
+nograph() { git -c core.commitGraph=false "$@"; }
+
+# common: WA[] and WB[] hold paths in the order git lists them, which is byte order. Sets ia[] and
+# ib[] to the indexes of the paths that are in both, by one pass over the two lists. Fails when
+# either list isn't in ascending order, because a pass would then miss a path (F-258-26).
+common() {
+  local i j a b
+  ia=()
+  ib=()
+  for i in ${WA[@]+"${!WA[@]}"}; do
+    [ "$i" -eq 0 ] || [[ "${WA[$((i - 1))]}" < "${WA[$i]}" ]] || return 1
+  done
+  for i in ${WB[@]+"${!WB[@]}"}; do
+    [ "$i" -eq 0 ] || [[ "${WB[$((i - 1))]}" < "${WB[$i]}" ]] || return 1
+  done
+  i=0
+  j=0
+  while [ "$i" -lt "${#WA[@]}" ] && [ "$j" -lt "${#WB[@]}" ]; do
+    a="${WA[$i]}"
+    b="${WB[$j]}"
+    if [ "$a" = "$b" ]; then
+      ia+=("$i")
+      ib+=("$j")
+      i=$((i + 1))
+      j=$((j + 1))
+    elif [[ "$a" < "$b" ]]; then
+      i=$((i + 1))
+    else
+      j=$((j + 1))
+    fi
+  done
+}
+
+# sort_own: sets own_sorted[] to own_paths[] in byte order. Fails when sort does.
+sort_own() {
+  local path last=""
+  own_sorted=()
+  [ "${#own_paths[@]}" -gt 0 ] || return 0
+  while IFS= read -r -d '' path; do
+    last="$path"
+    case "$path" in /*) ;; *) own_sorted+=("$path") ;; esac
+  done < <(
+    printf '%s\0' "${own_paths[@]}" | LC_ALL=C sort -z
+    printf '/%s\0' "${PIPESTATUS[1]}"
+  )
+  [ "$last" = "/0" ]
 }
 
 # read_changes TREE TREE (or a commit): olds[], modes[] and paths[] (the mode before, the mode
@@ -173,7 +226,7 @@ merge_again() {
   apart="$(mktemp -d "$own/agent-kit-merge.XXXXXX")" && [ -d "$apart" ] || return 1
   mkdir "$apart/refs" "$apart/info" &&
     echo "ref: refs/heads/none" > "$apart/HEAD" &&
-    printf '[core]\n\trepositoryformatversion = 1\n\tbare = true\n\tattributesFile = /dev/null\n[extensions]\n\tobjectFormat = %s\n' "$format" > "$apart/config" &&
+    printf '[core]\n\trepositoryformatversion = 1\n\tbare = true\n\tattributesFile = /dev/null\n\tcommitGraph = false\n[extensions]\n\tobjectFormat = %s\n' "$format" > "$apart/config" &&
     echo "* merge" > "$apart/info/attributes" || return 1
   while IFS= read -r -d '' line; do
     last="$line"
@@ -196,21 +249,117 @@ merge_again() {
 # changed and the commit to be made doesn't hold. For a merge that can't be judged: compared
 # with HEAD alone, a change that was dropped doesn't show.
 add_dropped() {
-  local base bases i out_modes=() out_paths=()
+  local base bases i k p hit=() out_modes=() out_paths=()
   read_changes "$1" "$staged" || return 1
   out_modes=(${modes[@]+"${modes[@]}"})
   out_paths=(${paths[@]+"${paths[@]}"})
-  bases="$(git merge-base --all HEAD "$1")"
+  bases="$(nograph merge-base --all HEAD "$1")"
   case "$?" in 0) ;; 1) bases="$(git hash-object -t tree /dev/null)" || return 1 ;; *) return 1 ;; esac
+  # Each path the commit holds differently from the default branch that the default branch
+  # changed since a merge base, marked by its place in out_paths.
   while IFS= read -r base; do
     read_changes "$base" "$1" || return 1
-    for i in ${out_paths[@]+"${!out_paths[@]}"}; do
-      in_list "${out_paths[$i]}" ${paths[@]+"${paths[@]}"} || continue
-      in_list "${out_paths[$i]}" ${own_paths[@]+"${own_paths[@]}"} && continue
-      own_modes+=("${out_modes[$i]}")
-      own_paths+=("${out_paths[$i]}")
-    done
+    WA=(${out_paths[@]+"${out_paths[@]}"})
+    WB=(${paths[@]+"${paths[@]}"})
+    common || return 1
+    for k in ${ia[@]+"${ia[@]}"}; do hit[$k]=1; done
   done <<< "$bases"
+  # Those the commit already changes against HEAD are in own_paths.
+  sort_own || return 1
+  p=0
+  for i in ${hit[@]+"${!hit[@]}"}; do
+    while [ "$p" -lt "${#own_sorted[@]}" ] && [[ "${own_sorted[$p]}" < "${out_paths[$i]}" ]]; do p=$((p + 1)); done
+    [ "$p" -lt "${#own_sorted[@]}" ] && [ "${own_sorted[$p]}" = "${out_paths[$i]}" ] && continue
+    own_modes+=("${out_modes[$i]}")
+    own_paths+=("${out_paths[$i]}")
+  done
+}
+
+# read_moves BASE COMMIT: adds to mv_old[] and mv_new[] the files COMMIT renamed since BASE (the
+# name before, the name after), and to mv_del[] those it deleted. Fails when git does.
+read_moves() {
+  local meta path to last=""
+  while IFS= read -r -d '' meta; do
+    last="$meta"
+    case "$meta" in :*) ;; *) break ;; esac
+    IFS= read -r -d '' path || return 1
+    case "${meta##* }" in
+      R*)
+        IFS= read -r -d '' to || return 1
+        mv_old+=("$path")
+        mv_new+=("$to")
+        ;;
+      C*) IFS= read -r -d '' to || return 1 ;;
+      D*) mv_del+=("$path") ;;
+    esac
+  done < <(git diff "$1" "$2" --raw -M -l0 --no-ext-diff --ignore-submodules=none -z --; printf '/%s\0' "$?")
+  [ "$last" = "/0" ]
+}
+
+# holds PATH: whether the commit to be made holds a file or link or submodule at PATH. Status 2
+# when git fails.
+holds() {
+  local entry
+  entry="$(git --literal-pathspecs ls-tree "$staged" -- "$1")" || return 2
+  case "${entry%% *}" in 100644 | 100755 | 120000 | 160000) return 0 ;; esac
+  return 1
+}
+
+# add_moved_away: for a conflict in a file that one side renamed while the other side kept it (a
+# rename that changed it, or a change to it), the commit must hold the file under one of its
+# names. Under none, both names read as absent and each equals a side, but neither side deleted
+# the file: that is the agent's own deletion (F-258-23). Adds the names to own_modes[] and
+# own_paths[] as deleted. Needs conflicts[], head, merged and staged of judge_merge.
+add_moved_away() {
+  local base bases i j k n name names status held
+  local h_old=() h_new=() h_del=() m_old=() m_new=() m_del=()
+  [ "${#conflicts[@]}" -gt 0 ] || return 0
+  bases="$(nograph merge-base --all "$head" "$merged")" || return 1
+  mv_old=()
+  mv_new=()
+  mv_del=()
+  while IFS= read -r base; do read_moves "$base" "$head" || return 1; done <<< "$bases"
+  h_old=(${mv_old[@]+"${mv_old[@]}"})
+  h_new=(${mv_new[@]+"${mv_new[@]}"})
+  h_del=(${mv_del[@]+"${mv_del[@]}"})
+  mv_old=()
+  mv_new=()
+  mv_del=()
+  while IFS= read -r base; do read_moves "$base" "$merged" || return 1; done <<< "$bases"
+  m_old=(${mv_old[@]+"${mv_old[@]}"})
+  m_new=(${mv_new[@]+"${mv_new[@]}"})
+  m_del=(${mv_del[@]+"${mv_del[@]}"})
+  # k runs over the renames of the branch, then of the default branch.
+  n=$((${#h_old[@]} + ${#m_old[@]}))
+  for ((k = 0; k < n; k++)); do
+    if [ "$k" -lt "${#h_old[@]}" ]; then
+      name="${h_old[$k]}"
+      in_list "$name" ${m_del[@]+"${m_del[@]}"} && continue
+    else
+      name="${m_old[$((k - ${#h_old[@]}))]}"
+      in_list "$name" ${h_del[@]+"${h_del[@]}"} && continue
+    fi
+    # names: the old name and every name a side gave it.
+    names=("$name")
+    for i in ${h_old[@]+"${!h_old[@]}"}; do [ "${h_old[$i]}" = "$name" ] && names+=("${h_new[$i]}"); done
+    for i in ${m_old[@]+"${!m_old[@]}"}; do [ "${m_old[$i]}" = "$name" ] && names+=("${m_new[$i]}"); done
+    held=0
+    j=0
+    for i in "${names[@]}"; do
+      if in_list "$i" ${conflicts[@]+"${conflicts[@]}"}; then j=1; fi
+      holds "$i"
+      status="$?"
+      [ "$status" -le 1 ] || return 1
+      [ "$status" -eq 0 ] && held=1
+    done
+    [ "$j" -eq 1 ] && [ "$held" -eq 0 ] || continue
+    for i in "${names[@]}"; do
+      in_list "$i" ${own_paths[@]+"${own_paths[@]}"} && continue
+      own_modes+=("000000")
+      own_paths+=("$i")
+    done
+  done
+  return 0
 }
 
 # judge_merge FILE: own_modes[] and own_paths[] hold what differs from git's own merge, and,
@@ -218,7 +367,7 @@ add_dropped() {
 # Returns 1, with the reason in `why`, when the merge isn't one this rule covers; from_main then
 # names the merged commit when it is on the default branch.
 judge_merge() {
-  local line merged="" heads=0 head tree i path
+  local line merged="" heads=0 head tree i k p path
   local conflicts=() head_olds=() head_modes=() head_paths=() main_olds=() main_modes=() main_paths=()
   why="$blocked"
   [ -z "$why" ] || return 1
@@ -234,11 +383,11 @@ judge_merge() {
   why="The default branch of origin can't be told (git remote set-head origin --auto sets it)."
   default_commit || return 1
   why="The merged commit is not on the default branch (${main_ref#refs/*/})."
-  git merge-base --is-ancestor "$merged" "$main_ref" || return 1
+  nograph merge-base --is-ancestor "$merged" "$main_ref" || return 1
   from_main="$merged"
   # A commit listed as cut off (.git/shallow) while its parents are here hides the real merge
   # base. So that list counts only where the history can't be read without it: a shallow clone.
-  if GIT_SHALLOW_FILE=/dev/null/none git merge-base --all "$head" "$merged" >/dev/null 2>&1; then
+  if GIT_SHALLOW_FILE=/dev/null/none nograph merge-base --all "$head" "$merged" >/dev/null 2>&1; then
     export GIT_SHALLOW_FILE=/dev/null/none
   fi
 
@@ -281,15 +430,28 @@ judge_merge() {
     own_paths+=("$path")
   done
   # What is left passes, or differs from the default branch's version.
+  # A conflicted file one side renamed that the commit holds under no name is the agent's own
+  # deletion: each name reads as absent, which equals a side (F-258-23).
+  why="git can't tell which files were renamed."
+  add_moved_away || return 1
   [ "${#main_paths[@]}" -gt 0 ] || return 0
   # A file the branch doesn't have holds the branch's edits of the file it was moved from (F-258-2).
-  for i in ${head_paths[@]+"${!head_paths[@]}"}; do
-    path="${head_paths[$i]}"
-    [ "${head_olds[$i]}" = "000000" ] && in_list "$path" "${main_paths[@]}" || continue
-    in_list "$path" ${own_paths[@]+"${own_paths[@]}"} && continue
-    own_modes+=("+${head_modes[$i]}")
+  # Both lists are in git's order, so one pass finds the paths in both (F-258-26).
+  why="git can't compare this merge with its own."
+  WA=(${head_paths[@]+"${head_paths[@]}"})
+  WB=(${main_paths[@]+"${main_paths[@]}"})
+  common || return 1
+  sort_own || return 1
+  p=0
+  for k in ${ia[@]+"${ia[@]}"}; do
+    path="${head_paths[$k]}"
+    [ "${head_olds[$k]}" = "000000" ] || continue
+    while [ "$p" -lt "${#own_sorted[@]}" ] && [[ "${own_sorted[$p]}" < "$path" ]]; do p=$((p + 1)); done
+    [ "$p" -lt "${#own_sorted[@]}" ] && [ "${own_sorted[$p]}" = "$path" ] && continue
+    own_modes+=("+${head_modes[$k]}")
     own_paths+=("$path")
   done
+  return 0
 }
 
 own_modes=()

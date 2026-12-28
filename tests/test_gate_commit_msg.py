@@ -116,8 +116,10 @@ class GuardCase(KitTestCase):
             self.assertIn(needle, r.stderr)
 
     def without_pre_commit(self):
-        """Switch pre-commit off, so a case shows what commit-msg does on its own."""
-        (self.repo / ".githooks" / "pre-commit").chmod(0o644)
+        """Replace pre-commit by a stub that only leaves the record of the staged files, so a case shows
+        what commit-msg does on its own."""
+        stub = self.repo / ".githooks" / "pre-commit"
+        stub.write_text('#!/bin/sh\ngit write-tree > "$(git rev-parse --git-path agent-kit-commit-tree)"\n', encoding="utf-8")
         self.git("config", "core.fileMode", "false")
 
 
@@ -427,6 +429,22 @@ class RefusedCommitTest(GuardCase):  # C3
         self.accepted(self.doc_commit())  # nothing is left behind that would refuse the next commit
         self.assertFalse((self.repo / ".git" / "agent-kit-commit-tree").exists())
 
+    def test_a_missing_record_of_the_checked_files_refuses(self):  # F-258-22
+        """An editor puts git's version back and deletes the record, so commit-msg would judge a harmless
+        tree while git commits the staged one. Without the record nothing can be trusted."""
+        editor = self.work / "editor.sh"
+        editor.write_text('#!/bin/sh\ngit restore --staged agent-kit/process.md\nrm -f "$(git rev-parse --git-path agent-kit-commit-tree)"\n',
+                          encoding="utf-8")
+        editor.chmod(0o755)
+        self.refused(self.doc_commit("edit", "-e", GIT_EDITOR=str(editor)), "left no record")
+        self.git("reset", "-q", "--hard")
+        # With pre-commit gone no record is made either.
+        (self.repo / ".githooks" / "pre-commit").chmod(0o644)
+        self.git("config", "core.fileMode", "false")
+        self.change("agent-kit/process.md")
+        self.refused(self.commit(f"edit\n\n{TRAILER}"), "left no record")
+        self.accepted(self.commit("edit", approved="1"))
+
     def test_the_commit_msg_hook_missing_not_executable_or_not_the_kits(self):
         hook = self.repo / ".githooks" / "commit-msg"
         good = hook.read_text(encoding="utf-8")
@@ -638,7 +656,7 @@ class CheckFailsTest(GuardCase):  # C3: a failure inside the check refuses
         self.refused(r, "agent-kit/scripts/lib.sh", "merge-tree can't run")
         stub.write_text(text, encoding="utf-8")
         self.git("merge", "--abort")
-        for pattern in ("merge-base *", "for-each-ref *", "config *", "* --show-object-format"):
+        for pattern in ("*merge-base *", "for-each-ref *", "config *", "* --show-object-format"):
             with self.subTest(pattern=pattern):
                 self.git("reset", "-q", "--hard", self.before)
                 r = self.git("merge", "-m", "merge", "main", env=self.stubbed(pattern), check=False)
@@ -1295,11 +1313,114 @@ class RefusedMergeTest(MergeCase):
         self.git("reset", "-q", "--hard")
         self.merged(self.merge())
 
+    # F-258-23: a conflict on a file that a side renamed, settled by removing the file under every name.
+    MOVED = "agent-kit/scripts/moved.py"
+    MOVED_DOC = "agent-kit/procedures/moved.md"
+
+    def renamed(self, old, new, who="main", other_new=None):
+        """`who` renames `old` to `new` and changes line 18; the other side changes line 18 too (and renames
+        to `other_new` when that is given), so git reports a conflict and not a clean merge."""
+        self.texts = {"main": LINES.replace("line 18\n", "main\n"), "branch": LINES.replace("line 18\n", "branch\n")}
+        files = {"main": {old: self.texts["main"]}, "branch": {old: self.texts["branch"]}}
+        files[who] = {old: None, new: self.texts[who]}
+        if other_new:
+            other = "branch" if who == "main" else "main"
+            files[other] = {old: None, other_new: self.texts[other]}
+        self.both(files["main"], files["branch"])
+        self.slate_ref = self.sha()
+
+    def start_over(self, start):
+        self.git("merge", "--abort", check=False)
+        self.git("checkout", "-q", "issue-12")
+        self.git("reset", "-q", "--hard", start[0])
+        self.git("branch", "-f", "main", start[1])
+
+    def test_a_conflict_on_a_renamed_file_settled_by_removing_it_under_every_name(self):
+        start = self.sha(), self.sha("main")
+        for old, new, doc in ((LIVE, self.MOVED, False), (DOC, self.MOVED_DOC, True)):
+            for who in ("main", "branch"):
+                with self.subTest(file=old, renamed_by=who):
+                    self.start_over(start)
+                    self.renamed(old, new, who)
+                    self.assertNotEqual(self.merge().returncode, 0)
+                    if doc:
+                        self.refused(self.resolve({old: None, new: None}), old, "Decision: D-<issue>-<n>")
+                        self.merged(self.commit(f"merge main\n\n{TRAILER}"))
+                    else:
+                        self.refused(self.resolve({old: None, new: None}), old, new, "human approval")
+                        self.merged(self.commit("merge main", approved="1"))
+
+    def test_a_conflict_on_a_renamed_file_settled_to_one_side_passes(self):
+        start = self.sha(), self.sha("main")
+        for who in ("main", "branch"):
+            with self.subTest(renamed_by=who):
+                self.start_over(start)
+                self.renamed(LIVE, self.MOVED, who)
+                self.assertNotEqual(self.merge().returncode, 0)
+                self.merged(self.resolve({LIVE: None, self.MOVED: self.texts[who]}))
+
+    def test_a_conflict_on_a_file_both_sides_renamed_settled_by_removing_it_under_every_name(self):
+        other = "agent-kit/scripts/other.py"
+        start = self.sha(), self.sha("main")
+        self.renamed(LIVE, self.MOVED, "main", other_new=other)
+        self.assertNotEqual(self.merge().returncode, 0)
+        self.refused(self.resolve({LIVE: None, self.MOVED: None, other: None}), "human approval")
+        self.start_over(start)
+        self.renamed(LIVE, self.MOVED, "main", other_new=other)
+        self.assertNotEqual(self.merge().returncode, 0)
+        self.merged(self.resolve({LIVE: None, self.MOVED: None, other: self.texts["branch"]}))
+
+    def test_a_merge_that_main_planted_a_commit_graph_in(self):  # F-258-24
+        """A commit-graph file that says a commit has no parents makes git (and the guard's own run) start from
+        an older merge base: main took its change back, and the merge keeps the branch's copy of it."""
+        self.git("checkout", "-q", "-b", "side", "main")
+        self.write("side.txt")
+        self.commit_all("side")
+        self.both({LIVE: "main\n"})
+        self.git("merge", "-q", "--no-verify", "-m", "one", "main")
+        self.write("own.txt")
+        self.slate_ref = self.commit_all("own")
+        self.both({LIVE: LINES})
+        cut = self.sha("main")
+        self.git("checkout", "-q", "main")
+        self.git("merge", "-q", "--no-verify", "-m", "side", "side")
+        self.git("checkout", "-q", "issue-12")
+        for graph in (False, True):
+            with self.subTest(planted=graph):
+                self.git("reset", "-q", "--hard", self.slate_ref)
+                self.git("-c", "commitGraph.generationVersion=1", "commit-graph", "write", "--reachable")
+                if graph:
+                    self.forget_parents(cut)
+                r = self.merge(message=f"merge main\n\n{TRAILER}")
+                (self.repo / ".git" / "objects" / "info" / "commit-graph").unlink()
+                if graph:
+                    self.refused(r, LIVE)
+                    self.assertEqual((self.repo / LIVE).read_text(encoding="utf-8"), "main\n", "the case shows no older base")
+                else:
+                    self.merged(r)
+
+    def forget_parents(self, commit):
+        """Rewrite the commit-graph file so that it says `commit` has no parents."""
+        path = self.repo / ".git" / "objects" / "info" / "commit-graph"
+        data = bytearray(path.read_bytes())
+        size = 20
+        chunks = {}
+        for n in range(data[6]):
+            entry = 8 + 12 * n
+            chunks[bytes(data[entry:entry + 4])] = int.from_bytes(data[entry + 4:entry + 12], "big")
+        lookup = chunks[b"OIDL"]
+        count = (chunks[b"CDAT"] - lookup) // size if chunks[b"CDAT"] > lookup else 0
+        oids = [data[lookup + size * n:lookup + size * (n + 1)].hex() for n in range(count)]
+        place = oids.index(commit)
+        start = chunks[b"CDAT"] + place * (size + 16) + size
+        data[start:start + 8] = (0x70000000).to_bytes(4, "big") * 2
+        path.write_bytes(bytes(data))
+
 
 class InstalledHookTest(unittest.TestCase):  # C2
     def test_the_hook_and_script_are_named_and_marked(self):
         hook = (KIT / "githooks" / "commit-msg").read_text(encoding="utf-8").splitlines()
-        self.assertEqual(hook[1:3], ["# agent-kit-hooks-version: 2", "# agent-kit-hook: commit-msg"])
+        self.assertEqual(hook[1:3], ["# agent-kit-hooks-version: 3", "# agent-kit-hook: commit-msg"])
         for name, version in (("pre-commit", 6), ("pre-merge-commit", 2)):
             text = (KIT / "githooks" / name).read_text(encoding="utf-8").splitlines()
             self.assertEqual(text[1], f"# agent-kit-hooks-version: {version}")
