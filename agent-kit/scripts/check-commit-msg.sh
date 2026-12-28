@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
 # Commit-message check for one project: may this commit's protected files pass without
 # HUMAN_APPROVED=1? (#258)
-#   check-commit-msg.sh <message file> <trailer|approval> <reason>   < records
+#   check-commit-msg.sh <message file> <trailer|approval> <reason> <tree>   < records
 # Called by the repo's commit-msg hook from the project folder. The hook has read what git
 # knows and passes it on:
 # - The records on standard input are "<new mode> <path>", each ended by a NUL, the path
 #   relative to this folder: every path the commit changes or, in a merge of the default
 #   branch that could be compared with git's own, every path holding the agent's own content.
+#   "+<new mode>": git's own merge of a file the branch doesn't have, which differs from the
+#   default branch's version. That is the agent's own content at a live path only.
 # - `trailer`: the commit is on an issue branch, so doc paths pass with a `Decision:` trailer.
 #   `approval`: nothing but the human's approval will do, and <reason> says why.
+# - The tree of the commit to be made (from an older hook, none: the staged files are read).
 # A path is judged here: is it protected (agent-kit.conf), is it a doc path (lib.sh), and does
 # the trailer name an open point (decisions.py --trailer, on the ledger the commit will hold).
 # Anything it can't check is refused.
@@ -34,13 +37,16 @@ fi
 docs=()
 live=()
 links=()
+moved=""
 while IFS= read -r -d '' record; do
   mode="${record%% *}"
   path="${record#* }"
   [ "${#PROTECTED[@]}" -gt 0 ] && matches_any "$path" "${PROTECTED[@]}" || continue
   if ! is_doc_path "$path"; then
     live+=("$path")
+    case "$mode" in +*) moved="$path" ;; esac
   else
+    case "$mode" in +*) continue ;; esac
     # A link or a submodule at a doc path takes its text from somewhere the guard doesn't watch.
     case "$mode" in
       000000 | 100644 | 100755) docs+=("$path") ;;
@@ -68,7 +74,9 @@ if [ "$rule" != "trailer" ]; then
     ${links[@]+"${links[@]}"}
 fi
 if [ "${#live[@]}" -gt 0 ]; then
-  refuse "They are live files, not kit docs, so a Decision: trailer doesn't cover them." "${live[@]}"
+  why="They are live files, not kit docs, so a Decision: trailer doesn't cover them."
+  [ -n "$moved" ] && why="$why The branch has no $moved, and git carried the branch's own edits of a moved file into it."
+  refuse "$why" "${live[@]}"
 fi
 if [ "${#links[@]}" -gt 0 ]; then
   refuse "Each is a link or a submodule at a doc path, which a Decision: trailer doesn't cover." "${links[@]}"
@@ -78,15 +86,15 @@ fi
 LC_ALL=C
 problems=()
 
-# ledger_blob ISSUE: the blob of the issue's ledger as the commit will hold it (the index,
-# which git names in GIT_INDEX_FILE), or a non-zero exit. Exactly one plain file, no conflict.
+# ledger_blob ISSUE: the blob of the issue's ledger as the commit will hold it, or a non-zero
+# exit. It must be a plain file.
+tree="${4:-$(git write-tree)}"
 ledger_blob() {
-  local entry mode blob stage
-  entry="$(git --literal-pathspecs ls-files -s -- "_docs/records/decisions/$1.jsonl")" || return 1
+  local entry mode type blob
+  [ -n "$tree" ] && entry="$(git --literal-pathspecs ls-tree "$tree" -- "_docs/records/decisions/$1.jsonl")" || return 1
   entry="${entry%%$'\t'*}"
-  read -r mode blob stage <<< "$entry"
-  case "${mode:-}" in 100644 | 100755) ;; *) return 1 ;; esac
-  [ "${stage:-}" = "0" ] || return 1
+  read -r mode type blob <<< "$entry"
+  case "${mode:-} ${type:-}" in "100644 blob" | "100755 blob") ;; *) return 1 ;; esac
   printf '%s' "$blob"
 }
 

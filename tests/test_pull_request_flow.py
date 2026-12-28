@@ -128,7 +128,9 @@ class DecisionPointsTest(unittest.TestCase):
                        "hunks and your resolution, and commit with `HUMAN_APPROVED=1` only after the human approves.",
                        # #258 C7
                        "A protected file without a conflict that differs from git's own merge counts as one you "
-                       "resolved by hand."):
+                       "resolved by hand.",
+                       "A live file the branch doesn't have is a `protected` stop unless it equals `main`'s "
+                       "version."):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, part)
 

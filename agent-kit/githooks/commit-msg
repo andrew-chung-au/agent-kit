@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# agent-kit-hooks-version: 1
+# agent-kit-hooks-version: 2
 # agent-kit-hook: commit-msg
 # Repo-wide commit-msg dispatcher, installed at <repo root>/.githooks by `make hooks` (#258).
 # Runs after pre-commit (or pre-merge-commit for a clean merge), which leave protected files
@@ -7,7 +7,8 @@
 # - A commit on an issue branch: the kit's doc paths, with a `Decision:` trailer.
 # - A merge of the default branch into an issue branch: whatever is git's own merge, or after
 #   a conflict one side as it was. The rest is the agent's own content: doc paths need the
-#   trailer, live paths the human.
+#   trailer, live paths the human. So does a live file the branch doesn't have, unless it is
+#   the default branch's version: git carries the branch's edits into a file that was moved.
 # - Everything else that touches a protected file needs the human, and so does whatever this
 #   hook can't check.
 # The hook reads what git knows (branch, merge, changed paths). Each touched project's
@@ -18,6 +19,10 @@ unset CDPATH
 [ "${HUMAN_APPROVED:-}" = "1" ] && exit 0
 # Read objects as they are: `git replace` and grafts can show other content or parents.
 export GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/dev/null/none
+# GIT_CONFIG points `git config` at one file, while a merge reads them all.
+unset GIT_CONFIG
+# Compare names byte by byte: in a UTF-8 locale a pattern can miss a name that isn't UTF-8.
+LC_ALL=C
 
 approve="If the human has approved this specific change, commit with: HUMAN_APPROVED=1 git commit ..."
 merging=0
@@ -31,16 +36,29 @@ stop() { # refuse the whole commit: what it changes can't be read
 message="${1:-}"
 case "$message" in /*) ;; *) message="$(pwd)/$message" ;; esac
 root="$(git rev-parse --show-toplevel)" && [ -n "$root" ] || stop "git can't name the repository folder"
+# Where git exports GIT_DIR (a linked worktree, --git-dir), a git command run in a project's
+# folder takes that folder for the repository root. Naming the root as well prevents it.
+if [ -n "${GIT_DIR:-}" ]; then
+  GIT_DIR="$(git rev-parse --absolute-git-dir)" && [ -n "$GIT_DIR" ] || stop "git can't name its own folder"
+  export GIT_DIR GIT_WORK_TREE="$root"
+fi
 cd "$root" || exit 1
 
+# staged: the tree of the commit to be made. The index is read once, here, and all that follows
+# judges this tree, so nothing that changes the index meanwhile changes what is judged.
+staged="$(git write-tree)" && [ -n "$staged" ] || stop "git can't read the staged files"
 # The files pre-commit checked and left to this hook must be the ones staged now: git commits
 # those, whatever the message editor did to the index since.
 record="$(git rev-parse --git-path agent-kit-commit-tree)" && [ -n "$record" ] || stop "git can't name its own folder"
 if [ -e "$record" ]; then
   checked="$(cat -- "$record")"
   rm -f -- "$record"
-  now="$(git write-tree)" && [ "$now" = "$checked" ] || stop "the staged files changed after pre-commit checked them"
+  [ "$staged" = "$checked" ] || stop "the staged files changed after pre-commit checked them"
 fi
+
+# apart: the empty git folder merge_again makes.
+apart=""
+trap '[ -z "$apart" ] || rm -rf -- "$apart"' EXIT
 
 in_list() { # NEEDLE ITEM...
   local needle="$1" item
@@ -49,21 +67,25 @@ in_list() { # NEEDLE ITEM...
   return 1
 }
 
-# read_changes [COMMIT OR TREE]: modes[] and paths[] of what the commit holds differently
-# (default: from HEAD). Fails when git does: the last record is "/<git's exit status>",
-# which no path can be. -z gives real names; no setting may hide a submodule.
+# read_changes TREE TREE (or a commit): olds[], modes[] and paths[] (the mode before, the mode
+# after, the path) of what the second holds differently from the first. Fails when git does: the
+# last record is "/<git's exit status>", which no path can be. -z gives real names; no setting
+# may hide a submodule.
 read_changes() {
   local meta path last=""
+  olds=()
   modes=()
   paths=()
   while IFS= read -r -d '' meta; do
     last="$meta"
     case "$meta" in :*) ;; *) break ;; esac
     IFS= read -r -d '' path || return 1
+    meta="${meta#:}"
+    olds+=("${meta%% *}")
     meta="${meta#* }"
     modes+=("${meta%% *}")
     paths+=("$path")
-  done < <(git diff --cached --raw --no-renames --no-ext-diff --ignore-submodules=none -z "$@" --; printf '/%s\0' "$?")
+  done < <(git diff "$@" --raw --no-renames --no-ext-diff --ignore-submodules=none -z --; printf '/%s\0' "$?")
   [ "$last" = "/0" ]
 }
 
@@ -124,11 +146,80 @@ default_commit() {
   exists "$main_ref"
 }
 
-# judge_merge FILE: own_modes[] and own_paths[] hold what differs from git's own merge.
-# Returns 1, with the reason in `why`, when the merge isn't one this rule covers.
+# no_driver: no setting names a merge driver (merge.<name>.driver or .recursive), in any scope.
+# The list is read whole and matched here, because a pattern given to git can miss a name (an
+# empty one, or bytes that aren't text). Fails when git does.
+no_driver() {
+  local entry last="" found=0
+  while IFS= read -r -d '' entry; do
+    last="$entry"
+    case "${entry%%$'\n'*}" in merge.*.driver | merge.*.recursive) found=1 ;; esac
+  done < <(git config --list -z; printf '/%s\0' "$?")
+  [ "$last" = "/0" ] && [ "$found" -eq 0 ]
+}
+
+# merge_again: for judge_merge, runs the merge of $head and $merged in memory and sets its tree
+# and conflicts[] (the paths). It runs in an empty git folder that only borrows the objects, so
+# no merge driver, attribute or setting of this repository or this machine reaches it: what comes
+# out is git's default text merge. git merge-tree prints the tree, then each conflicted path;
+# exit 0 is clean, 1 has conflicts, anything else failed (git older than 2.38, unrelated
+# histories).
+merge_again() {
+  local line last="" records=() objects shallow format own
+  shallow="${GIT_SHALLOW_FILE:-$(git rev-parse --path-format=absolute --git-path shallow)}" && [ -n "$shallow" ] || return 1
+  objects="$(git rev-parse --path-format=absolute --git-path objects)" && [ -d "$objects" ] || return 1
+  format="$(git rev-parse --show-object-format)" && [ -n "$format" ] || return 1
+  own="$(git rev-parse --absolute-git-dir)" && [ -d "$own" ] || return 1
+  apart="$(mktemp -d "$own/agent-kit-merge.XXXXXX")" && [ -d "$apart" ] || return 1
+  mkdir "$apart/refs" "$apart/info" &&
+    echo "ref: refs/heads/none" > "$apart/HEAD" &&
+    printf '[core]\n\trepositoryformatversion = 1\n\tbare = true\n\tattributesFile = /dev/null\n[extensions]\n\tobjectFormat = %s\n' "$format" > "$apart/config" &&
+    echo "* merge" > "$apart/info/attributes" || return 1
+  while IFS= read -r -d '' line; do
+    last="$line"
+    case "$line" in "" | /*) ;; *) records+=("$line") ;; esac
+  done < <(
+    unset "${!GIT_@}"
+    export GIT_DIR="$apart" GIT_OBJECT_DIRECTORY="$objects" GIT_SHALLOW_FILE="$shallow" \
+      GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1
+    cd "$apart" && git merge-tree --write-tree --name-only -z --no-messages "$head" "$merged"
+    printf '/%s\0' "$?"
+  )
+  [ "${#records[@]}" -gt 0 ] || return 1
+  tree="${records[0]}"
+  case "$tree" in *[!0-9a-f]*) return 1 ;; esac
+  conflicts=(${records[@]+"${records[@]:1}"})
+  case "$last:${#conflicts[@]}" in /0:0) ;; /1:0) return 1 ;; /1:*) ;; *) return 1 ;; esac
+}
+
+# add_dropped COMMIT: adds to own_modes[] and own_paths[] what COMMIT, on the default branch,
+# changed and the commit to be made doesn't hold. For a merge that can't be judged: compared
+# with HEAD alone, a change that was dropped doesn't show.
+add_dropped() {
+  local base bases i out_modes=() out_paths=()
+  read_changes "$1" "$staged" || return 1
+  out_modes=(${modes[@]+"${modes[@]}"})
+  out_paths=(${paths[@]+"${paths[@]}"})
+  bases="$(git merge-base --all HEAD "$1")"
+  case "$?" in 0) ;; 1) bases="$(git hash-object -t tree /dev/null)" || return 1 ;; *) return 1 ;; esac
+  while IFS= read -r base; do
+    read_changes "$base" "$1" || return 1
+    for i in ${out_paths[@]+"${!out_paths[@]}"}; do
+      in_list "${out_paths[$i]}" ${paths[@]+"${paths[@]}"} || continue
+      in_list "${out_paths[$i]}" ${own_paths[@]+"${own_paths[@]}"} && continue
+      own_modes+=("${out_modes[$i]}")
+      own_paths+=("${out_paths[$i]}")
+    done
+  done <<< "$bases"
+}
+
+# judge_merge FILE: own_modes[] and own_paths[] hold what differs from git's own merge, and,
+# with a "+" before the mode, what is the agent's own content only at a live path.
+# Returns 1, with the reason in `why`, when the merge isn't one this rule covers; from_main then
+# names the merged commit when it is on the default branch.
 judge_merge() {
-  local line merged="" heads=0 head tree i path setting value last=""
-  local records=() conflicts=() head_modes=() head_paths=() main_paths=()
+  local line merged="" heads=0 head tree i path
+  local conflicts=() head_olds=() head_modes=() head_paths=() main_olds=() main_modes=() main_paths=()
   why="$blocked"
   [ -z "$why" ] || return 1
   while IFS= read -r line || [ -n "$line" ]; do
@@ -144,34 +235,31 @@ judge_merge() {
   default_commit || return 1
   why="The merged commit is not on the default branch (${main_ref#refs/*/})."
   git merge-base --is-ancestor "$merged" "$main_ref" || return 1
+  from_main="$merged"
+  # A commit listed as cut off (.git/shallow) while its parents are here hides the real merge
+  # base. So that list counts only where the history can't be read without it: a shallow clone.
+  if GIT_SHALLOW_FILE=/dev/null/none git merge-base --all "$head" "$merged" >/dev/null 2>&1; then
+    export GIT_SHALLOW_FILE=/dev/null/none
+  fi
 
-  # Settings that let something other than git's own text merge write the result.
-  why="A git setting (merge.default or merge.renormalize) changes how files merge, so git's own merge is unknown."
-  for setting in merge.default merge.renormalize; do
-    value="$(git config --get "$setting")"
-    case "$?:$value" in 1:* | "0:false") ;; *) return 1 ;; esac
-  done
+  # A merge driver is any command. Which files it wrote, and what git made of them, can't be told
+  # without running it, so a merge where one is set up waits, whether or not a file uses it.
+  why="A merge driver is set up (merge.<name>.driver or .recursive in git config), or the settings can't be read."
+  no_driver || return 1
 
-  # The same merge again, in memory: exit 0 is clean, 1 has conflicts, anything else failed
-  # (git older than 2.38, unrelated histories). Prints the tree, then each conflicted path.
   why="git merge-tree can't run this merge again (it needs git 2.38 and related histories)."
-  while IFS= read -r -d '' line; do
-    last="$line"
-    case "$line" in "" | /*) ;; *) records+=("$line") ;; esac
-  done < <(git merge-tree --write-tree --name-only -z --no-messages "$head" "$merged"; printf '/%s\0' "$?")
-  [ "${#records[@]}" -gt 0 ] || return 1
-  tree="${records[0]}"
-  case "$tree" in *[!0-9a-f]*) return 1 ;; esac
-  conflicts=(${records[@]+"${records[@]:1}"})
-  case "$last:${#conflicts[@]}" in /0:0) ;; /1:0) return 1 ;; /1:*) ;; *) return 1 ;; esac
+  merge_again || return 1
 
   why="git can't compare this merge with its own."
-  read_changes "$head" || return 1
+  read_changes "$head" "$staged" || return 1
+  head_olds=(${olds[@]+"${olds[@]}"})
   head_modes=(${modes[@]+"${modes[@]}"})
   head_paths=(${paths[@]+"${paths[@]}"})
-  read_changes "$merged" || return 1
+  read_changes "$merged" "$staged" || return 1
+  main_olds=(${olds[@]+"${olds[@]}"})
+  main_modes=(${modes[@]+"${modes[@]}"})
   main_paths=(${paths[@]+"${paths[@]}"})
-  read_changes "$tree" || return 1
+  read_changes "$tree" "$staged" || return 1
 
   # No conflict: the commit must hold git's own result.
   for i in ${paths[@]+"${!paths[@]}"}; do
@@ -179,39 +267,35 @@ judge_merge() {
     own_modes+=("${modes[$i]}")
     own_paths+=("${paths[$i]}")
   done
-  # A conflict: the commit must hold one side as it was, so it differs from at most one.
-  for path in ${conflicts[@]+"${conflicts[@]}"}; do
-    in_list "$path" ${main_paths[@]+"${main_paths[@]}"} || continue
-    for i in ${head_paths[@]+"${!head_paths[@]}"}; do
-      if [ "${head_paths[$i]}" = "$path" ]; then
-        own_modes+=("${head_modes[$i]}")
-        own_paths+=("$path")
-      fi
-    done
+  # A conflict: the commit must hold one side as it was, so it differs from at most one. A
+  # submodule must equal the default branch's: merge_again can't open one, so it reports a
+  # conflict where git may have none.
+  for i in ${main_paths[@]+"${!main_paths[@]}"}; do
+    path="${main_paths[$i]}"
+    in_list "$path" ${conflicts[@]+"${conflicts[@]}"} || continue
+    case "${main_olds[$i]} ${main_modes[$i]}" in
+      *160000*) ;;
+      *) in_list "$path" ${head_paths[@]+"${head_paths[@]}"} || continue ;;
+    esac
+    own_modes+=("${main_modes[$i]}")
+    own_paths+=("$path")
   done
-  # A file merged from both sides by a driver .gitattributes names (union, or a command)
-  # isn't git's own text merge.
+  # What is left passes, or differs from the default branch's version.
   [ "${#main_paths[@]}" -gt 0 ] || return 0
-  last=""
-  while IFS= read -r -d '' path; do
-    last="$path"
-    case "$path" in /*) break ;; esac
-    IFS= read -r -d '' setting && IFS= read -r -d '' value || return 1
-    case "$value" in unspecified | set | unset) continue ;; esac
+  # A file the branch doesn't have holds the branch's edits of the file it was moved from (F-258-2).
+  for i in ${head_paths[@]+"${!head_paths[@]}"}; do
+    path="${head_paths[$i]}"
+    [ "${head_olds[$i]}" = "000000" ] && in_list "$path" "${main_paths[@]}" || continue
     in_list "$path" ${own_paths[@]+"${own_paths[@]}"} && continue
-    for i in ${head_paths[@]+"${!head_paths[@]}"}; do
-      if [ "${head_paths[$i]}" = "$path" ]; then
-        own_modes+=("${head_modes[$i]}")
-        own_paths+=("$path")
-      fi
-    done
-  done < <(printf '%s\0' "${main_paths[@]}" | git check-attr --stdin -z merge; printf '/%s\0' "$?")
-  [ "$last" = "/0" ]
+    own_modes+=("+${head_modes[$i]}")
+    own_paths+=("$path")
+  done
 }
 
 own_modes=()
 own_paths=()
 judged=0
+from_main=""
 merge_head="$(git rev-parse --git-path MERGE_HEAD)" && [ -n "$merge_head" ] || stop "git can't say whether this is a merge"
 if [ -e "$merge_head" ]; then
   merging=1
@@ -223,9 +307,13 @@ if [ -e "$merge_head" ]; then
   fi
 fi
 if [ "$judged" -eq 0 ]; then
-  read_changes || stop "git can't list the staged changes"
+  # A first commit has no HEAD: all it holds is new.
+  before="$(git rev-parse -q --verify 'HEAD^{commit}')" || before="$(git hash-object -t tree /dev/null)" ||
+    stop "git can't read HEAD"
+  read_changes "$before" "$staged" || stop "git can't list the staged changes"
   own_modes=(${modes[@]+"${modes[@]}"})
   own_paths=(${paths[@]+"${paths[@]}"})
+  [ -z "$from_main" ] || add_dropped "$from_main" || stop "git can't list what the default branch changed"
 fi
 [ "${#own_paths[@]}" -eq 0 ] && exit 0
 
@@ -266,7 +354,7 @@ if [ "${#root_live[@]}" -gt 0 ]; then
   fail=1
 fi
 
-records_of() { # PROJECT: the check's records, one "<mode> <path>" per path in its folder
+records_of() { # PROJECT: the check's records, one "[+]<mode> <path>" per path in its folder
   local i
   for i in "${!own_paths[@]}"; do
     if [ "$1" = "." ]; then
@@ -280,7 +368,7 @@ records_of() { # PROJECT: the check's records, one "<mode> <path>" per path in i
 for p in ${projects[@]+"${projects[@]}"}; do
   kit_dir="$( (cd "$p" && . ./agent-kit.conf && echo "${KIT_DIR:-_docs/agent-kit}") )"
   if [ -f "$p/$kit_dir/scripts/check-commit-msg.sh" ]; then
-    records_of "$p" | (cd "$p" && bash "$kit_dir/scripts/check-commit-msg.sh" "$message" "$rule" "$reason") || fail=1
+    records_of "$p" | (cd "$p" && bash "$kit_dir/scripts/check-commit-msg.sh" "$message" "$rule" "$reason" "$staged") || fail=1
   elif [ -f "$p/$kit_dir/scripts/check-staged.sh" ]; then
     # An older kit in this project: every protected file waits for the human, as before.
     (cd "$p" && bash "$kit_dir/scripts/check-staged.sh") || fail=1
