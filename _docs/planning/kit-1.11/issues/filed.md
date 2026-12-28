@@ -100,6 +100,8 @@ This comes before what is left of the table above.
 | 4 | issue #269 | after #325; no longer waits for #270 and #267 |
 | 5 | issue #316 (research: a clear way to choose what to work on next) | after #269 (proposed by the human, filed 2026-12-26; waiting for approval) |
 | 6 | issue #317 (research: record the agents' judgement calls and how they turned out) | after #316, without needing its result (proposed by the human, filed 2026-12-26; waiting for approval) |
+| 7 | issue #327 (make the commit guard read what protects a commit from the parent commit and the git folder, not the working tree: F-258-10, F-258-21, F-258-28, with the F-258-22 limit as background) | #258 merged; after #317, as the guard issues don't come next by default; one of two out-of-scope Critical drafts of #258, so before #328 (D-258-8 q1=A; filed 2026-12-28; waiting for approval) |
+| 8 | issue #328 (judge the merges the rule for the default branch leaves out: a newly protected file, F-258-20, and a merge of another branch, F-258-25) | #258 merged; after #327, which changes the same hooks (D-258-8 q1=A; filed 2026-12-28; waiting for approval) |
 
 After these, guard issues don't come next by default. When it isn't clear what matters most, look over the open issues' titles first, and read a body only where the title doesn't settle it.
 
