@@ -75,11 +75,48 @@ class DecisionPointsTest(unittest.TestCase):
                 self.assertIn(path, live)
                 self.assertNotIn(path, doc)
 
-    def test_doc_commits_wait_until_the_guard_issue_lands(self):  # #242, D-242-2 q1=A: one sentence
-        self.assertEqual(DECISION_POINTS.count("#258"), 1)
-        self.assertIn("Until #258 lands, every commit that touches a protected path, and every merge the "
-                      "`pre-merge-commit` hook refuses, still waits for the human's approval before it is made with "
-                      "`HUMAN_APPROVED=1`, and is logged as a `protected` stop.", DECISION_POINTS)
+    def test_the_guard_passes_logged_doc_commits_and_merges_of_main(self):  # #258 C7, C8
+        for phrase in ("the target of `origin/HEAD`, and always `main` and `master`; a detached HEAD counts as the "
+                       "default branch",
+                       "the `commit-msg` hook with `scripts/check-commit-msg.sh`, which without `HUMAN_APPROVED=1` lets a "
+                       "protected path pass only in a merge as above, or as a doc path on an issue branch whose trailer "
+                       "names an open `docs` or `files` point or rework item in the ledger the commit holds, and refuses "
+                       "whatever it can't check",
+                       "a `docs` or `files` point that names a live path",
+                       "the hook proves a doc change was logged, not approved"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, DECISION_POINTS)
+
+    def test_the_interim_text_is_gone(self):  # #258 C8
+        for name in ("process.md", "CHANGELOG.md", "team/software-engineer.md"):
+            text = flat(KIT / name)
+            for gone in ("Until #258", "until #258", "still waits for the human's approval before it is made"):
+                with self.subTest(name=name, gone=gone):
+                    self.assertNotIn(gone, text)
+        self.assertNotIn("#258", flat(KIT / "process.md"))
+        self.assertEqual(flat(KIT / "CHANGELOG.md").count("#258"), 1)
+
+    def test_the_other_docs_name_both_exceptions(self):  # #258 C7
+        phrases = {
+            "team/software-engineer.md": "Two exceptions, on an issue branch (`process.md`, Decision points): kit docs "
+                                         "alone, with the `Decision:` trailer of an open `docs` or `files` point; and a "
+                                         "merge of the default branch without a live file you resolved.",
+            "procedures/asking-the-human.md": "committing a protected file, unless `process.md`, Decision points, lets "
+                                              "it pass",
+            "procedures/formats.md": "a live path is refused for `docs` and `files`",
+            "blueprints.md": "Fast-forward merges, cherry-pick and rebase are not gated",
+            "setup.md": "`.githooks/` includes `pre-merge-commit` and `commit-msg`",
+            "environments.md": "after your approval (two exceptions: `process.md`, Decision points)",
+            "templates/AGENTS.md.template": "without human approval or, for kit docs on an issue branch, a "
+                                            "logged decision point",
+        }
+        for name, phrase in phrases.items():
+            with self.subTest(name=name):
+                self.assertIn(phrase, flat(KIT / name))
+        for name in ("README.md", "blueprints.md", "CHANGELOG.md"):
+            with self.subTest(names_the_hook=name):
+                self.assertIn("commit-msg", flat(KIT / name))
+        self.assertIn("2.38", flat(KIT / "blueprints.md"))
 
     def test_merging_the_default_branch(self):  # #242 C5
         part = DECISION_POINTS.split("**Merging the default branch**", 1)[1].split("**Answers and rework.**", 1)[0]
@@ -88,7 +125,10 @@ class DecisionPointsTest(unittest.TestCase):
                        "A doc path that had a conflict and equals neither, because you resolved it, makes a `docs` "
                        "point; the merge commit carries its trailer.",
                        "A live path that had a conflict and equals neither is a `protected` stop: show the conflicted "
-                       "hunks and your resolution, and commit with `HUMAN_APPROVED=1` only after the human approves."):
+                       "hunks and your resolution, and commit with `HUMAN_APPROVED=1` only after the human approves.",
+                       # #258 C7
+                       "A protected file without a conflict that differs from git's own merge counts as one you "
+                       "resolved by hand."):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, part)
 
@@ -96,6 +136,12 @@ class DecisionPointsTest(unittest.TestCase):
         self.assertIn("Revert with `git revert --no-commit` and then `git commit`, so the hooks run; cherry-pick and "
                       "rebase are not gated (`blueprints.md`, Git hooks). The revert commit carries the same "
                       "`Decision:` trailer.", DECISION_POINTS)
+        for phrase in ("A point whose commit is a merge is undone by committing the file as it should read, never by "
+                       "reverting the merge, which would take out what `main` brought.",  # #258 C5
+                       "The `reworked` entry follows the rework commit at once: until then `make decisions` lists that "
+                       "commit among those to revert."):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, DECISION_POINTS)
 
     def test_the_review_stop_at_the_budget(self):  # #242 C12
         orchestrator = section(PROCESS, "Orchestrator")

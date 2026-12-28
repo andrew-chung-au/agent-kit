@@ -1,0 +1,297 @@
+#!/usr/bin/env bash
+# agent-kit-hooks-version: 1
+# agent-kit-hook: commit-msg
+# Repo-wide commit-msg dispatcher, installed at <repo root>/.githooks by `make hooks` (#258).
+# Runs after pre-commit (or pre-merge-commit for a clean merge), which leave protected files
+# to it when it is installed. It decides whether they may pass without HUMAN_APPROVED=1:
+# - A commit on an issue branch: the kit's doc paths, with a `Decision:` trailer.
+# - A merge of the default branch into an issue branch: whatever is git's own merge, or after
+#   a conflict one side as it was. The rest is the agent's own content: doc paths need the
+#   trailer, live paths the human.
+# - Everything else that touches a protected file needs the human, and so does whatever this
+#   hook can't check.
+# The hook reads what git knows (branch, merge, changed paths). Each touched project's
+# scripts/check-commit-msg.sh judges its own paths. Repo-root paths are always live.
+# Agents must never bypass this with --no-verify.
+set -uo pipefail
+unset CDPATH
+[ "${HUMAN_APPROVED:-}" = "1" ] && exit 0
+# Read objects as they are: `git replace` and grafts can show other content or parents.
+export GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/dev/null/none
+
+approve="If the human has approved this specific change, commit with: HUMAN_APPROVED=1 git commit ..."
+merging=0
+
+stop() { # refuse the whole commit: what it changes can't be read
+  echo "agent-kit: $1, so this commit can't be checked." >&2
+  echo "  $approve" >&2
+  exit 1
+}
+
+message="${1:-}"
+case "$message" in /*) ;; *) message="$(pwd)/$message" ;; esac
+root="$(git rev-parse --show-toplevel)" && [ -n "$root" ] || stop "git can't name the repository folder"
+cd "$root" || exit 1
+
+# The files pre-commit checked and left to this hook must be the ones staged now: git commits
+# those, whatever the message editor did to the index since.
+record="$(git rev-parse --git-path agent-kit-commit-tree)" && [ -n "$record" ] || stop "git can't name its own folder"
+if [ -e "$record" ]; then
+  checked="$(cat -- "$record")"
+  rm -f -- "$record"
+  now="$(git write-tree)" && [ "$now" = "$checked" ] || stop "the staged files changed after pre-commit checked them"
+fi
+
+in_list() { # NEEDLE ITEM...
+  local needle="$1" item
+  shift
+  for item in "$@"; do [ "$item" = "$needle" ] && return 0; done
+  return 1
+}
+
+# read_changes [COMMIT OR TREE]: modes[] and paths[] of what the commit holds differently
+# (default: from HEAD). Fails when git does: the last record is "/<git's exit status>",
+# which no path can be. -z gives real names; no setting may hide a submodule.
+read_changes() {
+  local meta path last=""
+  modes=()
+  paths=()
+  while IFS= read -r -d '' meta; do
+    last="$meta"
+    case "$meta" in :*) ;; *) break ;; esac
+    IFS= read -r -d '' path || return 1
+    meta="${meta#* }"
+    modes+=("${meta%% *}")
+    paths+=("$path")
+  done < <(git diff --cached --raw --no-renames --no-ext-diff --ignore-submodules=none -z "$@" --; printf '/%s\0' "$?")
+  [ "$last" = "/0" ]
+}
+
+# --- The branch -----------------------------------------------------------------------
+# blocked: why only the human's approval will do. Empty on an issue branch.
+blocked=""
+branch=""
+origin_default=""
+ref="$(git symbolic-ref -q HEAD)"
+case "$?" in
+  0) case "$ref" in refs/heads/?*) branch="${ref#refs/heads/}" ;; esac ;;
+  1) ;;
+  *) blocked="git can't read the current branch." ;;
+esac
+ref="$(git symbolic-ref -q refs/remotes/origin/HEAD)"
+case "$?" in
+  0) case "$ref" in
+       refs/remotes/origin/?*) origin_default="${ref#refs/remotes/origin/}" ;;
+       *) blocked="origin/HEAD names no branch of origin." ;;
+     esac ;;
+  1) ;;
+  *) blocked="git can't read origin/HEAD." ;;
+esac
+if [ -z "$blocked" ]; then
+  if [ -z "$branch" ]; then
+    blocked="HEAD is detached, which counts as the default branch."
+  elif in_list "$branch" main master "$origin_default"; then
+    blocked="The branch '$branch' is the default branch."
+  fi
+fi
+
+# --- What the agent added -------------------------------------------------------------
+# rule: `trailer` when doc paths may pass with one, else `approval`, with the reason.
+rule="trailer"
+reason=""
+if [ -n "$blocked" ]; then
+  rule="approval"
+  reason="$blocked"
+fi
+
+exists() { git rev-parse -q --verify "$1^{commit}" >/dev/null; }
+
+# default_commit: sets main_ref to the default branch's ref: origin's, or the local one when
+# origin has none. An origin whose default branch can't be told gives none.
+default_commit() {
+  local known
+  main_ref=""
+  if [ -n "$origin_default" ]; then
+    main_ref="refs/remotes/origin/$origin_default"
+  elif exists refs/remotes/origin/main; then
+    main_ref="refs/remotes/origin/main"
+  elif exists refs/remotes/origin/master; then
+    main_ref="refs/remotes/origin/master"
+  else
+    known="$(git for-each-ref --count=1 refs/remotes/origin/)" && [ -z "$known" ] || return 1
+    if exists refs/heads/main; then main_ref="refs/heads/main"; else main_ref="refs/heads/master"; fi
+  fi
+  exists "$main_ref"
+}
+
+# judge_merge FILE: own_modes[] and own_paths[] hold what differs from git's own merge.
+# Returns 1, with the reason in `why`, when the merge isn't one this rule covers.
+judge_merge() {
+  local line merged="" heads=0 head tree i path setting value last=""
+  local records=() conflicts=() head_modes=() head_paths=() main_paths=()
+  why="$blocked"
+  [ -z "$why" ] || return 1
+  while IFS= read -r line || [ -n "$line" ]; do
+    heads=$((heads + 1))
+    merged="$line"
+  done < "$1"
+  why="It merges several branches at once."
+  [ "$heads" -eq 1 ] || return 1
+  why="git can't name the merged commit."
+  case "$merged" in "" | *[!0-9a-f]*) return 1 ;; esac
+  exists "$merged" && head="$(git rev-parse -q --verify 'HEAD^{commit}')" || return 1
+  why="The default branch of origin can't be told (git remote set-head origin --auto sets it)."
+  default_commit || return 1
+  why="The merged commit is not on the default branch (${main_ref#refs/*/})."
+  git merge-base --is-ancestor "$merged" "$main_ref" || return 1
+
+  # Settings that let something other than git's own text merge write the result.
+  why="A git setting (merge.default or merge.renormalize) changes how files merge, so git's own merge is unknown."
+  for setting in merge.default merge.renormalize; do
+    value="$(git config --get "$setting")"
+    case "$?:$value" in 1:* | "0:false") ;; *) return 1 ;; esac
+  done
+
+  # The same merge again, in memory: exit 0 is clean, 1 has conflicts, anything else failed
+  # (git older than 2.38, unrelated histories). Prints the tree, then each conflicted path.
+  why="git merge-tree can't run this merge again (it needs git 2.38 and related histories)."
+  while IFS= read -r -d '' line; do
+    last="$line"
+    case "$line" in "" | /*) ;; *) records+=("$line") ;; esac
+  done < <(git merge-tree --write-tree --name-only -z --no-messages "$head" "$merged"; printf '/%s\0' "$?")
+  [ "${#records[@]}" -gt 0 ] || return 1
+  tree="${records[0]}"
+  case "$tree" in *[!0-9a-f]*) return 1 ;; esac
+  conflicts=(${records[@]+"${records[@]:1}"})
+  case "$last:${#conflicts[@]}" in /0:0) ;; /1:0) return 1 ;; /1:*) ;; *) return 1 ;; esac
+
+  why="git can't compare this merge with its own."
+  read_changes "$head" || return 1
+  head_modes=(${modes[@]+"${modes[@]}"})
+  head_paths=(${paths[@]+"${paths[@]}"})
+  read_changes "$merged" || return 1
+  main_paths=(${paths[@]+"${paths[@]}"})
+  read_changes "$tree" || return 1
+
+  # No conflict: the commit must hold git's own result.
+  for i in ${paths[@]+"${!paths[@]}"}; do
+    in_list "${paths[$i]}" ${conflicts[@]+"${conflicts[@]}"} && continue
+    own_modes+=("${modes[$i]}")
+    own_paths+=("${paths[$i]}")
+  done
+  # A conflict: the commit must hold one side as it was, so it differs from at most one.
+  for path in ${conflicts[@]+"${conflicts[@]}"}; do
+    in_list "$path" ${main_paths[@]+"${main_paths[@]}"} || continue
+    for i in ${head_paths[@]+"${!head_paths[@]}"}; do
+      if [ "${head_paths[$i]}" = "$path" ]; then
+        own_modes+=("${head_modes[$i]}")
+        own_paths+=("$path")
+      fi
+    done
+  done
+  # A file merged from both sides by a driver .gitattributes names (union, or a command)
+  # isn't git's own text merge.
+  [ "${#main_paths[@]}" -gt 0 ] || return 0
+  last=""
+  while IFS= read -r -d '' path; do
+    last="$path"
+    case "$path" in /*) break ;; esac
+    IFS= read -r -d '' setting && IFS= read -r -d '' value || return 1
+    case "$value" in unspecified | set | unset) continue ;; esac
+    in_list "$path" ${own_paths[@]+"${own_paths[@]}"} && continue
+    for i in ${head_paths[@]+"${!head_paths[@]}"}; do
+      if [ "${head_paths[$i]}" = "$path" ]; then
+        own_modes+=("${head_modes[$i]}")
+        own_paths+=("$path")
+      fi
+    done
+  done < <(printf '%s\0' "${main_paths[@]}" | git check-attr --stdin -z merge; printf '/%s\0' "$?")
+  [ "$last" = "/0" ]
+}
+
+own_modes=()
+own_paths=()
+judged=0
+merge_head="$(git rev-parse --git-path MERGE_HEAD)" && [ -n "$merge_head" ] || stop "git can't say whether this is a merge"
+if [ -e "$merge_head" ]; then
+  merging=1
+  if judge_merge "$merge_head"; then
+    judged=1
+  else
+    rule="approval"
+    reason="$why"
+  fi
+fi
+if [ "$judged" -eq 0 ]; then
+  read_changes || stop "git can't list the staged changes"
+  own_modes=(${modes[@]+"${modes[@]}"})
+  own_paths=(${paths[@]+"${paths[@]}"})
+fi
+[ "${#own_paths[@]}" -eq 0 ] && exit 0
+
+# --- The checks -----------------------------------------------------------------------
+fail=0
+
+find_project() { # sets project to the nearest ancestor folder that holds agent-kit.conf
+  local dir="$1"
+  project=""
+  while :; do
+    case "$dir" in */*) dir="${dir%/*}" ;; *) dir="." ;; esac
+    if [ -f "$dir/agent-kit.conf" ]; then project="$dir"; return; fi
+    [ "$dir" = "." ] && return
+  done
+}
+
+root_live=()
+projects=()
+for i in "${!own_paths[@]}"; do
+  f="${own_paths[$i]}"
+  case "$f" in
+    .githooks/*|.github/*|.devcontainer/*|.devcontainer.json|.vscode/*|.envrc|.gitmodules)
+      root_live+=("$f") ;;
+    # A deleted agent-kit.conf takes its folder's protection with it, so no project is left
+    # to judge it.
+    agent-kit.conf | */agent-kit.conf) [ "${own_modes[$i]}" = "000000" ] && root_live+=("$f") ;;
+  esac
+  find_project "$f"
+  if [ -n "$project" ] && ! in_list "$project" ${projects[@]+"${projects[@]}"}; then projects+=("$project"); fi
+done
+
+if [ "${#root_live[@]}" -gt 0 ]; then
+  echo "agent-kit: this commit changes files that control hooks, CI, the dev container or your editor," >&2
+  echo "  or takes a project out of the kit, which needs human approval:" >&2
+  printf '  %s\n' "${root_live[@]}" >&2
+  [ -n "$reason" ] && echo "  $reason" >&2
+  echo "  $approve" >&2
+  fail=1
+fi
+
+records_of() { # PROJECT: the check's records, one "<mode> <path>" per path in its folder
+  local i
+  for i in "${!own_paths[@]}"; do
+    if [ "$1" = "." ]; then
+      printf '%s %s\0' "${own_modes[$i]}" "${own_paths[$i]}"
+    else
+      case "${own_paths[$i]}" in "$1"/*) printf '%s %s\0' "${own_modes[$i]}" "${own_paths[$i]#"$1"/}" ;; esac
+    fi
+  done
+}
+
+for p in ${projects[@]+"${projects[@]}"}; do
+  kit_dir="$( (cd "$p" && . ./agent-kit.conf && echo "${KIT_DIR:-_docs/agent-kit}") )"
+  if [ -f "$p/$kit_dir/scripts/check-commit-msg.sh" ]; then
+    records_of "$p" | (cd "$p" && bash "$kit_dir/scripts/check-commit-msg.sh" "$message" "$rule" "$reason") || fail=1
+  elif [ -f "$p/$kit_dir/scripts/check-staged.sh" ]; then
+    # An older kit in this project: every protected file waits for the human, as before.
+    (cd "$p" && bash "$kit_dir/scripts/check-staged.sh") || fail=1
+  else
+    echo "agent-kit: $p has agent-kit.conf but no $kit_dir/scripts/check-commit-msg.sh." >&2
+    fail=1
+  fi
+done
+
+if [ "$fail" -ne 0 ] && [ "$merging" -eq 1 ]; then
+  echo "agent-kit: the merge was refused and is still in progress." >&2
+  echo "  Fix what is named above and run 'git commit' again; or, once the human approves, run 'HUMAN_APPROVED=1 git commit --no-edit'; or discard it with 'git merge --abort'." >&2
+fi
+exit "$fail"

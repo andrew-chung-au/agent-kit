@@ -297,8 +297,8 @@ PROJECT_FILES = ("AGENTS.md",)
 DOC_LINE = re.compile(r"^\s*#*\s*Doc:(.*?)\s*$")
 DOC_FORM = re.compile(" " + REF.pattern)
 # Every kit script that enforces a doc rule (#289 C3's report): each must carry a Doc: line.
-DOC_REQUIRED = ("assert-clean.sh", "check-claims.py", "check-format.py", "check-staged.sh", "check-tier.sh", "decisions.py",
-                "doc-words.py", "findings.py", "issue-close.sh", "issue-comment.sh", "issue-create.sh",
+DOC_REQUIRED = ("assert-clean.sh", "check-claims.py", "check-commit-msg.sh", "check-format.py", "check-staged.sh",
+                "check-tier.sh", "decisions.py", "doc-words.py", "findings.py", "issue-close.sh", "issue-comment.sh", "issue-create.sh",
                 "kit-check.py", "pr-open.sh", "route-findings.py", "settings.py", "sweep-due.py", "verify.sh")
 
 

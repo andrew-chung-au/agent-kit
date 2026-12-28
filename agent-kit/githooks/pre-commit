@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# agent-kit-hooks-version: 4
+# agent-kit-hooks-version: 5
 # Repo-wide pre-commit dispatcher, installed at <repo root>/.githooks by `make hooks`.
 # For each folder touched by this commit that has adopted the agent kit (contains
 # agent-kit.conf), runs that folder's own checks. Other folders are left alone.
@@ -7,9 +7,36 @@
 # the hooks, CI workflows, the dev container recipe, VS Code workspace settings,
 # .envrc and submodules. Agents must never bypass
 # this with --no-verify.
+# Protected files: it leaves to the commit-msg hook what only that hook can judge (#258),
+# the kit's doc paths in a commit and every protected path in a merge, and only when the
+# kit's own commit-msg hook is beside it and can run. Otherwise it refuses them all.
+# pre-merge-commit calls it with the argument `merge`: git has no MERGE_HEAD yet there.
 set -uo pipefail
-root="$(git rev-parse --show-toplevel)"
+unset CDPATH
+hooks="$(cd "$(dirname "$0")" && pwd)"
+root="$(git rev-parse --show-toplevel)" && [ -n "$root" ] || {
+  echo "agent-kit: git can't name the repository folder, so this commit can't be checked." >&2
+  exit 1
+}
 cd "$root" || exit 1
+
+# defer: what the commit-msg hook will check. "" (nothing), docs (a commit) or merge.
+defer=""
+next="$hooks/commit-msg"
+if [ -f "$next" ] && [ -x "$next" ] && grep -qx '# agent-kit-hook: commit-msg' "$next" &&
+  grep -q '^# agent-kit-hooks-version: [0-9]' "$next"; then
+  defer="docs"
+  merge_head="$(git rev-parse --git-path MERGE_HEAD)" || defer=""
+  if [ "${1:-}" = "merge" ] || { [ -n "$defer" ] && [ -e "$merge_head" ]; }; then defer="merge"; fi
+fi
+# Git commits the files staged now, but commit-msg runs after the message editor, which could
+# change the index. So this hook records the tree, and commit-msg refuses when it differs.
+if record="$(git rev-parse --git-path agent-kit-commit-tree)" && [ -n "$record" ]; then
+  rm -f -- "$record"
+  [ -z "$defer" ] || git write-tree > "$record" || defer=""
+else
+  defer=""
+fi
 
 find_project() { # nearest ancestor folder of a path that contains agent-kit.conf
   local dir
@@ -27,7 +54,11 @@ fail=0
 root_protected=()
 projects=""
 any=0
+listed=""
+# The last record is "/<git's exit status>", which no path can be: a git that fails is a
+# refusal, never an empty commit. No setting may hide a submodule.
 while IFS= read -r -d '' f; do
+  case "$f" in /*) listed="$f"; break ;; esac
   any=1
   # Repo-root paths that need human approval in every repo using the kit.
   case "$f" in
@@ -35,10 +66,14 @@ while IFS= read -r -d '' f; do
       root_protected+=("$f") ;;
   esac
   projects+="$(find_project "$f")"$'\n'
-done < <(git diff --cached --name-only --no-renames -z)
+done < <(git diff --cached --name-only --no-renames --ignore-submodules=none -z; printf '/%s\0' "$?")
+if [ "$listed" != "/0" ]; then
+  echo "agent-kit: git could not list the staged changes, so this commit can't be checked." >&2
+  exit 1
+fi
 [ "$any" -eq 0 ] && exit 0
 
-if [ "${#root_protected[@]}" -gt 0 ] && [ "${HUMAN_APPROVED:-}" != "1" ]; then
+if [ "${#root_protected[@]}" -gt 0 ] && [ "${HUMAN_APPROVED:-}" != "1" ] && [ "$defer" != "merge" ]; then
   echo "agent-kit: this commit changes files that control hooks, CI, the dev container or your editor:" >&2
   printf '  %s\n' "${root_protected[@]}" >&2
   echo "  That needs human approval: HUMAN_APPROVED=1 git commit ..." >&2
@@ -54,7 +89,7 @@ while IFS= read -r p; do
     fail=1
     continue
   fi
-  (cd "$p" && bash "$kit_dir/scripts/check-staged.sh") || fail=1
+  (cd "$p" && bash "$kit_dir/scripts/check-staged.sh" "$defer") || fail=1
 done <<< "$projects"
 
 exit "$fail"

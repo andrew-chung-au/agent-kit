@@ -30,6 +30,23 @@ matches_any() {
   return 1
 }
 
+# is_doc_path PATH : true if PATH (relative to the project folder) is a doc path of the kit
+# folder KIT_DIR names: a .md file directly in it, or anything under its procedures/, team/
+# or templates/ (process.md, Doc paths and live paths; #258). The rule is fixed here and no
+# setting changes it. A KIT_DIR that is empty, ".", absolute or holds ".." gives no doc
+# paths. decisions.py holds the same rule in Python, and a test compares the two.
+is_doc_path() {
+  local kit="${KIT_DIR:-}" rest
+  case "$kit" in "" | . | /* | *..*) return 1 ;; esac
+  case "$1" in "$kit"/*) rest="${1#"$kit"/}" ;; *) return 1 ;; esac
+  case "$rest" in
+    procedures/?* | team/?* | templates/?*) return 0 ;;
+    */*) return 1 ;;
+    ?*.md) return 0 ;;
+  esac
+  return 1
+}
+
 section() { printf '\n== %s ==\n' "$1"; }
 
 # select_default_base: the default base of `make verify` and `make tier-check` when no BASE

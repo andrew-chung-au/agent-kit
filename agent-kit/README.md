@@ -38,7 +38,7 @@ No tool-agnostic equivalent of an AI tool's own hooks or permission system exist
 
 1. **Instructions (primary).** `AGENTS.md` and the role files carry the rules: stage explicit paths only, push only the issue's own branch (the orchestrator, under the push opt-in), don't edit protected files without approval, never skip hooks. Every tool reads these, so they do most of the work.
 2. **Git hooks (safety net).** They run whichever tool commits or pushes:
-   - **Pre-commit** refuses secrets and generated files, whitespace errors, and changes to protected files unless `HUMAN_APPROVED=1` is set.
+   - **Pre-commit** refuses secrets and generated files, whitespace errors, and changes to protected files unless `HUMAN_APPROVED=1` is set. On an issue branch, **commit-msg** also passes kit docs that name a logged decision point, and merges of the default branch without a live file the agent resolved.
    - **Pre-push** runs `make verify`, and blocks the push if tests fail or have been weakened.
 3. **Your review (the real control).** You approve protected changes, read the pull request's diff, and do every merge into `main` yourself.
 4. **CI (optional backstop).** A GitHub Actions workflow running `make verify` is the only layer an agent can't bypass.
@@ -63,8 +63,8 @@ _docs/agent-kit/
   team/              pm.md, software-engineer.md, qa-engineer.md
   procedures/        verify.md, session-summary.md, asking-the-human.md, sweep.md, processes.md, permission-log.md, kit-import.md, orchestrator-comments.md, planning.md, formats.md, permission-review.md, writing-kit-docs.md (the kit docs' own standard), duplication-register.md
   templates/         AGENTS.md, agent-kit.conf, Makefile (core and GitHub parts), task, human-task, session-summary, reflection, docs-index, starter-docs, roadmap, source, measurement, adr, runbook, CI workflow, and GitHub issue and pull request templates
-  scripts/           verify.sh, check-staged.sh, check-tier.sh, assert-clean.sh, install-hooks.sh, lib.sh, issue-*.sh, issue-hash.py and github_api.py (issue text and the `gh api` reads), pr-open.sh (draft pull requests), scan-issue-body.sh, kit-check.py, kit-compare.py, kit-baseline.py, kit-feedback.py, kit-manifest.py, kit-map.py (kit and installed-file checks), check-claims.py, dup-report.py, doc-words.py (kit doc word counts and loads), sweep-due.py, settings.py (kit settings), next.py (next-step advisor), issue_record.py, check-format.py (report fields), route-findings.py (QA finding routes), findings.py (the findings log by group), decisions.py (the decision ledger and budget), permission-report.py, permission-logs-prune.py and helpers
-  githooks/          pre-commit, pre-push and a Git LFS pass-through, installed at the repo root
+  scripts/           verify.sh, check-staged.sh, check-commit-msg.sh, check-tier.sh, assert-clean.sh, install-hooks.sh, lib.sh, issue-*.sh, issue-hash.py and github_api.py (issue text and the `gh api` reads), pr-open.sh (draft pull requests), scan-issue-body.sh, kit-check.py, kit-compare.py, kit-baseline.py, kit-feedback.py, kit-manifest.py, kit-map.py (kit and installed-file checks), check-claims.py, dup-report.py, doc-words.py (kit doc word counts and loads), sweep-due.py, settings.py (kit settings), next.py (next-step advisor), issue_record.py, check-format.py (report fields), route-findings.py (QA finding routes), findings.py (the findings log by group), decisions.py (the decision ledger and budget), permission-report.py, permission-logs-prune.py and helpers
+  githooks/          pre-commit, pre-merge-commit, commit-msg, pre-push and a Git LFS pass-through, installed at the repo root
   installed-files.txt  map of kit files installed outside the kit folder, and where
   releasing.md       cutting a release and building the kit zip (human only)
   CHANGELOG.md       what changed in each version, and what an existing project must do

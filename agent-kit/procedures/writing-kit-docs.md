@@ -54,13 +54,13 @@ At the end of the issue, each row the grade names is set to its file's size then
 
 | File | Cap |
 |---|---|
-| `CHANGELOG.md` | 11500 |
+| `CHANGELOG.md` | 11800 |
 | `README.md` | 2700 |
 | `antigravity/START.md` | 1800 |
 | `antigravity/agents/pm.md` | 100 |
 | `antigravity/agents/qa-engineer.md` | 100 |
 | `antigravity/agents/software-engineer.md` | 100 |
-| `blueprints.md` | 3900 |
+| `blueprints.md` | 4000 |
 | `claude-code/START.md` | 1500 |
 | `claude-code/agents/pm.md` | 100 |
 | `claude-code/agents/qa-engineer.md` | 100 |
