@@ -242,6 +242,48 @@ class KindTest(Fixture):
                 self.write(point(1), point(2, kind=kind, mode="stop"))
                 self.refused(f"kind {kind} is never logged as a stop point; log it as kind {stop_kind}", line=2)
 
+    def test_a_docs_or_files_point_names_no_live_path(self):  # #258 C4
+        live = ("agent-kit/scripts/lib.sh", "agent-kit/installed-files.txt", "agent-kit/kiro/PERMISSIONS.md",
+                "agent-kit/newtool/START.md", "agent-kit/scripts/", "agent-kit", "AGENTS.md", "./AGENTS.md",
+                "agent-kit/../AGENTS.md", "AGENTS.md (Branching)", "`AGENTS.md`", "CLAUDE.md", "agent-kit.conf", "Makefile",
+                "README.md", "_docs/specs.md", ".claude/settings.json", "opencode.json", ".opencode/agents/pm.md",
+                ".codebuddy/settings.json", ".agents/hooks.json", ".kiro/agents/kit.json", ".githooks/pre-commit",
+                ".github/workflows/verify.yml", ".devcontainer/setup.sh", ".devcontainer.json", ".vscode/tasks.json",
+                ".envrc", ".gitmodules")
+        fine = ("agent-kit/process.md", "agent-kit/procedures/formats.md", "agent-kit/procedures/", "agent-kit/templates",
+                "agent-kit/process.md Decision points", "tests/test_x.py", "1a2b3c4", "#207", "_docs/index.md",
+                "agent-kit-notes/x.sh", "sub/AGENTS.md")
+        (self.project / "agent-kit.conf").write_text('KIT_DIR="agent-kit"\n', encoding="utf-8")
+        for kind in ("docs", "files"):
+            for path in live:
+                with self.subTest(kind=kind, live=path):
+                    self.write(point(1), point(2, kind=kind, dependents=("tests/test_x.py", path)))
+                    self.refused(f"a {kind} point can't have the live path '{path}' in its dependents", line=2)
+            with self.subTest(kind=kind):
+                self.write(point(1, kind=kind, dependents=fine))
+                self.assertEqual(self.lines(str(N))[-1], "open points 1, budget 5: within budget")
+        self.write(point(1, dependents=live), point(2, kind="protected", mode="stop", dependents=live))
+        self.assertEqual(self.lines(str(N))[-1], "open points 1, budget 5: within budget")
+
+    def test_the_live_path_check_reads_kit_dir_from_the_conf(self):  # #258 C4
+        for conf, path, ok in (("\n", "_docs/agent-kit/scripts/lib.sh", False), ("\n", "agent-kit/scripts/lib.sh", True),
+                               ("KIT_DIR='kit'\n", "kit/scripts/lib.sh", False), ("KIT_DIR=.\n", "scripts/lib.sh", True)):
+            with self.subTest(conf=conf, path=path):
+                (self.project / "agent-kit.conf").write_text(conf, encoding="utf-8")
+                self.write(point(1, kind="docs", dependents=(path,)))
+                self.assertEqual(self.run_script(str(N)).returncode, 0 if ok else 1)
+
+    def test_every_live_name_process_md_lists_is_checked(self):  # #258 C4
+        text = " ".join((KIT / "process.md").read_text(encoding="utf-8").split())
+        live = text.split("Every other protected path is live:", 1)[1].split("**Stop kinds**", 1)[0]
+        module = load_script()
+        names = [name for name in re.findall(r"`([^`]+)`", live) if name != ".md"]
+        self.assertGreater(len(names), 10)
+        for name in names:
+            with self.subTest(name=name):
+                path = f"agent-kit/{name}x" if name.endswith("/") else name
+                self.assertTrue(module.is_live_path("agent-kit", path))
+
     def test_every_stop_kind_is_refused_as_a_continue_point_and_accepted_as_a_stop(self):
         for kind in load_script().STOP_KINDS:
             with self.subTest(kind=kind):

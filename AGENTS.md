@@ -22,7 +22,7 @@ Layout: `agent-kit/` is the kit source (README, setup, process, `team/`, `proced
 ## Project settings
 
 - **Environment:** local sandbox (dev container; you can't push: your GitHub token is read-only). No Docker, so the push check can't run end to end here. See `agent-kit/environments.md`. In a Claude Code cloud session the agent may push its own `claude/*` session branch, only as `git push -u origin <current branch>` (the git guard's opt-in cloud push; `AGENT_KIT_CLOUD_PUSH=1` in `.claude/settings.json`). It never pushes `main`, force-pushes or merges; the human reviews and merges the pull request.
-- **Branching:** commit directly to `main`.
+- **Branching:** one branch per issue, `issue-<n>` or `issue-<n>-<slug>`, or a cloud session's `claude/...` branch. Only the human merges into `main`.
 - **Dependencies:** none. Kit scripts run with bash, git, make, coreutils and the Python 3 standard library only, and the push check runs on the human's machine with only git, docker and coreutils. Propose any new dependency at the decision point; never install one.
 - **Session summaries:** `_session-summaries/`, named as in `agent-kit/procedures/session-summary.md`.
 - **Readable config:** `opencode.json`, `.opencode/`, `.claude/settings.json` (public repo; the committed tool config holds nothing secret).
@@ -57,7 +57,7 @@ Rules only judgment can keep. They apply at all times.
 
 ## Enforced by hooks
 
-Hooks and tool settings block broad staging, `--no-verify`, pushes, the tool's own reading and editing of `.env` files, shell commands naming `.env` files (Claude Code's and CodeBuddy's hook; in OpenCode a text-pattern rule), and commits of protected files (listed in `agent-kit.conf`) without human approval. If a hook blocks you, fix the cause or ask the human; never work around it.
+Hooks and tool settings block broad staging, `--no-verify`, pushes, the tool's own reading and editing of `.env` files, shell commands naming `.env` files (Claude Code's and CodeBuddy's hook; in OpenCode a text-pattern rule), and commits of protected files (listed in `agent-kit.conf`) without human approval or, for kit docs on an issue branch, a logged decision point. If a hook blocks you, fix the cause or ask the human; never work around it.
 
 ## Read when
 
@@ -78,7 +78,7 @@ Hooks and tool settings block broad staging, `--no-verify`, pushes, the tool's o
 ## Project gotchas
 
 - The kit lives at `agent-kit/`, not `_docs/agent-kit/`. Wherever the kit's docs or the Read when triggers above say `_docs/agent-kit/<path>`, use `agent-kit/<path>`.
-- The kit is the product, so most issues change `agent-kit/`, which is protected. The Engineer stages the explicit paths, then returns an approval request to the orchestrator with the staged paths and `git diff --cached --stat`. It commits with `HUMAN_APPROVED=1` only after the human approves that commit.
+- The kit is the product, so most issues change `agent-kit/`, which is protected. For a commit with a live path, the Engineer stages the explicit paths, then returns an approval request to the orchestrator with the staged paths and `git diff --cached --stat`. It commits with `HUMAN_APPROVED=1` only after the human approves that commit. A commit whose protected files are all kit docs, on an issue branch, carries the `Decision: D-<issue>-<n>` trailer of its logged point instead (`agent-kit/process.md`, Decision points).
 - `agent-kit/environments/local-sandbox/pre-push` runs on the human's machine, outside the sandbox. Agents never edit, move or delete it. When an issue needs it changed, the Engineer posts the proposed change as a diff in an `Engineer:` issue comment, and the human applies and commits it from the clean clone, on its own.
 - `.devcontainer/` is changed only by the human, from the clean clone (`agent-kit/environments.md`). Propose changes as a diff instead.
 - `agent-kit/scripts/` and `agent-kit/claude-code/hooks/` run live from the working tree. An edit there changes `make verify`, the pre-commit checks and Claude Code's guards for the very change you're making. Say so in your report whenever an issue touches them. `agent-kit/githooks/` take effect only after `make hooks` copies them to `.githooks/`.

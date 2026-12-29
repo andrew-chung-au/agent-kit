@@ -19,7 +19,7 @@ Some actions need the human's approval on their merits, not just because the too
 - stopping a process you didn't start
 - reading or writing anything outside this folder
 - installing a dependency, or anything large into `.scratch/`
-- committing a protected file
+- committing a protected file, unless `process.md`, Decision points, lets it pass
 - anything that can't be undone
 
 For these, send an approval request before running anything. The approval prompt that follows should then hold no surprises.
@@ -100,7 +100,7 @@ Decision needed: how should the on-call agent's "curl to localhost only" limit b
 
 If your tool offers multiple-choice questions, use the same content: the context in the question, each option's consequence in its description, and your recommendation first and marked.
 
-Keep requests short: one line per field. Several decisions at once go in one message, each in this layout, as at the decision point in `process.md`.
+Keep requests short: one line per field. Several decisions at once go in one message, each in this layout.
 
 ## Message to the human
 
