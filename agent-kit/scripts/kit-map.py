@@ -18,9 +18,13 @@ or missing, 0 otherwise (an optional file that is not installed is not a failure
 exits 2 on a refused map. Both roots are required: there is no default kit root, and
 neither vuln-triage/ copy of the kit is authoritative.
 
-Every filesystem call in kit-map.py, kit-check.py and kit-compare.py goes through fs(), which
-turns an OSError (a folder that cannot be searched, a file that cannot be read) into a
-MapError, so the run exits 2 with a one-line reason and never exits 1, the drift code.
+Every filesystem call in kit-map.py goes through fs(), which turns an OSError (a folder that
+cannot be searched, a file that cannot be read) into a MapError, so the run exits 2 with a
+one-line reason. kit-check.py and kit-compare.py pass their config, manifest, map and
+installed-file calls through fs() too, but the shared kit_files scan in kit-manifest.py
+does not use fs(): it raises KitError itself for an unreadable folder or file, and its
+callers report exit 2. A failed import of a sibling script or a name a strict stdout cannot
+print can still exit 1, the drift code.
 
 scan_installed() is the one driver every reader shares: it calls parse_map() for the
 entries and scan_text() per file, reads a `repo` entry's install path from the repo root,
@@ -83,13 +87,16 @@ def fs(call, *args, failed=None):
     RuntimeError("Symlink loop") on Python up to 3.12 and OSError after, and a path with an
     embedded NUL raises ValueError. Any other exception is a bug and is left to surface.
 
-    Every filesystem call in kit-map.py, kit-check.py and kit-compare.py goes through this
-    one helper (a stat such as is_file(), is_dir(), is_symlink(), exists() or resolve(), or
-    a read). A permission error, a loop or any other OSError then exits 2 with a one-line
-    reason; exit 1 is the code for drift, and a crash must never read as drift. `failed` is
-    the caller's own message, used in place of the generic one. The call is a bound Path
-    method or a function with its arguments, so the path in the reason is call.__self__ or
-    the first argument; it is shown quoted.
+    Every filesystem call in kit-map.py goes through this one helper (a stat such as
+    is_file(), is_dir(), is_symlink(), exists() or resolve(), or a read); kit-check.py and
+    kit-compare.py likewise pass their config, manifest, map and installed-file calls
+    through it, but the shared kit_files scan in kit-manifest.py does not. A permission
+    error, a loop or any other OSError caught here exits 2 with a one-line reason; exit 1
+    is the code for drift, and a failure in kit-map.py must not read as drift. A failed
+    import of a sibling script or a name a strict stdout cannot print can still exit 1.
+    `failed` is the caller's own message, used in place of the generic one. The call is a
+    bound Path method or a function with its arguments, so the path in the reason is
+    call.__self__ or the first argument; it is shown quoted.
     """
     try:
         return call(*args)
