@@ -248,11 +248,41 @@ class CommitsAndPushesTest(unittest.TestCase):
     def test_ci_and_subscription(self):  # C8
         for phrase in ("Where the tool can subscribe to pull-request activity (Claude Code cloud), the orchestrator "
                        "subscribes after opening.",
-                       "A CI failure that isn't a named pre-existing failure keeps the draft and goes to the human "
-                       "in the next message; the orchestrator doesn't re-run, merge or push around it.",
+                       "A CI failure that isn't a named pre-existing failure keeps the draft and goes to the "
+                       "Engineer, and to the human in the next message; the orchestrator doesn't re-run, merge or "
+                       "push around it.",
                        "Elsewhere, the orchestrator reads the CI result before readying."):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, COMMITS)
+
+
+class CiBeforeQaTest(unittest.TestCase):
+    """#269 C2, C3: Lifecycle step 4 reads CI for the head before QA is launched."""
+
+    STEP4 = LIFECYCLE.split(" 4. Before launching QA", 1)[1].split(" 5. After QA", 1)[0]
+
+    def test_both_read_points_and_the_routing(self):  # C2
+        for phrase in ("It also reads the CI result for that head commit",
+                       "A failure that isn't a pre-existing failure named by finding id goes to the Engineer as a "
+                       "fix round (step 3), and QA is not launched on that head.",
+                       "reads the result again when QA returns and before readying, and a failure then goes to the "
+                       "Engineer the same way."):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, self.STEP4)
+
+    def test_pending_and_skipped_cases(self):  # C2
+        self.assertIn("A run still in progress doesn't delay QA: the orchestrator launches it", self.STEP4)
+        self.assertIn("Where the tool can't read CI (no workflow, or no access to check runs), the read is skipped.",
+                      self.STEP4)
+
+    def test_the_two_places_agree(self):  # C2
+        self.assertIn("goes to the Engineer, and to the human in the next message", COMMITS)
+        self.assertNotIn("goes to the human in the next message", COMMITS)
+        self.assertIn("Either way the human is told in the next message.", self.STEP4)
+
+    def test_the_brief_names_the_four_values(self):  # C3
+        self.assertIn("`passed`, `failed` with the pre-existing finding ids, `pending`, or `none` (no CI, or the "
+                      "read skipped)", self.STEP4)
 
 
 class DocsTest(unittest.TestCase):

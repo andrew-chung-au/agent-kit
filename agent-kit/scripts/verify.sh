@@ -16,6 +16,13 @@ BASE="${1:-}"
 if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ]; then
   # The shared selection in lib.sh, also used by check-tier.sh (#223, #254).
   select_default_base
+elif ! git rev-parse --verify --quiet --end-of-options "$BASE^{commit}" >/dev/null 2>&1; then
+  # An explicit BASE that names no commit stops here, under its own name (#269), before any
+  # check reads it: git diff would print "bad object" and the result would blame whitespace.
+  section "BASE"
+  echo "BASE $BASE is not a commit in this clone."
+  echo "VERIFY: FAIL"
+  exit 1
 fi
 fail=0
 warn=0
