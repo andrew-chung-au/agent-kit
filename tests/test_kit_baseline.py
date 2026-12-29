@@ -7,6 +7,9 @@ the script writes nothing.
 """
 from __future__ import annotations
 
+import contextlib
+import importlib.util
+import io
 import os
 import re
 import shutil
@@ -16,6 +19,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO = Path(__file__).resolve().parent.parent
 KIT = REPO / "agent-kit"
@@ -356,6 +360,47 @@ class RefusalTest(Base):
         before = snapshot(self.work)
         self.assertEqual(self.run_script().returncode, 0)
         self.assertEqual(snapshot(self.work), before)
+
+
+class ScanFailureTest(Base):
+    """#321 C3: a scan failure exits 2 and names no candidate and no baseline."""
+
+    def setUp(self):
+        super().setUp()
+        self.history()
+        self.live_from_c2()
+        spec = importlib.util.spec_from_file_location("kit_baseline_321", SCRIPT)
+        self.module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.module)
+
+    def run_main(self):
+        out, err = io.StringIO(), io.StringIO()
+        before = os.getcwd()
+        os.chdir(REPO)
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = self.module.main([f"{self.rel}/live", f"{self.rel}/src"])
+        finally:
+            os.chdir(before)
+        return code, out.getvalue(), err.getvalue()
+
+    def assert_scan_refused(self, error):
+        with mock.patch.object(self.module.kit_manifest, "kit_files", side_effect=error):
+            code, out, err = self.run_main()
+        self.assertEqual(code, 2, (out, err))
+        self.assertEqual(out, "")
+        self.assertRegex(err, r"\Akit-baseline: [^\n]+\n\Z")
+        self.assertIn("Permission denied", err)
+        self.assertNotIn("candidate", out)
+        self.assertNotIn("baseline:", out)
+        self.assertNotIn("Traceback", err)
+
+    def test_scan_kit_error(self):
+        self.assert_scan_refused(self.module.kit_manifest.KitError(
+            "cannot list kit folder '.': Permission denied"))
+
+    def test_scan_os_error(self):
+        self.assert_scan_refused(PermissionError(13, "Permission denied"))
 
 
 class MakeTargetTest(Base):

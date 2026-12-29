@@ -266,8 +266,10 @@ def kit_file_diff(project_kit: Path, reference: Path):
     try:
         theirs = kit_manifest.kit_files(project_kit)
         ours = kit_manifest.kit_files(reference)
-    except (kit_manifest.KitError, OSError) as error:
+    except kit_manifest.KitError as error:
         raise FeedbackError(str(error))
+    except OSError as error:
+        raise FeedbackError(kit_manifest.one_line(error))
     states = {}
     for rel in sorted(set(theirs) | set(ours)):
         if rel not in ours:

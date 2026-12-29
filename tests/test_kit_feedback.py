@@ -776,6 +776,57 @@ class RefusalTest(Base):
         self.assertEqual(list(elsewhere.iterdir()), [])
 
 
+class ScanFailureTest(Base):
+    """#321 C3: a scan failure in either kit exits 2 and writes no bundle or folder."""
+
+    def run_main(self):
+        out, err = io.StringIO(), io.StringIO()
+        before = os.getcwd()
+        os.chdir(self.run_dir)
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = kit_feedback.main([str(self.project), str(self.reference)])
+        finally:
+            os.chdir(before)
+        return code, out.getvalue(), err.getvalue()
+
+    def assert_scan_refused(self, side, error):
+        self.write_map("# empty\n")
+        target = self.pkit if side == "project" else self.reference
+        real = kit_feedback.kit_manifest.kit_files
+
+        def fake(path):
+            if Path(path) == target:
+                raise error
+            return real(path)
+
+        before = snapshot(self.root)
+        with mock.patch.object(kit_feedback.kit_manifest, "kit_files", side_effect=fake):
+            code, out, err = self.run_main()
+        self.assertEqual(code, 2, (out, err))
+        self.assertEqual(out, "")
+        self.assertRegex(err, r"\Akit-feedback: [^\n]+; nothing written\n\Z")
+        self.assertIn("Permission denied", err)
+        self.assertNotIn("wrote", out)
+        self.assertNotIn("Traceback", err)
+        self.assertEqual(list((self.run_dir / ".scratch").rglob("*")), [])
+        self.assertEqual(snapshot(self.root), before)
+
+    def test_scan_kit_error_in_the_projects_kit(self):
+        self.assert_scan_refused("project", kit_feedback.kit_manifest.KitError(
+            "cannot list kit folder '.': Permission denied"))
+
+    def test_scan_os_error_in_the_projects_kit(self):
+        self.assert_scan_refused("project", PermissionError(13, "Permission denied"))
+
+    def test_scan_kit_error_in_the_reference_kit(self):
+        self.assert_scan_refused("reference", kit_feedback.kit_manifest.KitError(
+            "cannot list kit folder '.': Permission denied"))
+
+    def test_scan_os_error_in_the_reference_kit(self):
+        self.assert_scan_refused("reference", PermissionError(13, "Permission denied"))
+
+
 class ReadOnlyTest(Base):
     def test_neither_tree_changes(self):
         self.project_source("env/setup.sh", "a\n")
