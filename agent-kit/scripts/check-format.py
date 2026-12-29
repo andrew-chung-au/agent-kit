@@ -33,8 +33,14 @@ block of the same comment or of an earlier owner `QA:` comment in the dump.
 first other block: `Continued since the last stop: <n>`, then n review lines as `make
 decisions` prints them. Its count, line shape and ids are checked. With N it also reads every
 ledger file, through decisions.py loaded by path, and refuses a block whose ids differ from
-the open continued points, and a missing block while any are open. N names the issue the
-message is about; the points compared are those of every issue, as the budget counts them.
+the open continued points, and a missing block while any are open. With N each review line of
+an open continued point is also compared with the line `make decisions` prints for it
+(decisions.review_line, the one function both use; #325): the options taken with their text,
+the effort and the rollback must match, and a line that differs is refused with its line
+number and the point. The commits part is checked for shape only (`none`, or short hashes):
+they are the commits on the branch when `make decisions` ran. Spaces at the end of a line
+don't count. N names the issue the message is about; the points compared are those of every
+issue, as the budget counts them.
 
 `close` checks a Close comment draft before it is posted (issue #288). It has no FORMATS
 row: it reads the Close lines through issue_record.py, the module `make issue-close`
@@ -168,8 +174,9 @@ FINDING_LABELS = tuple((label_of(key), FINDING_KINDS[key]) for key in FINDING_FI
 # reason given.
 REVIEW_LABEL = "Continued since the last stop"
 REVIEW_COUNT = re.compile(r"[1-9][0-9]{0,5}")
+REVIEW_COMMITS = re.compile(r"none|[0-9a-f]{4,40}(?:, [0-9a-f]{4,40})*")
 REVIEW_LINE = re.compile(rf"  review: ({DECISION_ID}) q1=[A-Z] \(.+\); Effort (?:{'|'.join(SRE[1])}); "
-                         r"commits (?:none|[0-9a-f]{4,40}(?:, [0-9a-f]{4,40})*); Rollback: .*\S.*")
+                         rf"commits (?:{REVIEW_COMMITS.pattern}); Rollback: .*\S.*")
 DECISION_BLOCK = (
     ("Decision", ("pattern", DECISION_ID, "`D-<issue>-<n>`")),
     ("Question", ("text",)),
@@ -351,7 +358,7 @@ class Checker:
         self.ids = {}
         self.findings = []  # (dict of key -> value, dict of key -> line index) per finding block
         self.review = None  # `message`: decision id -> line index in the review block, once read
-        self.continued = None  # `message` with N: the ids of the open continued points
+        self.continued = None  # `message` with N: open continued point id -> decisions.review_frame
 
     def problem(self, index: int, reason: str) -> None:
         self.problems.append((index + 1, reason))
@@ -506,6 +513,21 @@ class Checker:
             self.problem(min(self.review.values(), default=0),
                          f"the `{label}` block lists {', '.join(self.review) or 'no point'}, but the open continued "
                          f"points are {wanted or 'none'} (`make decisions` lists them)")
+        for point, index in (self.review or {}).items():
+            if point in self.continued:
+                self.check_review_line(point, index)
+
+    def check_review_line(self, point: str, index: int) -> None:
+        """`message` with N (#325): the line of `point` is the one `make decisions` prints for it,
+        the commits aside (their shape is checked by REVIEW_LINE). self.continued maps the id to
+        the text around the commits, from decisions.review_frame. Spaces at its end don't count."""
+        before, after = self.continued[point]
+        line = self.line(index).rstrip(" ")
+        if (len(line) >= len(before) + len(after) and line.startswith(before) and line.endswith(after)
+                and REVIEW_COMMITS.fullmatch(line[len(before):len(line) - len(after)])):
+            return
+        self.problem(index, f"the review line of {point} differs from the line `make decisions` prints for it "
+                            f"(option, effort or rollback); copy it again, found {echo(self.line(index))}")
 
     def run(self, row: dict) -> None:
         i = 0
@@ -682,8 +704,8 @@ def run_checker(kind: str, text: str, issue: int | None, values=None, known=None
 def check_text(kind: str, text: str, issue: int | None, values=None, known=None, continued=None) -> list:
     """(line number, reason) for each problem in a file's text. For `qa`, `values` (read_settings'
     result) turns on the verdict checks and `known` (ids of earlier owner QA: comments) the
-    Related: check. For `message`, `continued` (the ids of the open continued points) turns on
-    the comparison with the review block."""
+    Related: check. For `message`, `continued` (open continued point id -> decisions.review_frame)
+    turns on the comparison with the review block."""
     return run_checker(kind, text, issue, values, known, continued)[0]
 
 
@@ -790,15 +812,17 @@ def load_issue_record():
     return load_script("issue_record.py")
 
 
-def open_continued_points() -> list:
-    """The ids of the open continued points of every ledger file, read as `make decisions` reads
-    them (decisions.py, loaded here because it loads this file). CheckError on a bad ledger."""
+def open_continued_points() -> dict:
+    """id -> decisions.review_frame for the open continued points of every ledger file, in
+    ledger order, read as `make decisions` reads them (decisions.py, loaded here because it
+    loads this file). CheckError on a bad ledger."""
     decisions = load_script("decisions.py")
     try:
         ledger = decisions.read_ledger(decisions.LEDGER)
     except decisions.Refusal as error:
         raise CheckError(error.place, error.reason)
-    return [p["id"] for number in sorted(ledger) for p in ledger[number].values() if decisions.is_open_continue(p)]
+    return {p["id"]: decisions.review_frame(p) for number in sorted(ledger) for p in ledger[number].values()
+            if decisions.is_open_continue(p)}
 
 
 def load_close_dump(number: int) -> dict:

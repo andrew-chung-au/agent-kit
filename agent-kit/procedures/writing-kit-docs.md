@@ -54,7 +54,7 @@ At the end of the issue, each row the grade names is set to its file's size then
 
 | File | Cap |
 |---|---|
-| `CHANGELOG.md` | 11900 |
+| `CHANGELOG.md` | 12100 |
 | `README.md` | 2700 |
 | `antigravity/START.md` | 1800 |
 | `antigravity/agents/pm.md` | 100 |
@@ -82,7 +82,7 @@ At the end of the issue, each row the grade names is set to its file's size then
 | `opencode/agents/software-engineer.md` | 100 |
 | `opencode/skills/sweep/SKILL.md` | 100 |
 | `permissions.md` | 4600 |
-| `process.md` | 8100 |
+| `process.md` | 8200 |
 | `procedures/asking-the-human.md` | 1800 |
 | `procedures/duplication-register.md` | 500 |
 | `procedures/formats.md` | 2300 |
