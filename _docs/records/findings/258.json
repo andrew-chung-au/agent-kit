@@ -133,6 +133,19 @@
       "how_found": "Read each file against the hooks; .scratch/qa258r_new.py, l2, and .scratch/qa258r_old.py, m06 and a03."
     },
     {
+      "id": "F-258-31",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "none",
+      "category": "defect",
+      "group": "doc-trims-outside-commits",
+      "related": "none",
+      "recommendation": "none, because the trims fit the word caps and lose no rule; the orchestrator may name them in the pull request description, or the human may have them put back.",
+      "what": "The diff rewords kit-doc text that C7 doesn't name. In `agent-kit/team/software-engineer.md` it trims four lines outside Commits (the implement bullet, the debt bullet, the spec-notes bullet and the fix-check line), and the debt bullet loses \"QA reports any `shortcut:` comment that has no finding\" (the same rule stays in `team/qa-engineer.md`, Code review). In `agent-kit/process.md` it trims about a dozen phrases of Decision points beyond the sentences C5, C7 and C8 name. The trims keep each file under its word cap. Impact L: wording only, and each rule still stands in a file the role reads. Effort S: put the phrases back and raise the cap row, or leave them.",
+      "how_found": "`git diff bf7f62e..HEAD -U0` and `--word-diff=porcelain` of both files, read against C7 and the Constraints."
+    },
+    {
       "id": "F-258-29",
       "impact": "L",
       "effort": "S",
