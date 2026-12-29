@@ -1,0 +1,58 @@
+{
+  "issue": 269,
+  "logged": "2026-12-29T18:30Z",
+  "findings": [
+    {
+      "id": "F-269-1",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "C19",
+      "category": "defect",
+      "group": "verify-base-doc-gap",
+      "related": "none",
+      "recommendation": "Add one sentence to procedures/verify.md step 1 and to the verify.sh header comment: an explicit BASE that names no commit stops the run with `BASE <value> is not a commit in this clone.` and VERIFY: FAIL.",
+      "what": "verify.sh now stops on an unresolvable BASE (agent-kit/scripts/verify.sh lines 19 to 25), but procedures/verify.md step 1, which describes BASE in detail and is the script's `Doc:` target, and the script's header comment (lines 5 to 6) do not mention it. A reader of the doc learns of the stop only from the output. Impact L: a gap in the doc, the behaviour is correct and self-explaining. Effort S: one sentence in two files.",
+      "how_found": "Read the diff of verify.sh and verify.md against C19."
+    },
+    {
+      "id": "F-269-2",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "none",
+      "category": "standard",
+      "group": "kit-docs-cap-table",
+      "related": "none",
+      "recommendation": "Have the human confirm the two caps outside the Constraints list at the pull request review: `CHANGELOG.md` 12100 to 12300 and `claude-code/agents/software-engineer.md` 100 to 200.",
+      "what": "Writing limits says an issue raises a cap in its diff, with the reason, at its decision point. The Engineer opened no decision point (`make decisions N=269` prints `none`) and gave the reasons only in its comment. Two of the four raised rows name files outside the issue's Constraints. The new counts fit (12281 and 101 words), and the 200 follows the rounding rule for a file that passes 100. Impact L: a process slip with no effect on the outcome. Effort S: record the reasons in the pull request.",
+      "how_found": "Read `git diff 4896dbe -- agent-kit/procedures/writing-kit-docs.md`, `make decisions N=269`, `make doc-words BASE=4896dbe`."
+    },
+    {
+      "id": "F-269-3",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "C2",
+      "category": "standard",
+      "group": "ci-rule-repeat",
+      "related": "none",
+      "recommendation": "Add a row to procedures/duplication-register.md for the CI-failure routing in Lifecycle step 4 and Opening the pull request (reader: orchestrator, reason: C2 requires both read points), or shorten one of them to a reminder that points to the other.",
+      "what": "Both agree with each other and with C2, but both state that a CI failure that is not a pre-existing failure goes to the Engineer (process.md line 157 and line 207). Both are on the orchestrator's path, and the duplication register has no row for them (the standard's No repeats rule). The Engineer's checklist answer 2 says the Opening paragraph is not repeated, which is not what the text shows. Impact L: wording duplication with no wrong behaviour. Effort S: one register row.",
+      "how_found": "Read process.md lines 157 and 207 and grepped procedures/duplication-register.md for CI."
+    },
+    {
+      "id": "F-269-4",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "C2",
+      "category": "criterion",
+      "group": "ci-preexisting-before-qa",
+      "related": "none",
+      "recommendation": "At the pull request review, the human may amend C2 so that a CI failure the Engineer shows, with a clean run of the base, to be pre-existing is passed to QA as `failed` with that evidence in the brief. Until then the human decides such a head.",
+      "what": "Lifecycle step 4 (agent-kit/process.md line 157) sends every CI failure that is not a \"pre-existing failure named by finding id\" to the Engineer and launches no QA on that head. A finding id exists only after a QA launch has logged the failure (qa-engineer.md, Pre-existing failures), and QA is the launch this rule withholds. On a branch whose CI fails for a cause the change did not bring, the rule has no way out except the human, who is told in the next message. Impact L: the correct outcome is still reachable through the human, and the case is rare. Effort S: one clause in C2 and step 4.",
+      "how_found": "Read process.md line 157 against qa-engineer.md, Pre-existing failures, and the C2 text of the issue body."
+    }
+  ]
+}
