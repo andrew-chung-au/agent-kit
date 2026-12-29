@@ -1402,6 +1402,7 @@ class RefusedMergeTest(MergeCase):
     def forget_parents(self, commit):
         """Rewrite the commit-graph file so that it says `commit` has no parents."""
         path = self.repo / ".git" / "objects" / "info" / "commit-graph"
+        path.chmod(0o644)  # git writes the file read-only (0444); a non-root user can't rewrite it otherwise
         data = bytearray(path.read_bytes())
         size = 20
         chunks = {}
