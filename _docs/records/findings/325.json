@@ -1,0 +1,45 @@
+{
+  "issue": 325,
+  "logged": "2026-12-29T10:55Z",
+  "findings": [
+    {
+      "id": "F-325-2",
+      "impact": "M",
+      "effort": "R",
+      "scope": "out",
+      "criterion": "none",
+      "category": "defect",
+      "group": "plain-record-skips-body-check",
+      "related": "none",
+      "recommendation": "Put it to the human at the decision point: either amend C4 bullet 5 and the Approved text rule so that a groom-first issue whose newest hash record names a hash other than the approved one, with no `Continued:` line and no Confirm, gets `confirm-missing`, or accept it as the design (the label approves the groomed text, and re-grooming is a PM step). If amended, the tier floor of C6 would then follow the same test.",
+      "what": "On a groom-first issue, `make next` offers a launch, and the tier reads as the new record's own line, when the PM records a new body hash in a plain `PM:` comment. The record needs no `Continued:` line: an indented ` Continued:` line, a lower-case `continued:` line and no line at all each gave `engineer-due`, exit 0, with a point that is not in the ledger (agent-kit/scripts/next.py `body_held`, the `if not edited:` branch). With an approved Heavy record, a plain record of a new hash that says `standard` gave `close-comment-due` after one QA PASS, so the Heavy issue loses its second launch, the same result as the third gap in the issue's Why. C4 bullet 5 and C6's last bullet set this reading (\"reads its tier as today\"), and the Decision record names `make next` as an advisor with the orchestrator's reading as the gate, so the code does what the criteria say. The same path lets the PM write another option's text after a rework with no Confirm, which process.md, Approved text asks for. Impact M: the correct outcome is still reachable through the orchestrator's reading at Lifecycle steps 3 and 4 and the human's diff review, but `make next` and `make issue-close` accept it. Effort R: a rule for the groom-first path in `body_held` and `effective_tier`, with tests on both paths and doc text, and the human decides it first.",
+      "how_found": ".scratch/qa325-next.py, the groom-first cases and the \"heavy approved, plain record standard of a new hash\" case (fixtures of tests/test_next.py, in process)."
+    },
+    {
+      "id": "F-325-3",
+      "impact": "L",
+      "effort": "S",
+      "scope": "out",
+      "criterion": "none",
+      "category": "debt",
+      "group": "tier-enforcement-doc",
+      "related": "none",
+      "recommendation": "Reword the last sentence of the Tiers \"What enforces this\" bullet (agent-kit/process.md line 148) to say that `issue_record.effective_tier` computes the tier for `make issue-close`, `make next` and `make check-format KIND=close`.",
+      "what": "The sentence \"No script or hook computes the tier\" is false since #219 and is more so after #325, which adds the Continued floor to `effective_tier` (agent-kit/process.md line 148, in the Tiers \"What enforces this\" paragraph). The Engineer named it in its comment and left it, as the issue's Files line allows. Impact L: an inaccurate but harmless sentence. Effort S: one sentence in one file.",
+      "how_found": "Read process.md Tiers against issue_record.py; the same group holds F-219-1."
+    },
+    {
+      "id": "F-325-4",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "none",
+      "category": "debt",
+      "group": "continued-regex-quadratic",
+      "related": "none",
+      "recommendation": "Match the `Continued:` line with a pattern that has no lazy group before a trailing-space class, for example `Continued:(.*\\S)?[ \\t]*` read with `rstrip`, or strip the line first. `PROPOSED` (`Proposed tier:[ \\t]*(.*?)[ \\t]*$`, issue_record.py line 38) has the same shape and predates #325, so fix both together if at all.",
+      "what": "`CONTINUED = re.compile(r\"Continued:(.*?)[ \\t]*\")` (agent-kit/scripts/issue_record.py line 41) runs `fullmatch` on every line of every owner `PM:` hash record in `make next` and `make issue-close`. A line `Continued:` plus n spaces and a last character that is not a space takes quadratic time: 5000 spaces took 0.07 s, 20000 took 1.12 s, so a 65000-character comment would take about 12 s. Only the owner's account writes these records, so nothing reaches it from outside. Impact L: a slow run on an owner-written, malformed line, with the outcome still correct. Effort S: one pattern in one file.",
+      "how_found": ".scratch/qa325-second.py, class Timing, calls `issue_record.continued_values` with growing input."
+    }
+  ]
+}
