@@ -1,0 +1,45 @@
+{
+  "issue": 3,
+  "logged": "2026-12-29T12:04Z",
+  "findings": [
+    {
+      "id": "F-3-4",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "C8",
+      "category": "defect",
+      "group": "stale-line-references",
+      "related": "none",
+      "recommendation": "Update the line references in the Engineer comment to the current files (`install-hooks.sh:33`, `setup.sh:14`, proposal lines 32, 225, 241 and 296).",
+      "what": "Several line references in the comment are stale: `install-hooks.sh:32` is line 33, `setup.sh:13` is line 14, the `AGENT_PUSH_CHECK_PLAN` header line is 32 not 31, `sort -zu` is at lines 225 and 241 not 221 and 234, and `AGENT_PUSH_CHECK_ALLOW_REMOVED` is read at line 296 not 276 (Engineer: comment, C7 and C8 findings; fix comment C8 line repeats `install-hooks.sh:32` and `setup.sh:13`; local copy `.scratch/engineer-3.md` lines 285, 289-292). Impact L: a reader must grep to find the lines, but meaning and outcome stay correct. Effort S: fix five line references in the comment.",
+      "how_found": "Compared the comment's references with `grep -n` on `agent-kit/scripts/install-hooks.sh`, `agent-kit/environments/local-sandbox/setup.sh` and `proposals/pre-push-v3`."
+    },
+    {
+      "id": "F-3-5",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "C2",
+      "category": "defect",
+      "group": "missing-recommended-diff",
+      "related": "none",
+      "recommendation": "Provide the blob-mode check as a diff against proposals/pre-push-v3, or drop the recommendation from the findings prose.",
+      "what": "The C6 symlink note recommends checking the conf blob mode (`100644`/`100755`) to reject non-regular files, but gives no diff for that recommended change, although C2 asks for every recommended change as a diff (Engineer: comment, C6 findings, symlink note; local copy `.scratch/engineer-3.md` line 279; the fix comment adds no such diff). Impact L: the human can still implement the small check from the prose, and no outcome is wrong. Effort S: add a short diff or remove the recommendation.",
+      "how_found": "Read the comment against C2."
+    },
+    {
+      "id": "F-3-6",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "C4",
+      "category": "defect",
+      "group": "review-test-coverage-gaps",
+      "related": "none",
+      "recommendation": "Add subcases to `test_c4_monorepo_nearest_conf_and_unreadable_isolation` for a readable inner conf under an unreadable outer conf and for a conflicting outer `PROTECTED` pattern, or narrow the comment's claim.",
+      "what": "The C4 findings bullet claims a readable subproject conf is not tainted by an unreadable outer conf and that nearest conf wins, but `test_c4_monorepo_nearest_conf_and_unreadable_isolation` (tests/test_pre_push_v3_review.py lines 498-528) has a readable outer conf and an unreadable inner conf, and its `good/app.py` case is protected by neither conf, so it does not exercise a readable inner conf under an unreadable outer conf or a conflicting readable outer pattern; `.scratch/qa-3-probe2.py` shows both behaviors work (rc 0), but the retained test does not cover them. Impact L: the review's claim is correct but unverified by the retained test, with no wrong outcome. Effort S: add two small subcases to the existing monorepo test.",
+      "how_found": "Read the C4 test and comment; ran `.scratch/qa-3-probe2.py`."
+    }
+  ]
+}
