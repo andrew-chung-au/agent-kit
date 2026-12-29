@@ -756,6 +756,19 @@ class MessageTest(Runner):
                               "prints for it", done.stderr)
                 self.assert_ok("message", message)  # C2: without N the ledger isn't read
 
+    def test_with_n_review_line_of_a_rollback_ending_in_spaces(self):  # #325 F-325-1
+        spaced = dict(self.LINE_POINT, rollback="move it back  ")
+        self.ledger((3, "continue", False, spaced))
+        done = subprocess.run([sys.executable, "-I", "-B", str(KIT / "scripts" / "decisions.py")], cwd=self.project,
+                              capture_output=True, text=True, timeout=60)
+        printed = [line + "\n" for line in done.stdout.splitlines() if line.startswith("  review: ")]
+        self.assertEqual(len(printed), 1, done.stdout + done.stderr)
+        self.assertIn("Rollback: move it back", printed[0])
+        self.assert_ok("message", self.message(self.STOP, review=self.review(*printed)), "12")
+        self.assert_ok("message", self.message(self.STOP, review=self.review(printed[0].rstrip() + "\n")), "12")
+        other = self.message(self.STOP, review=self.review(swap(printed[0], "move it back", "put it back")))
+        self.assert_refused("message", other, "12", "the review line of D-12-3 differs")
+
     def test_decision_block_refusals(self):
         rollback = "Rollback: move it back\n"
         cases = {

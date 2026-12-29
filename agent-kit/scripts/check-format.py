@@ -522,6 +522,7 @@ class Checker:
         the commits aside (their shape is checked by REVIEW_LINE). self.continued maps the id to
         the text around the commits, from decisions.review_frame. Spaces at its end don't count."""
         before, after = self.continued[point]
+        after = after.rstrip(" ")
         line = self.line(index).rstrip(" ")
         if (len(line) >= len(before) + len(after) and line.startswith(before) and line.endswith(after)
                 and REVIEW_COMMITS.fullmatch(line[len(before):len(line) - len(after)])):
