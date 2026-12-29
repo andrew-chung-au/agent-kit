@@ -480,6 +480,21 @@ def trailer_commits() -> dict:
     return commits
 
 
+def review_line(point: dict, commits: str) -> str:
+    """The review line of an open continued point, `commits` being `none` or the short shas. The one
+    place the line is built: `make decisions` prints it and check-format.py (message, with N)
+    compares a message's lines with it (#325)."""
+    return (f"  review: {point['id']} {point['taken']}; Effort {point['effort']}; "
+            f"commits {commits}; Rollback: {point['rollback']}")
+
+
+def review_frame(point: dict) -> tuple:
+    """(before, after): the text of review_line around its commits part, which a message is
+    checked for in shape only (the commits are those on the branch when `make decisions` ran)."""
+    before, after = review_line(point, "\0").split("\0")
+    return before, after
+
+
 def report(ledger: dict, budget: int, issue, now: datetime):
     """(output lines, over budget) for issue `issue`, or every issue when it is None."""
     scope = [ledger.get(issue, {})] if issue is not None else [ledger[n] for n in sorted(ledger)]
@@ -496,8 +511,7 @@ def report(ledger: dict, budget: int, issue, now: datetime):
                              f"points {EFFORT_POINTS[p['effort']]} mode {p['mode']} age {age} "
                              f"dependents {dependents}")
                 if is_open_continue(p):
-                    lines.append(f"  review: {p['id']} {p['taken']}; Effort {p['effort']}; "
-                                 f"commits {', '.join(commits.get(p['id'], ())) or 'none'}; Rollback: {p['rollback']}")
+                    lines.append(review_line(p, ", ".join(commits.get(p["id"], ())) or "none"))
     for points in scope:
         for p in points.values():
             if is_rework_item(p):
