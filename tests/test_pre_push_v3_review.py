@@ -126,11 +126,13 @@ class PrePushV3ReviewTest(unittest.TestCase):
         remote_ref: str = "refs/heads/issue-3",
         extra_env: dict[str, str] | None = None,
         use_devnull_stdin: bool = False,
+        hook: Path | None = None,
     ) -> subprocess.CompletedProcess[str]:
         ref_line = f"{local_ref} {local_sha} {remote_ref} {remote_sha}\n"
+        hook = hook or self.hook_copy
         if use_devnull_stdin:
             return subprocess.run(
-                ["bash", str(self.hook_copy), "origin"],
+                ["bash", str(hook), "origin"],
                 cwd=repo,
                 env=self._env(extra_env),
                 stdin=subprocess.DEVNULL,
@@ -140,7 +142,7 @@ class PrePushV3ReviewTest(unittest.TestCase):
                 timeout=15,
             )
         return subprocess.run(
-            ["bash", str(self.hook_copy), "origin"],
+            ["bash", str(hook), "origin"],
             cwd=repo,
             env=self._env(extra_env),
             input=ref_line,
@@ -357,11 +359,49 @@ class PrePushV3ReviewTest(unittest.TestCase):
         )
         self.assertEqual(rc, 0, msg=f"expected trimming quirk, got out={out!r}")
 
-    def test_c3_no_terminal_devnull_stdin_exits_cleanly_on_empty(self) -> None:
+    def _hook_copy_with_devnull_fix(self) -> Path:
+        """Copy of the proposal with recommended diff 5 applied (issue #3)."""
+        src = self.hook_copy.read_text(encoding="utf-8")
+        old_loop = (
+            "while read -r local_ref local_sha remote_ref remote_sha; do\n"
+            '  [ "$local_sha" = "$zero" ] && continue # deleting a ref: nothing to test\n'
+        )
+        new_loop = (
+            "saw_ref=0\n"
+            "while read -r local_ref local_sha remote_ref remote_sha; do\n"
+            "  saw_ref=1\n"
+            '  [ "$local_sha" = "$zero" ] && continue # deleting a ref: nothing to test\n'
+        )
+        old_exit = 'done\n\nexit "$status"\n'
+        new_exit = (
+            "done\n\n"
+            "# No ref lines on stdin (for example /dev/null from an editor's Git UI) and no\n"
+            "# terminal to confirm: refuse instead of exiting 0 silently.\n"
+            'if [ "$saw_ref" -eq 0 ] && ! true 2>/dev/null </dev/tty; then\n'
+            '  echo "push check: no terminal to confirm these protected changes on; push blocked. Push from a terminal."\n'
+            "  status=1\n"
+            "fi\n\n"
+            'exit "$status"\n'
+        )
+        self.assertIn(old_loop, src)
+        self.assertIn(old_exit, src)
+        fixed = src.replace(old_loop, new_loop, 1).replace(old_exit, new_exit, 1)
+        dest = self.tmpdir / "pre-push-v3-copy-devnull-fix"
+        dest.write_text(fixed, encoding="utf-8")
+        dest.chmod(0o755)
+        return dest
+
+    def test_c3_no_terminal_devnull_stdin_refuses_with_recommended_fix(self) -> None:
+        # Recommended diff 5 (comment-only) makes the empty-stdin, no-terminal
+        # case refuse with the no-terminal message instead of exiting 0.
         repo, c0 = self._base_repo()
         c1 = self._write_and_commit(repo, {"AGENTS.md": "# v1\n"}, "edit")
-        res = self._run_no_tty(repo, c1, c0, use_devnull_stdin=True)
-        self.assertEqual(res.returncode, 0)
+        hook = self._hook_copy_with_devnull_fix()
+        res = self._run_no_tty(
+            repo, c1, c0, use_devnull_stdin=True, hook=hook
+        )
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("no terminal", res.stdout)
         self.assertFalse(self.docker_marker.exists())
 
     def test_c3_no_protected_changes_passes_without_terminal(self) -> None:
@@ -701,6 +741,131 @@ class PrePushV3ReviewTest(unittest.TestCase):
         self.assertEqual(rc2, 0, msg=f"out={out2!r} err={err2!r}")
         self.assertNotIn("FORBIDDEN", out2)
         self.assertIn("isn't in the plain", out2)
+
+    def test_c6_conf_change_add_allowed_bypasses_forbidden(self) -> None:
+        # Bypass variant (b): a push that adds '.env' to ALLOWED in the new conf
+        # and adds .env is not blocked by FORBIDDEN; it falls back to [y/N].
+        repo, c0 = self._base_repo()
+        conf = self._standard_conf(allowed="'.env.example' '*/.env.example' '.env'")
+        c1 = self._write_and_commit(
+            repo, {"agent-kit.conf": conf, ".env": "A=1\n"}, "allow env"
+        )
+        rc, out, err = self._run_with_tty(
+            repo, c1, b"y\n", c0, extra_env={"AGENT_PUSH_CHECK_PLAN": "1"}
+        )
+        self.assertEqual(rc, 0, msg=f"out={out!r} err={err!r}")
+        self.assertNotIn("FORBIDDEN", out)
+        self.assertIn("push check plan", out)
+
+    def test_c6_conf_change_shadow_sub_conf_bypasses_forbidden(self) -> None:
+        # Bypass variant (d): a shadowing sub/agent-kit.conf with empty FORBIDDEN
+        # lets a sub/.env added in the same push through to [y/N].
+        repo = self._new_repo()
+        c0 = self._write_and_commit(
+            repo,
+            {
+                "agent-kit.conf": self._standard_conf(),
+                "Makefile": "verify:\n\t@true\n",
+                "sub/keep.txt": "1\n",
+            },
+            "init",
+        )
+        self._set_origin_main(repo, c0)
+        c1 = self._write_and_commit(
+            repo,
+            {
+                "sub/agent-kit.conf": self._standard_conf(forbidden=""),
+                "sub/.env": "A=1\n",
+            },
+            "shadow conf",
+        )
+        rc, out, err = self._run_with_tty(
+            repo, c1, b"y\n", c0, extra_env={"AGENT_PUSH_CHECK_PLAN": "1"}
+        )
+        self.assertEqual(rc, 0, msg=f"out={out!r} err={err!r}")
+        self.assertNotIn("FORBIDDEN", out)
+        self.assertIn("push check plan", out)
+
+    def test_c6_conf_removed_forbidden_file_bypasses_forbidden(self) -> None:
+        # Bypass variant (e): removing agent-kit.conf and adding .env in the same
+        # push, with AGENT_PUSH_CHECK_ALLOW_REMOVED=1, skips the FORBIDDEN block
+        # and only asks for confirmation.
+        repo, c0 = self._base_repo()
+        self._git(repo, "rm", "-q", "agent-kit.conf")
+        c1 = self._write_and_commit(repo, {".env": "A=1\n"}, "remove conf add env")
+        rc, out, err = self._run_with_tty(
+            repo,
+            c1,
+            b"y\n",
+            c0,
+            extra_env={
+                "AGENT_PUSH_CHECK_PLAN": "1",
+                "AGENT_PUSH_CHECK_ALLOW_REMOVED": "1",
+            },
+        )
+        self.assertEqual(rc, 0, msg=f"out={out!r} err={err!r}")
+        self.assertNotIn("FORBIDDEN", out)
+        self.assertIn("push check plan", out)
+
+    def test_c6_conf_added_protects_and_forbids(self) -> None:
+        # Adding a readable sub/agent-kit.conf in the same push: the added conf's
+        # PROTECTED list protects a changed path in that project.
+        repo = self._new_repo()
+        c0 = self._write_and_commit(
+            repo,
+            {
+                "agent-kit.conf": self._standard_conf(),
+                "Makefile": "verify:\n\t@true\n",
+                "sub/keep.txt": "1\n",
+            },
+            "init",
+        )
+        self._set_origin_main(repo, c0)
+        c1 = self._write_and_commit(
+            repo,
+            {
+                "sub/agent-kit.conf": self._standard_conf(protected="'keep.txt'"),
+                "sub/keep.txt": "2\n",
+            },
+            "add sub conf and change keep",
+        )
+        rc, out, err = self._run_with_tty(
+            repo, c1, b"y\n", c0, extra_env={"AGENT_PUSH_CHECK_PLAN": "1"}
+        )
+        self.assertEqual(rc, 0, msg=f"out={out!r} err={err!r}")
+        self.assertIn("sub/keep.txt", out)
+        self.assertIn("sub/agent-kit.conf", out)
+        self.assertNotIn("no protected files changed", out)
+        self.assertIn("push check plan", out)
+
+        # Adding a readable sub/agent-kit.conf that forbids .env blocks a
+        # sub/.env added in the same push (the added conf decides FORBIDDEN).
+        repo2 = self._new_repo()
+        c0_2 = self._write_and_commit(
+            repo2,
+            {
+                "agent-kit.conf": self._standard_conf(forbidden=""),
+                "Makefile": "verify:\n\t@true\n",
+                "sub/keep.txt": "1\n",
+            },
+            "init",
+        )
+        self._set_origin_main(repo2, c0_2)
+        c1_2 = self._write_and_commit(
+            repo2,
+            {
+                "sub/agent-kit.conf": self._standard_conf(),
+                "sub/.env": "A=1\n",
+            },
+            "add sub conf and env",
+        )
+        rc2, out2, err2 = self._run_with_tty(
+            repo2, c1_2, b"y\n", c0_2, extra_env={"AGENT_PUSH_CHECK_PLAN": "1"}
+        )
+        self.assertNotEqual(rc2, 0)
+        self.assertIn("FORBIDDEN", out2)
+        self.assertIn("sub/.env", out2)
+        self.assertNotIn("[y/N]", err2)
 
     def test_c6_conf_removed_lists_old_protected_and_respects_allow_removed(self) -> None:
         repo, c0 = self._base_repo()
