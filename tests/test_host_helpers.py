@@ -41,8 +41,9 @@ HELPERS_SOURCE = r'''# --- Agent sandbox host helpers (local sandbox profile) --
 # _helpers_prepush_info PATH
 # Sets _H_INFO_STATE to ok, missing, symlink, not-regular, missing-header or
 # unparseable, and _H_INFO_VERSION to the number from the header
-# "# agent-kit-push-check v<n>" when ok. Never follows symlinks; reads the
-# regular file as data only.
+# "# agent-kit-push-check v<n>" when ok. The number must be 1 to 18 digits
+# (a 64-bit integer); longer digit strings are unparseable. Never follows
+# symlinks; reads the regular file as data only.
 _helpers_prepush_info() {
   local p="$1" line first=1 rest saw=0
   _H_INFO_STATE="missing-header"
@@ -64,7 +65,11 @@ _helpers_prepush_info() {
             rest="${rest%$'\r'}"
             case "$rest" in
               ''|*[!0-9]*) ;;
-              *) _H_INFO_STATE="ok"; _H_INFO_VERSION="$rest"; return 0 ;;
+              *)
+                if [ "${#rest}" -le 18 ]; then
+                  _H_INFO_STATE="ok"; _H_INFO_VERSION="$rest"; return 0
+                fi
+                ;;
             esac
             ;;
         esac
@@ -831,6 +836,44 @@ class HostHelpersTestCase(unittest.TestCase):
             r = self.run_helpers("clean-status", clone)
             self.assertNotEqual(r.returncode, 0)
             self.assertIn(": pre-push: reference symlink", r.stdout)
+
+    def test_clean_status_rejects_oversized_version(self):
+        oversized = "9" * 40
+        oversized_hook = (
+            "#!/usr/bin/env bash\n"
+            "# agent-kit-push-check v%s\n"
+            "exit 0\n" % oversized
+        )
+        self.write_ref_hook(V2_HOOK)
+        clone = self.make_status_clone("status-oversized", hook=oversized_hook)
+
+        r = self.run_helpers("clean-status", clone)
+
+        self.assertNotEqual(r.returncode, 0)
+        lines = r.stdout.splitlines()
+        self.assertEqual(len(lines), 2)
+        self.assertEqual(lines[0], "%s: core.hooksPath: unset" % clone)
+        self.assertIn(": pre-push: unparseable (", lines[1])
+        self.assertNotIn("same (v", r.stdout)
+        self.assertNotIn("integer expression expected", r.stderr)
+
+        # An 18-digit version still fits bash's signed 64-bit integer range.
+        boundary = "9" * 18
+        boundary_hook = (
+            "#!/usr/bin/env bash\n"
+            "# agent-kit-push-check v%s\n"
+            "exit 0\n" % boundary
+        )
+        self.write_ref_hook(V2_HOOK)
+        clone = self.make_status_clone("status-boundary", hook=boundary_hook)
+
+        r = self.run_helpers("clean-status", clone)
+
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(
+            "%s: pre-push: newer (clone v%s > reference v2)" % (clone, boundary),
+            r.stdout,
+        )
 
     def test_clean_status_refuses_bad_input(self):
         r = self.run_helpers("clean-status")
