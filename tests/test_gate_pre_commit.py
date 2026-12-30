@@ -158,6 +158,47 @@ class FirstCommitTest(KitTestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
 
 
+class NestedHeadConfTest(KitTestCase):
+    """#327 F-327-1: a project in a subfolder is judged by the agent-kit.conf HEAD holds at that path."""
+
+    PATHS = ("proj/AGENTS.md", "proj/docs/guide.md", "proj/protected/live.txt")
+
+    def setUp(self):
+        super().setUp()
+        self.write("README.md")
+        self.add_project("proj")
+        self.commit_all()
+        self.install_precommit()
+
+    def empty_protected(self, base=None):
+        conf = (base or self.repo) / "proj" / "agent-kit.conf"
+        conf.write_text(conf.read_text(encoding="utf-8") + "PROTECTED=( )\n", encoding="utf-8")
+
+    def check_each_path(self, base=None, edit=False):
+        for name in self.PATHS:
+            with self.subTest(name=name):  # a sub-case resets the repo, so the edit is made inside it
+                if edit:
+                    self.empty_protected(base)
+                self.write(name, "changed\n", base=base)
+                self.git("add", "--", name, cwd=base)
+                r = self.git("commit", "-q", "-m", "change", cwd=base, check=False)
+                self.assertNotEqual(r.returncode, 0, r.stderr)
+                self.assertIn("  " + name.removeprefix("proj/") + "\n", r.stderr)  # listed relative to the project
+                r = self.git("commit", "-q", "-m", "change", cwd=base, env={"HUMAN_APPROVED": "1"}, check=False)
+                self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_control_with_no_edit(self):
+        self.check_each_path()
+
+    def test_an_unstaged_edit_that_empties_protected(self):
+        self.check_each_path(edit=True)
+
+    def test_an_unstaged_edit_in_a_linked_worktree(self):
+        tree = self.work / "tree"
+        self.git("worktree", "add", "-q", "-b", "other", str(tree))
+        self.check_each_path(tree, edit=True)
+
+
 class HandSetGitDirTest(RootProjectCase):
     """#327 C4: a GIT_DIR set by hand with no work tree is refused; git's own export is not."""
 

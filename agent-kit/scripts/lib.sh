@@ -34,7 +34,9 @@ load_guard_conf() {
     echo "agent-kit: git can't name this folder, so the protected files are unknown." >&2
     exit 2
   }
-  entry="$(git --literal-pathspecs ls-tree HEAD -- "${prefix}agent-kit.conf")" || {
+  # --full-tree: ls-tree reads a pathspec from the folder it runs in, and prefix is already
+  # the path from the repository root (F-327-1: in a nested project it looked for sub/sub/).
+  entry="$(git --literal-pathspecs ls-tree --full-tree HEAD -- "${prefix}agent-kit.conf")" || {
     echo "agent-kit: git can't read HEAD, so the protected files are unknown." >&2
     exit 2
   }
