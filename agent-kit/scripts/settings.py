@@ -111,6 +111,7 @@ SETTINGS = (
     # QA itself) is not in it, so no level can name it.
     ("WAIVABLE_GATES", "heavy-second-qa,qa-recheck", ("subset", ("heavy-second-qa", "qa-recheck"))),
     ("CLOSE_UNPROVEN_TIER", "refuse", ("choice", ("refuse", "standard"))),
+    ("NEXT_AGE_LIMIT", "10", ("whole", 0, 99)),
 )
 
 # Settings only a project line in agent-kit.conf may set: refused as an issue override or

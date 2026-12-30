@@ -55,6 +55,8 @@ EXPECTED = (
     ("WAIVABLE_GATES", "heavy-second-qa,qa-recheck", ("subset", ("heavy-second-qa", "qa-recheck"))),
     # Issue #219 C6.
     ("CLOSE_UNPROVEN_TIER", "refuse", ("choice", ("refuse", "standard"))),
+    # Issue #316, D-316-1.
+    ("NEXT_AGE_LIMIT", "10", ("whole", 0, 99)),
 )
 EXPECTED_SHIP_RULE_KEYS = (("impact", LMC), ("effort", ("choice", ("S", "R", "E"))), ("rounds", ("whole", 0, 99)))
 # The Design table's allowed-values cells, as customizing.md writes them.
@@ -78,6 +80,7 @@ TAKES_EFFECT = {
     "HEAVY_SECOND_QA": "no 1.11 issue wires `off` yet; `on` is what the kit does today",
     "WAIVABLE_GATES": "#197 checks `Waiver:` lines against it, #218 lets `make issue-close` accept them",
     "CLOSE_UNPROVEN_TIER": "#219",
+    "NEXT_AGE_LIMIT": "#316",
 }
 NAMES = [row[0] for row in EXPECTED]
 PROFILE_NAMES = ["GROOM_AHEAD", "LANES", "DELIVERY_LEAD", "STATUS_EVERY"]
@@ -194,6 +197,8 @@ class TableTest(unittest.TestCase):
                                 "qa-recheck,", ",qa-recheck", "QA-RECHECK", "None", "qa", "push", "approved"]),
             # Issue #219 C6.
             "CLOSE_UNPROVEN_TIER": (["refuse", "standard"], ["", "Refuse", "heavy", "light", "Standard"]),
+            # Issue #316, D-316-1: a non-number and a value above 99 are refused.
+            "NEXT_AGE_LIMIT": (["0", "10", "99"], ["", "ten", "100", "-1", "010", "10.5"]),
         }
         for name, (good, bad) in cases.items():
             kind = settings.TABLE[name][2]
@@ -427,6 +432,26 @@ class ResolutionTest(Fixture):
             settings.read_settings(conf, path)
 
 
+class NextAgeLimitTest(Fixture):
+    """Issue #316, D-316-1: NEXT_AGE_LIMIT is read, defaults to 10 and refuses bad values."""
+
+    def test_default_is_ten(self):
+        self.assertEqual(self.values("\n")["NEXT_AGE_LIMIT"], ("10", "kit default"))
+
+    def test_a_written_line_is_read(self):
+        self.assertEqual(self.values("NEXT_AGE_LIMIT=4\n")["NEXT_AGE_LIMIT"], ("4", "agent-kit.conf line 1"))
+
+    def test_zero_and_ninety_nine_are_allowed(self):
+        for value in ("0", "99"):
+            self.assertEqual(self.values(f"NEXT_AGE_LIMIT={value}\n")["NEXT_AGE_LIMIT"][0], value)
+
+    def test_a_non_number_is_refused(self):
+        self.assert_refused("NEXT_AGE_LIMIT=ten\n", 1)
+
+    def test_a_value_above_99_is_refused(self):
+        self.assert_refused("NEXT_AGE_LIMIT=100\n", 1)
+
+
 class OutputTest(Fixture):
     """C6: make settings and its output."""
 
@@ -434,8 +459,8 @@ class OutputTest(Fixture):
         result = self.run_reader("PROFILE=team\nASK_AT=3\n")
         self.assertEqual(result.returncode, 0)
         lines = result.stdout.splitlines()
-        self.assertEqual(len(lines), 19)
-        self.assertEqual(lines[-1], "CLOSE_UNPROVEN_TIER=refuse (kit default)")
+        self.assertEqual(len(lines), 20)
+        self.assertEqual(lines[-1], "NEXT_AGE_LIMIT=10 (kit default)")
         self.assertEqual([line.split("=")[0] for line in lines], NAMES)
         self.assertIn("PROFILE=team (agent-kit.conf line 1)", lines)
         self.assertIn("ASK_AT=3 (agent-kit.conf line 2)", lines)
@@ -458,7 +483,7 @@ class OutputTest(Fixture):
         result = subprocess.run([sys.executable, "-B", str(SCRIPT), "5"], cwd=self.work,
                                 capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(len(result.stdout.splitlines()), 19)
+        self.assertEqual(len(result.stdout.splitlines()), 20)
 
     def test_both_makefiles_have_the_target(self):
         """#197 C3: N checked as issue-hash does, the dump written as issue-dump does, then the reader."""
@@ -675,7 +700,7 @@ class IssueLevelsTest(IssueFixture):
         self.assertEqual(found["ASK_AT"], ("3", "agent-kit.conf line 2"))
         self.assertEqual(found["QA_FAIL_AT"], ("C", "issue #5 body line 3"))
         self.assertEqual(found["RECHECK"], ("full", f"issue #5 ruling {STAMP} line 3"))
-        self.assertEqual(len(found), 19)
+        self.assertEqual(len(found), 20)
 
     def test_an_issue_without_overrides_or_rulings_gives_the_project_values(self):
         self.assert_all_defaults(self.issue_values(dump(body="Nothing here", labels=("approved",))))
@@ -1069,7 +1094,7 @@ class MakeTargetTest(unittest.TestCase):
             done, run = self.run_make(makefile, kit, "N=5")
             self.assertEqual(done.returncode, 0, done.stderr)
             lines = done.stdout.splitlines()
-            self.assertEqual(len(lines), 19, done.stdout)
+            self.assertEqual(len(lines), 20, done.stdout)
             self.assertIn("ASK_AT=3 (agent-kit.conf line 2)", lines)
             self.assertIn("QA_FAIL_AT=C (issue #5 body line 1)", lines)
             self.assertIn(f"DECISION_BUDGET=8 (issue #5 ruling {STAMP} line 3)", lines)
@@ -1080,7 +1105,7 @@ class MakeTargetTest(unittest.TestCase):
         for makefile, kit in self.each_makefile():
             done, run = self.run_make(makefile, kit)
             self.assertEqual(done.returncode, 0, done.stderr)
-            self.assertEqual(len(done.stdout.splitlines()), 19)
+            self.assertEqual(len(done.stdout.splitlines()), 20)
             self.assertEqual(self.calls(), [])
 
     def test_a_bad_n_stops_with_the_usage_line_before_anything_runs(self):
