@@ -42,6 +42,12 @@
 # CLOSE_UNPROVEN_TIER setting in agent-kit.conf decides: `refuse` (the default) refuses
 # the close, and `standard` checks the issue as Standard. That setting is read only in
 # this case; `settings.py` is imported from the script's directory and a failure refuses.
+# A `Continued:` record never lowers the tier (#325): with no tier label, when an owner
+# `PM:` record of the current hash has a `Continued: D-<issue>-<n>` line, the tier is the
+# higher of the reading above and the same reading for the approved record's hash (the
+# newest earlier hash record of another hash with no `Continued:` line on it or on an
+# earlier record of its hash); Heavy when there is no approved record, and a malformed
+# `Proposed tier:` on that hash's first proposal refuses. A tier label still wins.
 # Comments are ordered by createdAt, ties by their order in the list; "at or after"
 # compares createdAt only, so a PASS posted at the same time counts as after.
 # The comment rules above are applied by issue_record.py (check_close), the module next.py

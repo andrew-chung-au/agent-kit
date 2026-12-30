@@ -60,17 +60,25 @@ after the output when over budget. A refusal prints one line on standard error,
 exits 1: a line that is not one JSON object (duplicate keys included), an unknown event, kind
 or key, a missing key, a stored points field, a bad value, text holding a control character
 or a Unicode line or paragraph separator, a `continue` point with a stop kind or no rollback
-or with kind `body` above impact L, a stop point with kind `docs` or `files`, an id of another
+or with kind `body` above impact L, a stop point with kind `docs` or `files`, one of those
+kinds with a live path in its dependents (is_live_path, #258: an early warning, because the
+commit guard decides on the commit itself), an id of another
 issue or used twice, a question without a recommendation or with one that names no offered
 option, an answer to an unknown or closed point or naming a question or option the point
 doesn't offer, `by` with anything but `silence`, an `approve` and a `continue` point, and a
 `reworked` entry with no rework item. Nothing is skipped silently.
 A usage error exits 2. Standard library only.
+
+check-commit-msg.sh (the commit guard, #258) runs `decisions.py --trailer <id>` with one
+issue's ledger, as the commit will hold it, on standard input: exit 0 when <id> is an open
+`continue` point of kind `docs` or `files`, or its open rework item, and otherwise a refusal
+as above, with exit 1. It prints nothing on standard output.
 """
 from __future__ import annotations
 
 import importlib.util
 import json
+import posixpath
 import re
 import subprocess
 import sys
@@ -118,6 +126,48 @@ KEYS = {
 }
 OPTIONAL_KEYS = ("rollback", "by")
 QUESTION_KEYS = ("q", "text", "options", "recommended")
+
+
+# The live paths of process.md (Doc paths and live paths) outside the kit folder: files, and
+# folders with everything in them. In the kit folder every path but a doc path is live.
+LIVE_FILES = ("AGENTS.md", "CLAUDE.md", "agent-kit.conf", "Makefile", "README.md", "_docs/specs.md",
+              "opencode.json", ".devcontainer.json", ".envrc", ".gitmodules")
+LIVE_FOLDERS = (".claude", ".opencode", ".codebuddy", ".agents", ".kiro",
+                ".githooks", ".github", ".devcontainer", ".vscode")
+DOC_FOLDERS = ("procedures", "team", "templates")
+DEFAULT_KIT_DIR = "_docs/agent-kit"
+KIT_DIR_LINE = re.compile(r"(?m)^KIT_DIR=(.*)$")
+
+
+def kit_folder() -> str:
+    """KIT_DIR of agent-kit.conf, read as text; the last line wins, as in bash."""
+    try:
+        found = KIT_DIR_LINE.findall(Path(settings.CONF).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError):
+        found = []
+    return settings.parse_value(found[-1])[0] if found else DEFAULT_KIT_DIR
+
+
+def is_doc_path(kit: str, path: str) -> bool:
+    """The doc rule the commit guard applies (lib.sh, is_doc_path), for the early warning here."""
+    if kit in ("", ".") or kit.startswith("/") or ".." in kit or not path.startswith(kit + "/"):
+        return False
+    folder, slash, rest = path[len(kit) + 1:].partition("/")
+    if slash:
+        return folder in DOC_FOLDERS and rest != ""
+    return len(folder) > len(".md") and folder.endswith(".md")
+
+
+def is_live_path(kit: str, dependent: str) -> bool:
+    """True when a dependent (its first word) names a live path; a commit or issue id never does."""
+    word = dependent.split()[0].strip("`,;:()")
+    path = posixpath.normpath(word) if word else word
+    if path in LIVE_FILES or path.split("/")[0] in LIVE_FOLDERS:
+        return True
+    kit = posixpath.normpath(kit) if kit else kit
+    if kit in ("", ".") or kit.startswith(("/", "..")) or not (path + "/").startswith(kit + "/"):
+        return False
+    return not is_doc_path(kit, path) and path not in [f"{kit}/{folder}" for folder in DOC_FOLDERS]
 
 
 class Refusal(Exception):
@@ -252,6 +302,12 @@ def check_open(item: dict, place: str, issue: int) -> dict:
     dependents = item["dependents"]
     if not isinstance(dependents, list) or not all(text_ok(d) for d in dependents):
         raise Refusal(place, "key dependents must be a list of paths, commits or issue ids (one line each)")
+    if kind in LOGGED_AS:
+        kit = kit_folder()
+        for dependent in dependents:
+            if is_live_path(kit, dependent):
+                raise Refusal(place, f"a {kind} point can't have the live path {settings.echo(dependent)} in its "
+                                     "dependents: log a change to a live path as kind protected")
     if mode == "continue":
         if "rollback" not in item:
             raise Refusal(place, "a continue point has no rollback (what to undo, and where)")
@@ -259,7 +315,7 @@ def check_open(item: dict, place: str, issue: int) -> dict:
             raise Refusal(place, "key rollback must be one line of text: what to undo, and where")
     elif "rollback" in item:
         raise Refusal(place, "a stop point has no rollback: nothing was built on it")
-    return {"id": item["id"], "file": issue, "at": stamp, "mode": mode, "impact": item["impact"],
+    return {"id": item["id"], "file": issue, "at": stamp, "kind": kind, "mode": mode, "impact": item["impact"],
             "effort": item["effort"], "questions": questions,
             "taken": ", ".join(f"{q['q']}={q['recommended']} ({q['options'][q['recommended']]})"
                                for q in item["questions"]),
@@ -308,13 +364,19 @@ def read_file(path: Path) -> dict:
     named = FILE_NAME.fullmatch(path.name)
     if named is None:
         raise Refusal(str(path), "a ledger file must be named <issue number>.jsonl")
-    issue = int(named.group(1))
     try:
-        text = path.read_bytes().decode("utf-8")
-    except UnicodeDecodeError:
-        raise Refusal(str(path), "cannot be read as UTF-8 text")
+        data = path.read_bytes()
     except OSError as error:
         raise Refusal(str(path), f"cannot be opened ({error.strerror or type(error).__name__})")
+    return parse_ledger(data, path, int(named.group(1)))
+
+
+def parse_ledger(data: bytes, path, issue: int) -> dict:
+    """read_file for a ledger already read, whose place in a reason is `path`."""
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise Refusal(str(path), "cannot be read as UTF-8 text")
     if text.startswith(settings.BOM):
         raise Refusal(f"{path} line 1", "starts with a UTF-8 byte order mark")
     lines = text.split("\n")
@@ -385,6 +447,20 @@ def is_rework_item(point: dict) -> bool:
     return point["rework"] and point["reworked"] is None
 
 
+def check_trailer(point_id: str, data: bytes) -> None:
+    """Refusal unless `point_id` is an open continue point of kind docs or files, or its open
+    rework item, in its issue's ledger, given as bytes (the commit guard, #258)."""
+    issue = int(point_id.split("-")[1])
+    point = parse_ledger(data, LEDGER / f"{issue}.jsonl", issue).get(point_id)
+    if point is None:
+        raise Refusal(point_id, "no such point in the ledger as this commit holds it")
+    if point["mode"] != "continue" or point["kind"] not in LOGGED_AS:
+        raise Refusal(point_id, f"a {point['mode']} point of kind {point['kind']}, not a continued point of kind "
+                                f"{' or '.join(LOGGED_AS)}")
+    if not is_open_continue(point) and not is_rework_item(point):
+        raise Refusal(point_id, "closed, with no open rework item")
+
+
 def trailer_commits() -> dict:
     """point id -> the short shas on the current branch whose message has its `Decision:` line,
     newest first. A git that can't be read is a Refusal, never an empty answer."""
@@ -404,6 +480,21 @@ def trailer_commits() -> dict:
     return commits
 
 
+def review_line(point: dict, commits: str) -> str:
+    """The review line of an open continued point, `commits` being `none` or the short shas. The one
+    place the line is built: `make decisions` prints it and check-format.py (message, with N)
+    compares a message's lines with it (#325)."""
+    return (f"  review: {point['id']} {point['taken']}; Effort {point['effort']}; "
+            f"commits {commits}; Rollback: {point['rollback']}")
+
+
+def review_frame(point: dict) -> tuple:
+    """(before, after): the text of review_line around its commits part, which a message is
+    checked for in shape only (the commits are those on the branch when `make decisions` ran)."""
+    before, after = review_line(point, "\0").split("\0")
+    return before, after
+
+
 def report(ledger: dict, budget: int, issue, now: datetime):
     """(output lines, over budget) for issue `issue`, or every issue when it is None."""
     scope = [ledger.get(issue, {})] if issue is not None else [ledger[n] for n in sorted(ledger)]
@@ -420,8 +511,7 @@ def report(ledger: dict, budget: int, issue, now: datetime):
                              f"points {EFFORT_POINTS[p['effort']]} mode {p['mode']} age {age} "
                              f"dependents {dependents}")
                 if is_open_continue(p):
-                    lines.append(f"  review: {p['id']} {p['taken']}; Effort {p['effort']}; "
-                                 f"commits {', '.join(commits.get(p['id'], ())) or 'none'}; Rollback: {p['rollback']}")
+                    lines.append(review_line(p, ", ".join(commits.get(p["id"], ())) or "none"))
     for points in scope:
         for p in points.values():
             if is_rework_item(p):
@@ -436,6 +526,13 @@ def report(ledger: dict, budget: int, issue, now: datetime):
 
 def main(argv=None) -> int:
     args = sys.argv[1:] if argv is None else argv
+    if len(args) == 2 and args[0] == "--trailer" and re.fullmatch(check_format.DECISION_ID, args[1]):
+        try:
+            check_trailer(args[1], sys.stdin.buffer.read())
+        except Refusal as error:
+            print(f"{PROG}: {error.place}: {error.reason}", file=sys.stderr)
+            return 1
+        return 0
     if len(args) > 1 or (args and not re.fullmatch(check_format.ISSUE, args[0])):
         print(USAGE, file=sys.stderr)
         return 2

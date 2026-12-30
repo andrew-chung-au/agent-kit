@@ -594,19 +594,31 @@ class MessageTest(Runner):
     def review(self, *lines: str, count=None) -> str:
         return f"{self.LABEL}: {len(lines) if count is None else count}\n" + "".join(lines)
 
+    # The ledger entries LINE and SECOND are copied from (#325 C2: the review lines match it).
+    LINE_POINT = {"effort": "R", "rollback": "move tests/fixtures/signup/ back to tests/signup/",
+                  "questions": [{"q": "q1", "text": "Where?", "options": {"A": "tests/fixtures/signup/", "B": "tests/"},
+                                 "recommended": "A"}]}
+    SECOND_POINT = {"effort": "S", "rollback": "revert both",
+                    "questions": [{"q": "q1", "text": "Which?", "options": {"A": "a", "B": "x (y); z"},
+                                   "recommended": "B"},
+                                  {"q": "q2", "text": "And?", "options": {"A": "w", "B": "v"}, "recommended": "A"}]}
+
     def ledger(self, *points, issue: int = 12) -> None:
-        """A ledger file of the project; each point is (n, mode, answered)."""
+        """A ledger file of the project; each point is (n, mode, answered), or (n, mode, answered,
+        keys) with keys replacing the entry's effort, questions or rollback."""
         folder = self.project / "_docs" / "records" / "decisions"
         folder.mkdir(parents=True, exist_ok=True)
         self.addCleanup(shutil.rmtree, folder, True)
         entries = []
-        for number, mode, answered in points:
+        for number, mode, answered, *keys in points:
             entry = {"event": "open", "id": f"D-{issue}-{number}", "at": "2026-12-01T10:00Z",
                      "kind": "choice" if mode == "continue" else "scope", "mode": mode, "impact": "L", "effort": "R",
                      "questions": [{"q": "q1", "text": "Where?", "options": {"A": "here", "B": "there"},
                                     "recommended": "A"}], "dependents": []}
             if mode == "continue":
                 entry["rollback"] = "move it back"
+            for extra in keys:
+                entry.update(extra)
             entries.append(entry)
             if answered:
                 entries.append({"event": "answer", "id": entry["id"], "at": "2026-12-01T11:00Z", "answer": "approve"})
@@ -649,9 +661,9 @@ class MessageTest(Runner):
         self.assert_refused("message", self.message(self.STOP, review=block + "\n" + self.review(self.SECOND)),
                             reason="write it once")
 
-    def test_with_n_the_block_matches_the_ledger(self):  # #242 C9
-        self.ledger((1, "stop", False), (2, "continue", True), (3, "continue", False))
-        self.ledger((1, "continue", False), issue=13)
+    def test_with_n_the_block_matches_the_ledger(self):  # #242 C9; #325 C2: the lines match the ledger
+        self.ledger((1, "stop", False), (2, "continue", True), (3, "continue", False, self.LINE_POINT))
+        self.ledger((1, "continue", False, self.SECOND_POINT), issue=13)
         both = self.review(self.LINE, self.SECOND)
         for n in ("12", "14"):  # every ledger file counts, whichever issue the message is about
             self.assert_ok("message", self.message(self.STOP, review=both), n)
@@ -690,6 +702,72 @@ class MessageTest(Runner):
         lines = [line + "\n" for line in done.stdout.splitlines() if line.startswith("  review: ")]
         self.assertEqual(len(lines), 2, done.stdout + done.stderr)
         self.assert_ok("message", self.message(self.STOP, review=self.review(*lines)), "12")
+
+    def test_with_n_each_review_line_matches_its_ledger_entry(self):  # #325 C1
+        tricky = {"effort": "E", "rollback": "x",
+                  "questions": [{"q": "q1", "text": "How?", "options": {"A": "a; commits none; Rollback: x", "B": "b"},
+                                 "recommended": "A"}]}
+        self.ledger((3, "continue", False, self.LINE_POINT), (4, "continue", False, tricky))
+        self.ledger((1, "continue", False, self.SECOND_POINT), issue=13)
+        done = subprocess.run([sys.executable, "-I", "-B", str(KIT / "scripts" / "decisions.py")], cwd=self.project,
+                              capture_output=True, text=True, timeout=60)
+        printed = [line + "\n" for line in done.stdout.splitlines() if line.startswith("  review: ")]
+        # The project folder is no git repository, so make decisions finds no commits.
+        self.assertEqual(printed, [swap(self.LINE, "commits 5e6f7a8", "commits none"),
+                                   "  review: D-12-4 q1=A (a; commits none; Rollback: x); Effort E; "
+                                   "commits none; Rollback: x\n",
+                                   swap(self.SECOND, "commits 1a2b3c4, 2b3c4d5", "commits none")],
+                         done.stdout + done.stderr)
+        line, tricky_line, second = self.LINE, printed[1], self.SECOND
+
+        def text(first=line, middle=tricky_line, last=second):
+            return self.message(self.STOP, review=self.review(first, middle, last))
+
+        accepted = {
+            "the lines make decisions prints": self.message(self.STOP, review=self.review(*printed)),
+            "the same lines with other commits": text(),
+            "and with one other commit": text(swap(line, "commits 5e6f7a8", "commits 0a1b2c3, 9f8e7d6"),
+                                              last=swap(second, "commits 1a2b3c4, 2b3c4d5", "commits abcdef0")),
+            "the option text holds a commits and rollback part": text(middle=swap(tricky_line, "Effort E; commits none",
+                                                                                   "Effort E; commits 1234567")),
+            "spaces at the end": text(line.rstrip("\n") + "   \n"),
+        }
+        for name, message in accepted.items():
+            with self.subTest(case=name):
+                self.assert_ok("message", message, "12")
+        refused = {
+            "another option letter": (text(swap(line, "q1=A", "q1=B")), 4, "D-12-3"),
+            "another option text": (text(swap(line, "(tests/fixtures/signup/)", "(tests/)")), 4, "D-12-3"),
+            "a missing question of a point with two": (text(last=swap(second, ", q2=A (w)", "")), 6, "D-13-1"),
+            "another effort": (text(swap(line, "Effort R", "Effort S")), 4, "D-12-3"),
+            "another rollback": (text(swap(line, "Rollback: move", "Rollback: put")), 4, "D-12-3"),
+            "a rollback with text added at its end": (text(swap(line, "tests/signup/\n", "tests/signup/ or not\n")),
+                                                      4, "D-12-3"),
+            "a changed line for a point of another issue": (text(last=swap(second, "revert both", "revert one")),
+                                                            6, "D-13-1"),
+            "the tricky point with its commits part rewritten": (
+                text(middle=swap(tricky_line, "(a; commits none; Rollback: x)", "(a)")), 5, "D-12-4"),
+        }
+        for name, (message, number, point) in refused.items():
+            with self.subTest(case=name):
+                done = self.check("message", message, "12")
+                self.assertEqual((done.returncode, done.stdout), (1, ""), done.stderr)
+                self.assertIn(f" line {number}: the review line of {point} differs from the line `make decisions` "
+                              "prints for it", done.stderr)
+                self.assert_ok("message", message)  # C2: without N the ledger isn't read
+
+    def test_with_n_review_line_of_a_rollback_ending_in_spaces(self):  # #325 F-325-1
+        spaced = dict(self.LINE_POINT, rollback="move it back  ")
+        self.ledger((3, "continue", False, spaced))
+        done = subprocess.run([sys.executable, "-I", "-B", str(KIT / "scripts" / "decisions.py")], cwd=self.project,
+                              capture_output=True, text=True, timeout=60)
+        printed = [line + "\n" for line in done.stdout.splitlines() if line.startswith("  review: ")]
+        self.assertEqual(len(printed), 1, done.stdout + done.stderr)
+        self.assertIn("Rollback: move it back", printed[0])
+        self.assert_ok("message", self.message(self.STOP, review=self.review(*printed)), "12")
+        self.assert_ok("message", self.message(self.STOP, review=self.review(printed[0].rstrip() + "\n")), "12")
+        other = self.message(self.STOP, review=self.review(swap(printed[0], "move it back", "put it back")))
+        self.assert_refused("message", other, "12", "the review line of D-12-3 differs")
 
     def test_decision_block_refusals(self):
         rollback = "Rollback: move it back\n"

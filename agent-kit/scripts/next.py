@@ -53,7 +53,9 @@ States (the order they are tested in):
                        record discarded (the gate reads no record)
     not-approved       no `approved` label
     hash-mismatch      the body's sha256 is not the recorded one (make issue-hash)
-    confirm-missing    label-first path without the Confirm comment for this body
+    confirm-missing    no Confirm names this body's hash and nothing else backs it (below)
+    body-rework-due    the human rejected the body point that backs the current text, or chose
+                       another option: Next is the PM's step, with no Human line (#325 C5)
     engineer-due       no owner Engineer commit comment yet
     qa-due             no QA verdict since the last Engineer commit comment
     assert-clean-due   the latest verdict has no Assert clean record
@@ -68,6 +70,23 @@ wait for the human. An open continued point is a Human line only from close-comm
 before that, one Human line asks for the review when the open points of every ledger file reach
 DECISION_BUDGET (#242). A pending reflection (C6) holds back every launch, but not the Assert clean
 record, which comes first after a QA launch.
+
+An edited body (#325, body_held): after the hash check passes, and unless an owner Confirm
+comment (`Approved by: human confirmation in session` and a `Body sha256:` line) names the
+current hash, make next reads the hash records (owner `PM:` comments with a `Body sha256:`
+line) of the current hash. The newest one with a `Continued:` line names the point. A
+label-first issue is one whose newest hash record with a `Grooming authorised by:` line,
+whatever hash it names, says `approved label`. confirm-missing, with a Human line naming the
+point and the two ways out (the human confirms the current text, or the PM puts the approved
+text back and records its hash again): a `Continued:` value that is not one point id, or two
+`Continued:` lines; a point not in this issue's ledger, of another issue, of a kind other
+than `body`, or a stop point; on a label-first issue, no Confirm comment before that record;
+and a label-first issue with no `Continued:` line in any record of the current hash. Goes
+on: an open continued `body` point of this issue; an approved one (a Missing line names the
+hash record without `Continued:` until the PM posts it); and a groom-first issue with no
+`Continued:` line. A rejected point, or another option, is body-rework-due until the body
+holds another text: a repeated record of the rejected hash or a `reworked` entry doesn't
+clear it.
 
 Exit codes: 0 a step is offered; 3 the step waits for the human; 1 State: unknown; 2 usage.
 Standard library only.
@@ -179,6 +198,73 @@ class Advice:
         return out, 3 if waiting else 0
 
 
+def is_confirm(body):
+    """An owner Confirm comment's text: `Approved by: human confirmation in session` and a hash."""
+    return (body.startswith("Orchestrator:") and issue_record.recorded_hash(body) is not None
+            and re.search(r"^Approved by: human confirmation in session", body, re.M) is not None)
+
+
+def body_held(advice, comments, digest, points, number):
+    """True when the current body, recorded with the hash `digest`, holds back every launch
+    (#325 C3 to C5), with advice's state, Next and Human lines set; False to go on, perhaps with
+    a Missing line. Called after the hash check passed."""
+    if any(is_confirm(c[2]) and issue_record.recorded_hash(c[2]) == digest for c in comments):
+        return False  # the human confirmed this text, whatever the Continued: lines say
+    records = issue_record.hash_records(comments)
+    groomed = [c for c in records if re.search(r"^Grooming authorised by:", c[2], re.M)]
+    label_first = bool(groomed) and re.search(r"^Grooming authorised by: approved label", groomed[-1][2],
+                                              re.M) is not None
+    current = [c for c in records if issue_record.recorded_hash(c[2]) == digest]
+    edited = [c for c in current if issue_record.continued_values(c[2])]
+    ways = ("the human confirms the current text (an Orchestrator Confirm comment naming Body sha256 "
+            f"{digest}), or the PM puts the approved text back and records its hash again")
+
+    def refuse(reason):
+        advice.set("confirm-missing", "waits for the human", RULE["approved"])
+        advice.ask(f"{reason}; {ways}", RULE["approved"])
+        return True
+
+    if not edited:
+        if label_first:
+            return refuse("label-first path: no owner Orchestrator Confirm comment with `Approved by: human "
+                          f"confirmation in session` names Body sha256 {digest}")
+        return False  # groom-first: the label approved the recorded text
+    record = edited[-1]
+    values = issue_record.continued_values(record[2])
+    match = re.fullmatch(rf" ({check_format.DECISION_ID})", values[0]) if len(values) == 1 else None
+    if match is None:
+        said = ", ".join(settings.echo("Continued:" + v) for v in values)
+        return refuse(f"the newest PM: hash record of Body sha256 {digest} with a Continued: line needs exactly "
+                      f"one `Continued: D-{number}-<n>` line, but has {len(values)}: {said}; so no point backs the "
+                      "edited body")
+    point_id = match.group(1)
+    point = points.get(point_id)
+    if int(point_id.split("-")[1]) != number:
+        return refuse(f"Continued: {point_id} names a point of another issue, not one of #{number}")
+    if point is None:
+        return refuse(f"Continued: {point_id} is not in this issue's ledger (`make decisions N={number}`), so the "
+                      "review never showed the edit")
+    if point.get("kind") != "body" or point["mode"] != "continue":
+        return refuse(f"Continued: {point_id} is a {point['mode']} point of kind {point.get('kind')}; only a "
+                      "continued point of kind body backs an edited body")
+    if point["answer"] is not None and point["rework"]:
+        # C5: the human rejected the edit or chose another option; the body still holds that text.
+        other = "" if point["answer"] == "reject" else (
+            f", or write the text of the option the human chose ({point['answer']}), which then goes through Confirm")
+        advice.set("body-rework-due", f"launch the PM to put the approved text back in the body and record its hash "
+                   f"again in a PM: comment{other}; no other role starts until then", RULE["approved"])
+        advice.missing.append(f"the body without the text of {point_id}, which the human answered {point['answer']}")
+        return True
+    if label_first and not any(is_confirm(c[2]) and c[0:2] < record[0:2] for c in comments):
+        return refuse(f"label-first path: Continued: {point_id} is in order, but no Confirm comment comes before "
+                      "that record, so the text before the edit was never confirmed")
+    if point["answer"] is not None and not any(c[0:2] > record[0:2] and not issue_record.continued_values(c[2])
+                                               for c in current):
+        advice.missing.append(f"a PM: hash record of Body sha256 {digest} without a Continued: line ({point_id} "
+                              "is approved)")
+    return False
+
+
 def advise(ctx):
     """(output lines, exit code) for the gathered context (see gather)."""
     try:
@@ -288,17 +374,9 @@ def derive(ctx):
                    f"(`make issue-hash N={number}`); show the human the diff of the body", RULE["approved"])
         ask_points("stop")
         return advice.lines()
-    pm = [c for c in comments if c[2].startswith("PM:") and issue_record.recorded_hash(c[2]) == digest]
-    if pm and re.search(r"^Grooming authorised by: approved label", pm[-1][2], re.M):
-        confirmed = [c for c in issue_record.prefixed(comments, "Orchestrator:")
-                     if re.search(r"^Approved by: human confirmation in session", c[2], re.M)
-                     and issue_record.recorded_hash(c[2]) == digest]
-        if not confirmed:
-            advice.set("confirm-missing", "waits for the human", RULE["approved"])
-            advice.ask("label-first path: no owner Orchestrator Confirm comment with `Approved by: human "
-                       f"confirmation in session` names Body sha256 {digest}", RULE["approved"])
-            ask_points("stop")
-            return advice.lines()
+    if body_held(advice, comments, digest, points, number):
+        ask_points("stop")
+        return advice.lines()
     try:
         tier = issue_record.effective_tier(names, comments, body)
     except issue_record.Refused as why:

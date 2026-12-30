@@ -627,8 +627,8 @@ class DocLineTest(KitCase):
 
     def test_doc_required_names_every_script_the_report_lists(self):  # #289 C3, the report's list
         self.assertEqual(set(claims.DOC_REQUIRED), {
-            "assert-clean.sh", "check-claims.py", "check-format.py", "check-staged.sh", "check-tier.sh", "decisions.py",
-            "doc-words.py",
+            "assert-clean.sh", "check-claims.py", "check-commit-msg.sh", "check-format.py", "check-staged.sh",
+            "check-tier.sh", "decisions.py", "doc-words.py",
             "findings.py", "issue-close.sh", "issue-comment.sh", "issue-create.sh", "kit-check.py", "pr-open.sh",
             "route-findings.py", "settings.py", "sweep-due.py", "verify.sh"})
 
