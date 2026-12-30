@@ -160,6 +160,7 @@ class DocRuleTest(GuardCase):  # C1
                 conf = self.repo / "agent-kit.conf"
                 conf.write_text(self.CONF.replace('"agent-kit"', f'"{value}"', 1).replace(
                     "'README.md'", "'README.md' 'procedures/*' '*.md'"), encoding="utf-8")
+                self.slate("the conf under test")  # the guard reads the conf HEAD holds (#327)
                 for path in ("agent-kit/process.md", "procedures/x.md", "top.md"):
                     self.change(path)
                     self.assertNotEqual(self.commit(f"edit\n\n{TRAILER}").returncode, 0)
@@ -169,6 +170,7 @@ class DocRuleTest(GuardCase):  # C1
     def test_the_conf_cannot_add_a_doc_path(self):
         conf = self.CONF.replace("KIT_DIR=", "CONTINUE_PATHS=( '*' )\nDOC_PATHS=( '*' )\nKIT_DIR=")
         (self.repo / "agent-kit.conf").write_text(conf, encoding="utf-8")
+        self.slate("the conf under test")  # the guard reads the conf HEAD holds (#327)
         for path in ("AGENTS.md", "agent-kit/scripts/lib.sh"):
             self.change(path)
             self.refused(self.commit(f"edit\n\n{TRAILER}"), path)
@@ -532,6 +534,7 @@ class RefusedCommitTest(GuardCase):  # C3
     def test_a_conf_bash_cannot_read(self):
         self.without_pre_commit()
         (self.repo / "agent-kit.conf").write_text(self.CONF + "PROTECTED=( 'x'\n", encoding="utf-8")
+        self.slate("a conf bash can't read")  # the guard reads the conf HEAD holds (#327)
         self.refused(self.doc_commit(), "agent-kit.conf")
 
 
@@ -1418,11 +1421,176 @@ class RefusedMergeTest(MergeCase):
         path.write_bytes(bytes(data))
 
 
+class HeadConfTest(GuardCase):  # #327 C1: what protects a commit comes from HEAD, not the working tree
+    LIVE = "agent-kit/scripts/lib.sh"
+
+    def empty_protected(self):
+        conf = self.repo / "agent-kit.conf"
+        conf.write_text(conf.read_text(encoding="utf-8") + "PROTECTED=( )\n", encoding="utf-8")
+
+    def move_conf(self):
+        (self.repo / "agent-kit.conf").rename(self.repo / "moved.conf")
+
+    def second_conf(self):
+        # A second project folder in the kit's own folder, with scripts, so it could run its checks.
+        self.add_project("agent-kit", conf='KIT_DIR="agent-kit"\nPROTECTED=( )\n')
+
+    def each_hook(self, prepare, path):
+        """The commit needs HUMAN_APPROVED=1 with both hooks, and with commit-msg alone."""
+        for alone in (False, True):
+            with self.subTest(commit_msg_alone=alone):
+                prepare()
+                if alone:
+                    self.without_pre_commit()
+                self.change(path)
+                self.refused(self.commit("edit"), path)
+                self.refused(self.commit(f"edit\n\n{TRAILER}"), path, "human approval")
+                self.accepted(self.commit("edit", approved="1"))
+
+    def test_an_unstaged_edit_that_empties_protected(self):
+        self.each_hook(self.empty_protected, self.LIVE)
+
+    def test_a_moved_conf(self):
+        self.each_hook(self.move_conf, self.LIVE)
+
+    def test_a_second_conf_in_a_subfolder(self):
+        self.each_hook(self.second_conf, self.LIVE)
+
+    def test_a_staged_second_conf_does_not_change_the_project_either(self):
+        def staged():
+            self.second_conf()
+            self.stage("agent-kit/agent-kit.conf")
+        self.each_hook(staged, self.LIVE)
+
+    def test_a_doc_path_still_needs_its_trailer_when_the_conf_is_changed(self):
+        for name, prepare in (("emptied", self.empty_protected), ("moved", self.move_conf),
+                              ("second", self.second_conf)):
+            with self.subTest(change=name):
+                prepare()
+                self.change("agent-kit/process.md")
+                self.refused(self.commit("edit"), "agent-kit/process.md")
+                self.accepted(self.commit(f"edit\n\n{TRAILER}"))
+
+    def test_the_conf_that_head_holds_is_what_a_commit_changing_it_is_judged_by(self):
+        """Trade-off of #327: a change of PROTECTED is judged by the list before it (the file is protected)."""
+        conf = self.repo / "agent-kit.conf"
+        conf.write_text(conf.read_text(encoding="utf-8") + "PROTECTED=( 'nothing' )\n", encoding="utf-8")
+        self.change("agent-kit.conf", conf.read_text(encoding="utf-8"))
+        self.refused(self.commit("edit"), "agent-kit.conf")
+        self.accepted(self.commit("edit", approved="1"))
+        self.change("Makefile")  # the later commit is judged by the new list
+        self.accepted(self.commit("edit"))
+
+    def test_deleting_the_conf_is_refused_with_both_hooks(self):  # C2
+        self.git("rm", "-q", "agent-kit.conf")
+        self.refused(self.commit(f"delete\n\n{TRAILER}"), "agent-kit.conf")
+        self.accepted(self.commit("delete", approved="1"))
+
+
+class FirstCommitTest(KitTestCase):  # #327 C3: with no HEAD the working tree is read, as before
+    def setUp(self):
+        super().setUp()
+        self.add_project(conf=CONF)
+        self.write("AGENTS.md", LINES)
+        done = self.run_cmd(["bash", "agent-kit/scripts/install-hooks.sh"])
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def first_commit(self, approved=None):
+        self.stage("AGENTS.md", "agent-kit.conf")
+        env = {} if approved is None else {"HUMAN_APPROVED": approved}
+        return self.git("commit", "-q", "-m", "first", env=env, check=False)
+
+    def test_a_first_commit_of_a_protected_file_needs_approval(self):
+        r = self.first_commit()
+        self.assertNotEqual(r.returncode, 0, r.stderr)
+        self.assertIn("AGENTS.md", r.stderr)
+        self.assertNotEqual(self.git("rev-parse", "-q", "--verify", "HEAD", check=False).returncode, 0)
+        r = self.first_commit(approved="1")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_a_first_commit_is_judged_by_the_working_tree_conf(self):
+        (self.repo / "agent-kit.conf").write_text(CONF.replace("'AGENTS.md'", "'nothing'"), encoding="utf-8")
+        self.write("README.md", LINES)
+        self.stage("README.md")
+        r = self.first_commit()
+        self.assertNotEqual(r.returncode, 0, "README.md is protected in the working tree's conf")
+        self.assertIn("README.md", r.stderr)
+        self.git("reset", "-q")
+        (self.repo / "agent-kit.conf").write_text(
+            CONF.replace("'AGENTS.md' 'CLAUDE.md' 'agent-kit.conf' '_docs/specs.md' 'agent-kit/*'", "'nothing'")
+            .replace("'Makefile' '.claude/*' 'README.md'", "'nothing'"), encoding="utf-8")
+        r = self.first_commit()
+        self.assertEqual(r.returncode, 0, r.stderr)  # not protected there; that is today's behaviour
+
+
+class HandSetGitDirTest(GuardCase):  # #327 C4: a GIT_DIR set by hand, with no work tree
+    def setUp(self):
+        super().setUp()
+        # A relative hooksPath is read from the folder git takes for the work tree, where the hooks
+        # would not run at all; the case is a machine whose path is absolute.
+        self.git("config", "core.hooksPath", str(self.repo / ".githooks"))
+
+    def git_dir_commit(self, path, message, cwd, approved=None):
+        env = {"GIT_DIR": str(self.repo / ".git")}
+        if approved is not None:
+            env["HUMAN_APPROVED"] = approved
+        # From the subfolder, git takes it for the top of the work tree, so `path` lands in the
+        # index as a path at the repository root.
+        self.write(path, LINES + "changed\n", base=cwd)
+        self.git("add", path, cwd=cwd, env=env)
+        self.before = self.sha()
+        return self.git("commit", "-q", "-m", message, cwd=cwd, env=env, check=False)
+
+    def test_a_commit_from_a_subfolder_is_refused_in_each_hook(self):
+        sub = self.repo / "notes"
+        sub.mkdir()
+        for alone in (False, True):
+            for path, message in (("AGENTS.md", "edit"), ("agent-kit/scripts/lib.sh", f"edit\n\n{TRAILER}"),
+                                  ("agent-kit/process.md", f"edit\n\n{TRAILER}")):
+                with self.subTest(commit_msg_alone=alone, path=path):
+                    if alone:
+                        self.without_pre_commit()
+                    r = self.git_dir_commit(path, message, sub)
+                    self.refused(r, "GIT_DIR")
+                    self.git("reset", "-q", "--hard")
+                    self.git("clean", "-q", "-f", "-d")
+                    sub.mkdir(exist_ok=True)
+
+    def test_the_same_commit_without_git_dir_and_in_a_linked_worktree_behave_as_before(self):
+        sub = self.repo / "agent-kit" / "team"
+        self.change("agent-kit/process.md")
+        self.before = self.sha()
+        self.accepted(self.git("commit", "-q", "-m", f"edit\n\n{TRAILER}", cwd=sub, check=False))
+        self.change("Makefile")
+        self.refused(self.commit("edit"), "Makefile")
+        self.accepted(self.commit("edit", approved="1"))
+        tree = self.work / "tree"
+        self.git("worktree", "add", "-q", "-b", "issue-12-b", str(tree))
+        for name, message, approved in (("live, no approval", "edit", None), ("live, approved", "edit", "1")):
+            with self.subTest(case=name):
+                self.write("Makefile", LINES + name + "\n", base=tree)
+                self.git("add", "Makefile", cwd=tree)
+                env = {} if approved is None else {"HUMAN_APPROVED": approved}
+                r = self.git("commit", "-q", "-m", message, cwd=tree, env=env, check=False)
+                self.assertEqual(r.returncode == 0, approved == "1", r.stderr)
+
+    def test_a_work_tree_named_by_hand_is_not_refused(self):
+        """GIT_DIR with GIT_WORK_TREE, or --git-dir with --work-tree, names the root, so the hooks find it."""
+        for name, env, options in (("GIT_WORK_TREE", {"GIT_DIR": str(self.repo / ".git"),
+                                                       "GIT_WORK_TREE": str(self.repo)}, ()),
+                                   ("options", {}, ("--git-dir=.git", "--work-tree=."))):
+            with self.subTest(case=name):
+                self.write("agent-kit/process.md", LINES + name + "\n")
+                self.git(*options, "add", "agent-kit/process.md", env=env)
+                r = self.git(*options, "commit", "-q", "-m", f"edit\n\n{TRAILER}", env=env, check=False)
+                self.assertEqual(r.returncode, 0, r.stderr)
+
+
 class InstalledHookTest(unittest.TestCase):  # C2
     def test_the_hook_and_script_are_named_and_marked(self):
         hook = (KIT / "githooks" / "commit-msg").read_text(encoding="utf-8").splitlines()
-        self.assertEqual(hook[1:3], ["# agent-kit-hooks-version: 3", "# agent-kit-hook: commit-msg"])
-        for name, version in (("pre-commit", 6), ("pre-merge-commit", 2)):
+        self.assertEqual(hook[1:3], ["# agent-kit-hooks-version: 4", "# agent-kit-hook: commit-msg"])
+        for name, version in (("pre-commit", 7), ("pre-merge-commit", 2)):
             text = (KIT / "githooks" / name).read_text(encoding="utf-8").splitlines()
             self.assertEqual(text[1], f"# agent-kit-hooks-version: {version}")
 

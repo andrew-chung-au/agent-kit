@@ -18,6 +18,48 @@ load_conf() {
   . ./agent-kit.conf
 }
 
+# load_guard_conf: load_conf for the two guard checks only, check-staged.sh and
+# check-commit-msg.sh (#327). It reads this folder's agent-kit.conf as HEAD holds it, so an
+# edit, a move or a second file in the working tree can't change what is protected. With no
+# HEAD (a first commit), or when HEAD holds no such file, it is load_conf: the working tree.
+# Sets the same variables, and CONF_SRC to the text it read, which guard_conf_readable checks.
+load_guard_conf() {
+  local prefix entry
+  if ! git rev-parse -q --verify 'HEAD^{commit}' >/dev/null 2>&1; then
+    load_conf
+    CONF_SRC="$(cat ./agent-kit.conf)"
+    return
+  fi
+  prefix="$(git rev-parse --show-prefix)" || {
+    echo "agent-kit: git can't name this folder, so the protected files are unknown." >&2
+    exit 2
+  }
+  entry="$(git --literal-pathspecs ls-tree HEAD -- "${prefix}agent-kit.conf")" || {
+    echo "agent-kit: git can't read HEAD, so the protected files are unknown." >&2
+    exit 2
+  }
+  case "${entry%% *}" in
+    100644 | 100755) ;;
+    *) load_conf; CONF_SRC="$(cat ./agent-kit.conf)"; return ;;
+  esac
+  CONF_SRC="$(git cat-file blob "HEAD:${prefix}agent-kit.conf")" || {
+    echo "agent-kit: git can't read HEAD:${prefix}agent-kit.conf, so the protected files are unknown." >&2
+    exit 2
+  }
+  KIT_DIR="_docs/agent-kit"
+  TEST_CMD="make test"
+  LINT_CMD=""
+  TYPECHECK_CMD=""
+  TEST_FILES=()
+  FORBIDDEN=()
+  ALLOWED=()
+  PROTECTED=()
+  eval "$CONF_SRC"
+}
+
+# guard_conf_readable: whether bash can read the text load_guard_conf took.
+guard_conf_readable() { bash -n <<< "$CONF_SRC" 2>/dev/null; }
+
 # matches_any PATH PATTERN... : true if PATH matches any pattern ("*" crosses "/").
 matches_any() {
   local path="$1"

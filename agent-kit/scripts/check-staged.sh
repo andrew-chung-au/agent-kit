@@ -6,10 +6,12 @@
 # check-commit-msg.sh (#258):
 #   docs    a commit: doc paths (is_doc_path) are left to that check, a live path is refused
 #   merge   a merge: every protected path is left to that check, which knows the merged commit
+# It reads agent-kit.conf as HEAD holds it (load_guard_conf in lib.sh, #327).
 # Doc: `team/software-engineer.md`, Commits
+# Doc: `blueprints.md`, Git hooks
 set -uo pipefail
 . "$(dirname "$0")/lib.sh"
-load_conf
+load_guard_conf
 
 defer="${1:-}"
 fail=0

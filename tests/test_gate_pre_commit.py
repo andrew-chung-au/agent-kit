@@ -101,6 +101,96 @@ class ProtectedTest(RootProjectCase):
         self.refused(self.try_commit(), "docs/notes.md")
 
 
+class HeadConfTest(RootProjectCase):
+    """#327 C1: the protected list and the project folders come from HEAD, not the working tree."""
+
+    def each_shape(self, prepare):
+        prepare()
+        self.write("docs/guide.md")
+        self.stage("docs/guide.md")
+        self.refused(self.try_commit(), "docs/guide.md")
+        self.accepted(self.try_commit(approved="1"))
+
+    def test_an_unstaged_edit_that_empties_protected(self):
+        def prepare():
+            conf = self.repo / "agent-kit.conf"
+            conf.write_text(conf.read_text(encoding="utf-8") + "PROTECTED=( )\n", encoding="utf-8")
+        self.each_shape(prepare)
+
+    def test_a_moved_conf(self):
+        self.each_shape(lambda: (self.repo / "agent-kit.conf").rename(self.repo / "moved.conf"))
+
+    def test_a_second_conf_in_a_subfolder(self):
+        self.each_shape(lambda: self.add_project("docs", conf='KIT_DIR="agent-kit"\nPROTECTED=( )\n'))
+
+    def test_a_second_conf_does_not_stop_the_forbidden_check_of_the_real_project(self):
+        self.add_project("docs", conf='KIT_DIR="agent-kit"\nFORBIDDEN=( )\nPROTECTED=( )\n')
+        self.write("docs/a.pem")
+        self.stage("docs/a.pem")
+        self.refused(self.try_commit(approved="1"), "docs/a.pem")
+
+    def test_a_deleted_conf_is_still_refused(self):  # C2, next to the existing deletion tests of test_gate_commit_msg.py
+        self.git("rm", "-q", "agent-kit.conf")
+        self.refused(self.try_commit(), "agent-kit.conf")
+        self.accepted(self.try_commit(approved="1"))
+
+
+class FirstCommitTest(KitTestCase):
+    """#327 C3: with no HEAD the working tree's agent-kit.conf is read, as before."""
+
+    def setUp(self):
+        super().setUp()
+        self.add_project()
+        self.install_precommit()
+        self.write("docs/guide.md")
+
+    def test_a_first_commit_of_a_protected_file_needs_approval(self):
+        self.stage("docs/guide.md")
+        r = self.try_commit()
+        self.assertNotEqual(r.returncode, 0, r.stderr)
+        self.assertIn("docs/guide.md", r.stderr)
+        self.assertEqual(self.try_commit(approved="1").returncode, 0)
+
+    def test_a_first_commit_is_judged_by_the_working_tree_conf(self):
+        (self.repo / "agent-kit.conf").write_text('KIT_DIR="agent-kit"\nPROTECTED=( )\n', encoding="utf-8")
+        self.stage("docs/guide.md")
+        r = self.try_commit()
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+
+class HandSetGitDirTest(RootProjectCase):
+    """#327 C4: a GIT_DIR set by hand with no work tree is refused; git's own export is not."""
+
+    def test_a_commit_from_a_subfolder_is_refused(self):
+        sub = self.repo / "notes"
+        sub.mkdir()
+        self.write("docs/guide.md", base=sub)
+        env = {"GIT_DIR": str(self.repo / ".git")}
+        self.git("add", "docs/guide.md", cwd=sub, env=env)
+        before = self.git("rev-parse", "HEAD").stdout
+        r = self.git("commit", "-q", "-m", "change", cwd=sub, env=env, check=False)
+        self.refused(r, "GIT_DIR")
+        self.assertEqual(self.git("rev-parse", "HEAD").stdout, before, "a refused commit moved HEAD")
+
+    def test_the_same_commit_without_git_dir_a_work_tree_and_a_linked_worktree(self):
+        self.write("docs/guide.md")
+        self.stage("docs/guide.md")
+        self.refused(self.try_commit(), "docs/guide.md")
+        self.accepted(self.try_commit(approved="1"))
+        tree = self.work / "tree"
+        self.git("worktree", "add", "-q", "-b", "other", str(tree))
+        self.write("docs/guide.md", "changed\n", base=tree)
+        self.git("add", "docs/guide.md", cwd=tree)
+        r = self.git("commit", "-q", "-m", "change", cwd=tree, check=False)
+        self.refused(r, "docs/guide.md")
+        r = self.git("commit", "-q", "-m", "change", cwd=tree, env={"HUMAN_APPROVED": "1"}, check=False)
+        self.accepted(r)
+        self.write("docs/guide.md", "again\n")
+        self.stage("docs/guide.md")
+        env = {"GIT_DIR": str(self.repo / ".git"), "GIT_WORK_TREE": str(self.repo)}
+        self.accepted(self.git("commit", "-q", "-m", "change", env={**env, "HUMAN_APPROVED": "1"}, check=False))
+
+
 class RepoRootProtectionTest(RootProjectCase):
     def test_each_root_path_is_refused_without_approval_and_accepted_with_it(self):
         for name in ROOT_PROTECTED:

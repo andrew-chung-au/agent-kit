@@ -3,7 +3,7 @@
 The dispatcher must read the staged list NUL-delimited (-z): git quotes a name
 with a double quote or a backslash even with core.quotePath=false, so a quoted
 path inside a subfolder project was not assigned to that project and the
-project's checks never ran. Also pins hook version 6 and the upgrade from 4.
+project's checks never ran. Also pins hook version 7 and the upgrade from 4.
 """
 from __future__ import annotations
 
@@ -67,22 +67,22 @@ class PreCommitNamesTest(KitTestCase):
 
 
 class HookVersionTest(KitTestCase):
-    def test_hook_header_is_version_6(self):  # 5 and 6 since #258 (the commit-msg hook)
+    def test_hook_header_is_version_7(self):  # 5 and 6 since #258 (the commit-msg hook), 7 since #327
         header = HOOK.read_text(encoding="utf-8").splitlines()[1]
-        self.assertEqual(header, "# agent-kit-hooks-version: 6")
+        self.assertEqual(header, "# agent-kit-hooks-version: 7")
 
-    def test_install_hooks_upgrades_a_version_4_hook_to_6(self):
+    def test_install_hooks_upgrades_a_version_4_hook_to_7(self):
         self.add_project()
         self.commit_all()
         installed = self.repo / ".githooks"
         installed.mkdir()
         v4 = HOOK.read_text(encoding="utf-8").replace(
-            "# agent-kit-hooks-version: 6", "# agent-kit-hooks-version: 4", 1)
+            "# agent-kit-hooks-version: 7", "# agent-kit-hooks-version: 4", 1)
         self.assertIn("version: 4", v4)
         (installed / "pre-commit").write_text(v4, encoding="utf-8")
         r = self.run_cmd(["bash", "agent-kit/scripts/install-hooks.sh"])
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("updated .githooks/pre-commit to version 6", r.stdout)
+        self.assertIn("updated .githooks/pre-commit to version 7", r.stdout)
         self.assertEqual((installed / "pre-commit").read_bytes(), HOOK.read_bytes())
 
 
