@@ -3,10 +3,10 @@
 Research report for issue #317. It changes no kit file and files no issue. The rule for choosing the next issue is #316 (closed): `_docs/records/2026-12-29T2200Z-measure-next-issue-choice.md`. This report uses its trace and its area labels and does not repeat them.
 
 - **Question:** Which judgement calls of the agents are worth recording, what do today's records already hold and how reliably can a script read them, which way of recording the rest costs least, and what would the measures have shown about the guard run of December 2026?
-- **Command and commit:** read at HEAD 4445f47 (branch `claude/funny-turing-6jki2a`). `make issue-dump N=317`, `make decisions` (prints `none`: no open point), `git log`, `gh api` GET reads of 36 issues (issue, comments, label events), and five scripts in `.scratch/`, one per analysis task: `analyze-317-fetch.py` (GitHub data into `.scratch/data-317/`), `analyze-317-records.py` (C2, output `.scratch/records-317.txt`), `analyze-317-measures.py` (C5, output `.scratch/measures-317.txt`), `analyze-317-example.py` (C6, output `.scratch/example-317.txt`), `analyze-317-sizes.py` (C3, output `.scratch/sizes-317.txt`). `.scratch/` is git-ignored, so the scripts and outputs are not in the commit; see Caveats.
+- **Command and commit:** read at HEAD 4445f47 (branch `claude/funny-turing-6jki2a`). `make issue-dump N=317`, `make decisions` (prints `none`: no open point), `git log`, `gh api` GET reads of 36 issues (issue, comments, label events), and five scripts in `.scratch/`, one per analysis task: `analyze-317-fetch.py` (GitHub data into `.scratch/data-317/`), `analyze-317-records.py` (C2, output `.scratch/records-317.txt`), `analyze-317-measures.py` (C5, output `.scratch/measures-317.txt`), `analyze-317-example.py` (C6, output `.scratch/example-317.txt`), `analyze-317-sizes.py` (C3, output `.scratch/sizes-317.txt`). `.scratch/` is git-ignored, so the scripts are kept in this report's Appendix (code and run order) and the outputs are not kept; the numbers are reproduced by running the Appendix.
 - **Baseline:** The records as they are today: the decision ledgers, the findings logs, the reflection files, the session summaries and the GitHub comments of closed issues. The baseline for the measures is what these hold.
 - **Result:** Parts 1 to 8 below, one per criterion C1 to C8. Recommendation in Part 8: build a read-only `make` target on today's records first, then add four lines to the Claim and Close comments; the human has not chosen yet.
-- **Caveats:** No token counts are recorded anywhere, so sizes are characters. The 36 fetched issues are the 28 with a decision ledger plus the 22 closes of the #316 report (14 are in both). The areas (`guard`, `docs`, ...) are the #316 report's reading of titles, not a record. "Closed" is GitHub's `closed_at`. `not recorded` means no file, comment or summary gives the fact. The scripts are in `.scratch/`; the Files line of #317 allows only this report and its index row, so keeping the scripts in the repository needs the human's decision (Part 8). Reflection files, findings and ledgers are written by the same agents whose calls they describe (Part 7).
+- **Caveats:** No token counts are recorded anywhere, so sizes are characters. The 36 fetched issues are the 28 with a decision ledger plus the 22 closes of the #316 report (14 are in both). The areas (`guard`, `docs`, ...) are the #316 report's reading of titles, not a record. "Closed" is GitHub's `closed_at`. `not recorded` means no file, comment or summary gives the fact. The scripts are in the Appendix of this report (the Files line of #317 allows only this report and its index row); the GitHub data they read is fetched again by the first one, so a re-run on a later day sees later comments and closes. Reflection files, findings and ledgers are written by the same agents whose calls they describe (Part 7).
 
 Sources: decision ledgers `_docs/records/decisions/*.jsonl` (28 files, 150 lines, 75 points); findings logs `_docs/records/findings/*.json` (42 files, 207 entries); reflections `_docs/records/reflections/*.md` (43 files, 244 sections); session summaries `_session-summaries/` (99 files); GitHub REST (`gh api`) for comments and `labeled` events; `git log` (943 commits, 160 merge commits, to 2026-12-30).
 
@@ -175,7 +175,683 @@ Cost: step 1, one issue like #294; step 2, one Standard issue on protected kit d
 
 1. A read-only `make judgement` target on today's records (O1/step 1): ledgers, findings logs, Engineer and QA comments, Claim times, a path-based area marked as a guess. Its criteria would include a trial on the past closes, as Part 5.
 2. The Claim and Close layout additions of Part 4 and the target reading them (step 2), if chosen.
-3. Optionally, a place in the repository for the analysis scripts of this report, if the human wants them kept (they are git-ignored in `.scratch/`; the Files line of #317 does not allow them).
+3. Nothing to file for the analysis scripts of this report: their code is kept in the Appendix below, with the commands that run them. A later issue that wants them as files in the repository would copy them from there.
 4. Nothing else is needed: #209 (issue grades), #207 (`make status`) and #316 already exist.
 
 The human's recorded choice: not yet; the issue stays open for it.
+
+## Appendix: the scripts
+
+These are the scripts that produced the counts above, copied unchanged from `.scratch/` at the time of the report. They use only the Python 3 standard library, `git` and read-only `gh api` GET calls. To re-run, save each block as the file named above it in `.scratch/` of a clone of the repository at commit 4445f47 or later (a later commit changes the counts), then run from the repository root, in this order:
+
+1. `python3 -B .scratch/analyze-317-fetch.py` (writes `.scratch/data-317/<n>.json`; needs `gh` authenticated; the Claim, QA and close facts come from these files)
+2. `python3 -B .scratch/analyze-317-records.py > .scratch/records-317.txt` (Part 2)
+3. `python3 -B .scratch/analyze-317-sizes.py > .scratch/sizes-317.txt` (Part 3 sizes)
+4. `python3 -B .scratch/analyze-317-measures.py > .scratch/measures-317.txt` (Part 5)
+5. `python3 -B .scratch/analyze-317-example.py > .scratch/example-317.txt` (Part 6)
+6. `python3 -B .scratch/check-refl-317.py` (lists the reflection sections that have the `### <role>, <time>` heading but lack the three labels; it does not list headings of any other shape)
+
+The parsing rules are in the code. The main ones: a Claim is a comment starting `Orchestrator: Claim`; a QA verdict is a comment starting `QA: PASS` or `QA: FAIL`; a finding block runs from an `Id:` line to its `How found:` line, with the eleven labels each at the start of a line; a reflection section is a `### <word>, <time>` heading and everything to the next `### `; a ledger point is an `open` line, answered when an `answer` line has the same id, and it took the recommendation when the answer is `approve`, or every `q=option` pair equals that question's `recommended`.
+
+### `analyze-317-fetch.py`
+
+```python
+#!/usr/bin/env python3
+"""#317 analysis task 1: fetch GitHub data (issue, comments, label events) for the
+issues the analyses use, into .scratch/data-317/<n>.json. Read-only (gh api GET).
+Sources: gh api repos/<repo>/issues/<n>, .../comments, .../events."""
+import glob
+import json
+import os
+import re
+import subprocess
+
+REPO = "andrew-chung-au/agent-kit"
+OUT = ".scratch/data-317"
+CLOSES = [192, 289, 298, 219, 294, 288, 300, 280, 226, 283, 311, 273, 310, 286,
+          141, 242, 321, 187, 258, 325, 3, 269]  # the 22 closes of the #316 report, Part 1
+
+
+def gh(path):
+    r = subprocess.run(["gh", "api", path, "--paginate"], capture_output=True, text=True)
+    if r.returncode != 0:
+        return None
+    # --paginate on a list prints concatenated JSON arrays
+    text = r.stdout.strip()
+    dec = json.JSONDecoder()
+    pos, items = 0, []
+    while pos < len(text):
+        obj, end = dec.raw_decode(text, pos)
+        items.extend(obj if isinstance(obj, list) else [obj])
+        pos = end
+        while pos < len(text) and text[pos] in " \n":
+            pos += 1
+    return items
+
+
+def main():
+    os.makedirs(OUT, exist_ok=True)
+    nums = set(CLOSES)
+    for p in glob.glob("_docs/records/decisions/*.jsonl"):
+        nums.add(int(os.path.basename(p).split(".")[0]))
+    for n in sorted(nums):
+        issue = gh("repos/%s/issues/%d" % (REPO, n))
+        comments = gh("repos/%s/issues/%d/comments" % (REPO, n))
+        events = gh("repos/%s/issues/%d/events" % (REPO, n))
+        if not issue or comments is None or events is None:
+            print("#%d: fetch failed" % n)
+            continue
+        i = issue[0]
+        data = {
+            "number": n, "title": i["title"], "state": i["state"],
+            "created_at": i["created_at"], "closed_at": i["closed_at"],
+            "author": i["user"]["login"], "pull_request": "pull_request" in i,
+            "comments": [{"id": c["id"], "at": c["created_at"], "author": c["user"]["login"],
+                          "body": c["body"]} for c in comments],
+            "labeled": [{"at": e["created_at"], "label": e["label"]["name"]}
+                        for e in events if e["event"] == "labeled"],
+        }
+        with open("%s/%d.json" % (OUT, n), "w") as f:
+            json.dump(data, f)
+        print("#%d: %d comments, %d label events, %s" % (n, len(data["comments"]), len(data["labeled"]), i["state"]))
+
+
+if __name__ == "__main__":
+    main()
+```
+
+### `analyze-317-records.py`
+
+```python
+#!/usr/bin/env python3
+"""#317 analysis task 2 (C2): what today's records hold for each judgement type, and how
+reliably a script reads them. Trial issues: eight closed issues. Also a parse of every
+record file. Reads _docs/records/, _session-summaries/, git log and .scratch/data-317/
+(from analyze-317-fetch.py). Prints to stdout; run as
+  python3 -B .scratch/analyze-317-records.py > .scratch/records-317.txt"""
+import glob
+import json
+import os
+import re
+import subprocess
+
+TRIAL = [258, 264, 273, 283, 287, 289, 294, 310]
+FIELDS = ["Id", "Impact", "Effort", "Scope", "Criterion", "Category", "Group", "Related",
+          "Recommendation", "What", "How found"]
+
+
+def load(n):
+    with open(".scratch/data-317/%d.json" % n) as f:
+        return json.load(f)
+
+
+def git(*args):
+    return subprocess.run(["git"] + list(args), capture_output=True, text=True).stdout
+
+
+def ledger(n):
+    path = "_docs/records/decisions/%d.jsonl" % n
+    if not os.path.exists(path):
+        return None, 0
+    rows, bad = [], 0
+    for line in open(path):
+        try:
+            rows.append(json.loads(line))
+        except ValueError:
+            bad += 1
+    return rows, bad
+
+
+def qa_findings(comments):
+    """Finding blocks of owner QA comments: lines 'Label: value' from Id to How found."""
+    out = []
+    for c in comments:
+        first = c["body"].split("\n", 1)[0]
+        if not first.startswith("QA:"):
+            continue
+        cur = None
+        for line in c["body"].split("\n"):
+            m = re.match(r"^(Id|Impact|Effort|Scope|Criterion|Category|Group|Related|Recommendation|What|How found): (.*)$", line)
+            if m:
+                if m.group(1) == "Id":
+                    cur = {}
+                    out.append((c["id"], cur))
+                if cur is not None:
+                    cur[m.group(1)] = m.group(2)
+        # a block must have all eleven labels to count as readable
+    return out
+
+
+def main():
+    print("== Trial on %d closed issues: %s" % (len(TRIAL), ", ".join("#%d" % n for n in TRIAL)))
+    print()
+    hdr = ["issue", "claim", "claim has why-next", "pm tier", "claim tier", "ledger pts", "stop/cont",
+           "rec taken", "trailer commits", "qa comments", "qa blocks full", "findings file", "reflections", "summary"]
+    print("\t".join(hdr))
+    for n in TRIAL:
+        d = load(n)
+        cs = d["comments"]
+        firsts = [c["body"].split("\n", 1)[0] for c in cs]
+        claims = [c for c in cs if c["body"].startswith("Orchestrator: Claim")]
+        why = sum(1 for c in claims if re.search(r"(?m)^(Why|Reason|Next because|Chosen because)", c["body"]))
+        pm_tier = [re.search(r"(?m)^Proposed tier: (\w+)", c["body"]).group(1) for c in cs
+                   if c["body"].startswith("PM:") and re.search(r"(?m)^Proposed tier: (\w+)", c["body"])]
+        cl_tier = [re.search(r"Effective tier: (\w+)", c["body"]).group(1) for c in claims
+                   if re.search(r"Effective tier: (\w+)", c["body"])]
+        rows, bad = ledger(n)
+        opens = [r for r in (rows or []) if r.get("event") == "open"]
+        answers = {r["id"]: r for r in (rows or []) if r.get("event") == "answer"}
+        stop = sum(1 for r in opens if r["mode"] == "stop")
+        taken = 0
+        answered = 0
+        for o in opens:
+            a = answers.get(o["id"])
+            if not a:
+                continue
+            answered += 1
+            if a["answer"] == "approve":
+                taken += 1
+            else:
+                pairs = dict(p.strip().split("=") for p in a["answer"].split(","))
+                if all(pairs.get(q["q"]) == q["recommended"] for q in o["questions"]):
+                    taken += 1
+        trailer = len([l for l in git("log", "--format=%h", "--grep=Decision: D-%d-" % n).split("\n") if l])
+        qa = [c for c in cs if c["body"].startswith("QA:")]
+        blocks = qa_findings(cs)
+        full = sum(1 for _, b in blocks if all(f in b for f in FIELDS))
+        ff = "_docs/records/findings/%d.json" % n
+        nf = len(json.load(open(ff))["findings"]) if os.path.exists(ff) else 0
+        rf = "_docs/records/reflections/%d.md" % n
+        nr = len(re.findall(r"(?m)^### ", open(rf).read())) if os.path.exists(rf) else 0
+        summ = glob.glob("_session-summaries/*issue-%03d-*" % n)
+        print("\t".join(str(x) for x in [
+            "#%d" % n, len(claims), "%d of %d" % (why, len(claims)),
+            ",".join(pm_tier) or "none", ",".join(cl_tier) or "none",
+            len(opens), "%d/%d" % (stop, len(opens) - stop),
+            "%d of %d answered" % (taken, answered), trailer, len(qa),
+            "%d of %d" % (full, len(blocks)), nf if os.path.exists(ff) else "no file",
+            nr if os.path.exists(rf) else "no file", len(summ)]))
+    print()
+
+    print("== Reliability: every record file parsed with a strict reader")
+    # ledgers
+    files = sorted(glob.glob("_docs/records/decisions/*.jsonl"))
+    lines = bad = 0
+    keys = {"event", "id", "at"}
+    missing_key = 0
+    for p in files:
+        for l in open(p):
+            lines += 1
+            try:
+                o = json.loads(l)
+                if not keys <= set(o):
+                    missing_key += 1
+            except ValueError:
+                bad += 1
+    print("decision ledgers: %d files, %d lines, %d unreadable, %d lacking event/id/at" % (len(files), lines, bad, missing_key))
+    opens = answered = 0
+    kinds = {}
+    for p in files:
+        rows = [json.loads(l) for l in open(p)]
+        ans = {r["id"] for r in rows if r["event"] == "answer"}
+        for r in rows:
+            if r["event"] == "open":
+                opens += 1
+                kinds[r["kind"]] = kinds.get(r["kind"], 0) + 1
+                answered += r["id"] in ans
+    print("  points opened %d, answered %d, kinds %s" % (opens, answered, json.dumps(kinds, sort_keys=True)))
+    # findings
+    ff = sorted(glob.glob("_docs/records/findings/*.json"))
+    nf = bad = 0
+    for p in ff:
+        try:
+            nf += len(json.load(open(p))["findings"])
+        except Exception:
+            bad += 1
+    print("findings logs: %d files, %d entries, %d files unreadable" % (len(ff), nf, bad))
+    # reflections
+    rf = sorted(glob.glob("_docs/records/reflections/*.md"))
+    sec = ok = 0
+    for p in rf:
+        text = open(p).read()
+        for m in re.finditer(r"(?ms)^### (\w+), (\S+)\n(.*?)(?=^### |\Z)", text):
+            sec += 1
+            body = m.group(3)
+            if re.search(r"(?m)^Slowed: ", body) and re.search(r"(?m)^Nearly: ", body) and re.search(r"(?m)^Change: ", body) or "Nothing to report." in body:
+                ok += 1
+    print("reflections: %d files, %d sections, %d with Slowed/Nearly/Change or Nothing to report" % (len(rf), sec, ok))
+    # session summaries
+    ss = sorted(glob.glob("_session-summaries/*.md"))
+    have = {"Decisions made by the human": 0, "Follow-ups for the next session": 0, "Launch usage": 0}
+    for p in ss:
+        t = open(p).read()
+        for h in have:
+            have[h] += ("## " + h) in t
+    print("session summaries: %d files; sections present: %s" % (len(ss), json.dumps(have)))
+    sub = [p for p in ss if "issue-" in os.path.basename(p)]
+    print("  of which issue summaries: %d" % len(sub))
+    # GitHub comments over the whole fetched set
+    allc = {}
+    for p in glob.glob(".scratch/data-317/*.json"):
+        d = json.load(open(p))
+        for c in d["comments"]:
+            k = re.match(r"^(PM|Engineer|QA|Orchestrator): ?(\w+)?", c["body"])
+            key = (k.group(1) + (" " + k.group(2) if k.group(1) == "Orchestrator" and k.group(2) else "")) if k else "other"
+            allc[key] = allc.get(key, 0) + 1
+    print("comments by role prefix over %d fetched issues: %s" % (len(glob.glob(".scratch/data-317/*.json")), json.dumps(allc, sort_keys=True)))
+    # PM proposed tier readable
+    pm = pm_ok = 0
+    for p in glob.glob(".scratch/data-317/*.json"):
+        for c in json.load(open(p))["comments"]:
+            if c["body"].startswith("PM:"):
+                pm += 1
+                pm_ok += bool(re.search(r"(?m)^Proposed tier: (light|standard|heavy)", c["body"], re.I))
+    print("PM comments %d, of which with a readable 'Proposed tier:' line %d" % (pm, pm_ok))
+    cl = cl_eff = cl_branch = 0
+    for p in glob.glob(".scratch/data-317/*.json"):
+        for c in json.load(open(p))["comments"]:
+            if c["body"].startswith("Orchestrator: Claim"):
+                cl += 1
+                cl_eff += "Effective tier:" in c["body"]
+                cl_branch += "Branch:" in c["body"]
+    print("Claim comments %d, with 'Effective tier:' %d, with 'Branch:' %d" % (cl, cl_eff, cl_branch))
+    sw = sorted(glob.glob("_docs/records/*measure-pm-sweep*"))
+    print("sweep entries:", [os.path.basename(s)[:16] for s in sw])
+    ec = ed = 0
+    for p in glob.glob(".scratch/data-317/*.json"):
+        for c in json.load(open(p))["comments"]:
+            if c["body"].startswith("Engineer:"):
+                ec += 1
+                ed += bool(re.search(r"(?m)^(- )?(\[.\] )?C\d+[.:] ?(done|not done|not checked|challenged)", c["body"]))
+    print("Engineer comments %d, with at least one machine-readable 'C<n>: done|not done|...' line %d" % (ec, ed))
+    # recorded opinions of grade changes: Engineer 'done' vs QA 'FAIL'
+    print()
+    print("== Counts of items the proposal would need and no record holds today")
+    chat = sum(1 for p in ss for _ in re.finditer(r"(?i)the human (asked|said|corrected)", open(p).read()))
+    print("session-summary sentences matching 'the human asked/said/corrected' (free text, count only): %d" % chat)
+
+
+if __name__ == "__main__":
+    main()
+```
+
+### `analyze-317-sizes.py`
+
+```python
+#!/usr/bin/env python3
+"""#317 analysis task 5 (C3): sizes and conflict history that the option comparison uses.
+Sizes are characters (tokens are not recorded anywhere). Reads files, git log and
+.scratch/data-317/. Run as: python3 -B .scratch/analyze-317-sizes.py > .scratch/sizes-317.txt"""
+import glob
+import json
+import os
+import subprocess
+
+
+def git(*a):
+    return subprocess.run(["git"] + list(a), capture_output=True, text=True).stdout
+
+
+def size(pattern):
+    fs = glob.glob(pattern)
+    return len(fs), sum(len(open(f, encoding="utf-8").read()) for f in fs)
+
+
+def main():
+    for label, pat in (("decision ledgers", "_docs/records/decisions/*.jsonl"),
+                       ("findings logs", "_docs/records/findings/*.json"),
+                       ("reflections", "_docs/records/reflections/*.md"),
+                       ("session summaries", "_session-summaries/*.md")):
+        n, ch = size(pat)
+        print("%s: %d files, %d characters, %d per file" % (label, n, ch, ch // max(n, 1)))
+    comments = 0
+    chars = 0
+    for p in glob.glob(".scratch/data-317/*.json"):
+        for c in json.load(open(p))["comments"]:
+            comments += 1
+            chars += len(c["body"])
+    print("issue comments of the %d fetched issues: %d comments, %d characters" % (len(glob.glob(".scratch/data-317/*.json")), comments, chars))
+    ledger_lines = sum(len(open(f).readlines()) for f in glob.glob("_docs/records/decisions/*.jsonl"))
+    print("ledger lines: %d (150 expected from wc)" % ledger_lines)
+    print()
+    print("== git history of the record folders")
+    for path in ("_docs/records/decisions", "_docs/records/findings", "_docs/records/reflections", "_session-summaries"):
+        n = len([l for l in git("log", "--format=%h", "--", path).split("\n") if l])
+        print("commits touching %s: %d" % (path, n))
+    total = len([l for l in git("log", "--format=%h").split("\n") if l])
+    merges = len([l for l in git("log", "--merges", "--format=%h").split("\n") if l])
+    conflicts = len([l for l in git("log", "--merges", "--format=%h", "--grep=^# Conflicts:\\|^Conflicts:").split("\n") if l])
+    print("commits %d, merge commits %d, merge commits whose message lists Conflicts: %d" % (total, merges, conflicts))
+    # files changed by more than one issue branch is not recorded; count the append-only files with a delete or edit
+    edited = 0
+    for path in glob.glob("_docs/records/decisions/*.jsonl") + glob.glob("_docs/records/reflections/*.md"):
+        # a commit that removes lines from the file means it was edited, not appended
+        out = git("log", "--format=", "--numstat", "--", path)
+        for line in out.split("\n"):
+            parts = line.split("\t")
+            if len(parts) == 3 and parts[1] not in ("0", "-"):
+                edited += 1
+                break
+    print("ledger and reflection files that some commit edited (removed lines), not only appended: %d" % edited)
+    print()
+    print("== files a database would need")
+    conf = open("agent-kit.conf").read()
+    print("agent-kit.conf FORBIDDEN lists *.db, *.sqlite, *.sqlite3:", all(x in conf for x in ("'*.db'", "'*.sqlite'", "'*.sqlite3'")))
+    print("sqlite3 module in this Python:", end=" ")
+    try:
+        import sqlite3
+        print("yes, version", sqlite3.sqlite_version)
+    except ImportError:
+        print("no")
+
+
+if __name__ == "__main__":
+    main()
+```
+
+### `analyze-317-measures.py`
+
+```python
+#!/usr/bin/env python3
+"""#317 analysis task 3 (C5): the candidate measures worked out on real past data.
+Reads _docs/records/decisions/*.jsonl, .scratch/data-317/*.json (analyze-317-fetch.py) and
+the trace table of _docs/records/2026-12-29T2200Z-measure-next-issue-choice.md (areas).
+  python3 -B .scratch/analyze-317-measures.py > .scratch/measures-317.txt"""
+import glob
+import json
+import os
+import re
+import statistics
+
+REPORT316 = "_docs/records/2026-12-29T2200Z-measure-next-issue-choice.md"
+
+
+def issues():
+    out = {}
+    for p in glob.glob(".scratch/data-317/*.json"):
+        d = json.load(open(p))
+        out[d["number"]] = d
+    return out
+
+
+def m1():
+    print("== M1: how often the human took the recommended option (ledgers)")
+    tot = taken = 0
+    by_kind, by_mode = {}, {}
+    differ = []
+    for p in sorted(glob.glob("_docs/records/decisions/*.jsonl")):
+        rows = [json.loads(l) for l in open(p)]
+        ans = {r["id"]: r for r in rows if r["event"] == "answer"}
+        for o in rows:
+            if o["event"] != "open":
+                continue
+            a = ans.get(o["id"])
+            if not a:
+                continue
+            if a["answer"] == "approve":
+                same = True
+            elif a["answer"] == "reject":
+                same = False
+            else:
+                pairs = dict(x.strip().split("=") for x in a["answer"].split(","))
+                same = all(pairs.get(q["q"]) == q["recommended"] for q in o["questions"])
+            tot += 1
+            taken += same
+            for key, d in ((o["kind"], by_kind), (o["mode"], by_mode)):
+                t, s = d.get(key, (0, 0))
+                d[key] = (t + 1, s + same)
+            if not same:
+                differ.append((o["id"], o["kind"], o["mode"], a["answer"],
+                               ",".join(q["q"] + "=" + q["recommended"] for q in o["questions"])))
+    print("points answered: %d; answer equals the recommendation on every question: %d (%.0f%%)" % (tot, taken, 100.0 * taken / tot))
+    print("by mode (answered, same):", json.dumps(by_mode, sort_keys=True))
+    print("by kind (answered, same):", json.dumps(by_kind, sort_keys=True))
+    print("points where the human answered differently (id, kind, mode, answer, recommended):")
+    for r in differ:
+        print("  ", r)
+    print("Not recorded: whether a question the agent did NOT ask would have changed the work; time from open to answer is in the ledger (at fields).")
+    print()
+
+
+def m2():
+    print("== M2: how often the human corrected a suggestion")
+    print("not measurable today: suggestions about what comes next and the human's chat corrections are in no record.")
+    ss = glob.glob("_session-summaries/*.md")
+    pat = re.compile(r"(?i)\b(the human (asked|said|corrected|had to ask)|the human's correction)\b")
+    n = 0
+    files = 0
+    for p in ss:
+        c = len(pat.findall(open(p).read()))
+        n += c
+        files += bool(c)
+    print("free-text only (a count of phrases, not a measure): %d phrases in %d of %d session summaries" % (n, files, len(ss)))
+    print()
+
+
+def verdicts(d):
+    out = []
+    for c in d["comments"]:
+        m = re.match(r"^QA: (PASS|FAIL)", c["body"])
+        if m:
+            out.append((c["at"], m.group(1), c))
+    return out
+
+
+def m3(iss):
+    print("== M3: how often a grade changed later")
+    # (a) finding impact for one id across QA comments
+    ids = changed = 0
+    ex = []
+    for n, d in sorted(iss.items()):
+        seen = {}
+        for c in d["comments"]:
+            if not c["body"].startswith("QA:"):
+                continue
+            cur = None
+            for line in c["body"].split("\n"):
+                m = re.match(r"^Id: (F-\d+-\d+)$", line)
+                if m:
+                    cur = m.group(1)
+                    continue
+                m = re.match(r"^Impact: ([LMC])$", line)
+                if m and cur:
+                    seen.setdefault(cur, []).append(m.group(1))
+                    cur = None
+        for fid, vals in seen.items():
+            if len(vals) > 1:
+                ids += 1
+                if len(set(vals)) > 1:
+                    changed += 1
+                    ex.append((fid, "".join(vals)))
+    print("(a) findings repeated in more than one QA comment: %d; impact differs between comments: %d %s" % (ids, changed, ex))
+    # (b) PM proposed tier: first vs last, and claim effective tier
+    tiers = pmchg = pmn = 0
+    both = diff = 0
+    for n, d in sorted(iss.items()):
+        pm = [re.search(r"(?mi)^Proposed tier: (light|standard|heavy)", c["body"]).group(1).lower()
+              for c in d["comments"] if c["body"].startswith("PM:") and re.search(r"(?mi)^Proposed tier: (light|standard|heavy)", c["body"])]
+        eff = [re.search(r"Effective tier: (\w+)", c["body"]).group(1).lower() for c in d["comments"]
+               if c["body"].startswith("Orchestrator: Claim") and re.search(r"Effective tier: (\w+)", c["body"])]
+        if pm:
+            pmn += 1
+            pmchg += len(set(pm)) > 1
+        if pm and eff:
+            both += 1
+            diff += pm[-1] != eff[-1]
+    print("(b) issues with a PM 'Proposed tier:' line: %d; tier differs between PM comments: %d" % (pmn, pmchg))
+    print("    issues with both a PM tier and a Claim 'Effective tier:': %d; they differ: %d" % (both, diff))
+    # (c) rulings
+    rl = sum(1 for d in iss.values() for c in d["comments"] if c["body"].startswith("Orchestrator: Ruling"))
+    print("(c) 'Orchestrator: Ruling' comments (the human's rulings on findings and settings): %d" % rl)
+    print("Not recorded: the grade an issue was given when filed (no open issue has a readable grade; #209 is open); a grade of effort after the work (no record holds it).")
+    print()
+
+
+def m4(iss):
+    print("== M4: fix rounds per issue (GitHub comments of closed issues)")
+    rows = []
+    for n, d in sorted(iss.items()):
+        if d["state"] != "closed" or d["pull_request"]:
+            continue
+        qa = verdicts(d)
+        if not qa:
+            continue
+        fix = sum(1 for c in d["comments"] if re.match(r"^Engineer: .*fix round", c["body"].split("\n", 1)[0]))
+        fails = sum(1 for _, v, _ in qa if v == "FAIL")
+        rows.append((n, len(qa), fails, fix, qa[0][1]))
+    print("closed issues with at least one QA verdict: %d" % len(rows))
+    fx = [r[3] for r in rows]
+    fl = [r[2] for r in rows]
+    print("fix-round comments per issue: median %s, max %d, issues with 0: %d, with 3 or more: %d" % (
+        statistics.median(fx), max(fx), sum(1 for x in fx if x == 0), sum(1 for x in fx if x >= 3)))
+    print("QA FAIL verdicts per issue: median %s, max %d" % (statistics.median(fl), max(fl)))
+    first_fail = sum(1 for r in rows if r[4] == "FAIL")
+    print("first QA verdict was FAIL: %d of %d (%.0f%%)" % (first_fail, len(rows), 100.0 * first_fail / len(rows)))
+    print("rows (issue, qa verdicts, FAIL, fix rounds, first verdict):")
+    for r in rows:
+        print("  #%d %d %d %d %s" % r)
+    print()
+
+
+def areas(iss):
+    text = open(REPORT316).read()
+    rows = {}
+    for line in text.split("\n"):
+        m = re.match(r"^\| #(\d+) \| ([^|]*) \| ([^|]*) \| ([^|]*) \|", line)
+        if m and m.group(4).strip() in ("guard", "docs", "workflow", "environment", "robustness", "research or review"):
+            rows[int(m.group(1))] = m.group(4).strip()
+    return rows
+
+
+def m5(iss):
+    print("== M5: share of recent issues in one area (areas from the table of Part 1 in the #316 report; close times from GitHub closed_at)")
+    ar = areas(iss)
+    seq = sorted((iss[n]["closed_at"], n) for n in ar if n in iss and iss[n]["closed_at"])
+    print("closes with an area: %d (%s to %s)" % (len(seq), seq[0][0][:10], seq[-1][0][:10]))
+    counts = {}
+    for _, n in seq:
+        counts[ar[n]] = counts.get(ar[n], 0) + 1
+    print("areas over all:", json.dumps(counts, sort_keys=True))
+    print("window 5, flagged when one area holds 3 or more of the last 5 closes (close, area of the close, count of the top area):")
+    first = None
+    for i in range(len(seq)):
+        win = [ar[n] for _, n in seq[max(0, i - 4):i + 1]]
+        top = max(set(win), key=win.count)
+        if win.count(top) >= 3:
+            print("  after #%d (%s): %s %d of %d" % (seq[i][1], seq[i][0][:16], top, win.count(top), len(win)))
+            if top == "guard" and first is None:
+                first = (seq[i][1], seq[i][0])
+    print("first close where guard held 3 of the last 5:", first)
+    print("Caveat: the area is the #316 report author's reading of titles; no record holds it.")
+    print()
+
+
+if __name__ == "__main__":
+    iss = issues()
+    m1()
+    m2()
+    m3(iss)
+    m4(iss)
+    m5(iss)
+```
+
+### `analyze-317-example.py`
+
+```python
+#!/usr/bin/env python3
+"""#317 analysis task 4 (C6): the case in the issue's Why (the guard run of December 2026),
+worked through. Two questions: (1) could a script have derived each close's area from git
+alone (paths of the commits that name the issue), and does it agree with the area the #316
+report read from titles; (2) when would a window-share check have first spoken, on Claim
+times (what was started) and on close times (what finished).
+Reads git log, .scratch/data-317/*.json and the #316 report's trace table.
+  python3 -B .scratch/analyze-317-example.py > .scratch/example-317.txt"""
+import json
+import re
+import subprocess
+
+REPORT316 = "_docs/records/2026-12-29T2200Z-measure-next-issue-choice.md"
+
+
+def git(*a):
+    return subprocess.run(["git"] + list(a), capture_output=True, text=True).stdout
+
+
+def areas():
+    out = {}
+    for line in open(REPORT316):
+        m = re.match(r"^\| #(\d+) \| ([^|]*) \| ([^|]*) \| ([^|]*) \|", line)
+        if m and m.group(4).strip() in ("guard", "docs", "workflow", "environment", "robustness", "research or review"):
+            out[int(m.group(1))] = m.group(4).strip()
+    return out
+
+
+def path_area(paths):
+    """Area from paths alone. Order matters: the first rule that matches wins."""
+    rules = [("guard", r"guard|githooks|pre-push|check-staged|check-commit-msg"),
+             ("environment", r"devcontainer|environments|Dockerfile|docker"),
+             ("docs", r"^_docs/|README|\.md$"),
+             ("workflow", r"^agent-kit/(scripts|procedures|team|process|templates|customizing)|Makefile|^tests/")]
+    for name, pat in rules:
+        if any(re.search(pat, p) for p in paths):
+            return name
+    return "unknown"
+
+
+def main():
+    ar = areas()
+    data = {n: json.load(open(".scratch/data-317/%d.json" % n)) for n in ar}
+    print("== (1) area from git paths against the area read from titles (#316 report)")
+    agree = 0
+    unknown = 0
+    for n in sorted(ar):
+        commits = [c for c in git("log", "--format=%h", "-i", "--grep=#%d\\b" % n, "main").split("\n") if c]
+        paths = set()
+        for c in commits:
+            paths.update(p for p in git("show", "--name-only", "--format=", c).split("\n") if p)
+        got = path_area(paths) if paths else "no commit"
+        ok = got == ar[n]
+        agree += ok
+        unknown += got in ("unknown", "no commit")
+        print("#%d title-area=%s path-area=%s commits=%d paths=%d %s" % (n, ar[n], got, len(commits), len(paths), "agree" if ok else "differ"))
+    print("agree %d of %d; no area or no commit %d" % (agree, len(ar), unknown))
+    print("Note: git log --grep on '#N' finds commits that name the issue; merge commits and the squash-less history make the match lossy, and the path rules are the analysis author's, not the kit's.")
+    print()
+
+    print("== (2) the guard run, by Claim time and by close time")
+    claims = {}
+    for n, d in data.items():
+        cl = [c["at"] for c in d["comments"] if c["body"].startswith("Orchestrator: Claim")]
+        if cl:
+            claims[n] = min(cl)
+    for label, seq in (("Claim", sorted((t, n) for n, t in claims.items())),
+                       ("close", sorted((data[n]["closed_at"], n) for n in data if data[n]["closed_at"]))):
+        print("by %s time (%d issues):" % (label, len(seq)))
+        first = None
+        for i in range(len(seq)):
+            win = [ar[n] for _, n in seq[max(0, i - 4):i + 1]]
+            g = win.count("guard")
+            if g >= 3 and first is None:
+                first = (seq[i][1], seq[i][0])
+            if g >= 2:
+                print("   at #%d %s: guard %d of last %d" % (seq[i][1], seq[i][0][:16], g, len(win)))
+        print("   first time guard held 3 of the last 5:", first)
+    print()
+    print("From the #316 report and its sources: the human wrote the order of 2026-12-26 after asking whether other issues mattered more (session of 2026-12-26).")
+
+
+if __name__ == "__main__":
+    main()
+```
+
+### `check-refl-317.py`
+
+```python
+import glob, re
+for p in sorted(glob.glob("_docs/records/reflections/*.md")):
+    t = open(p).read()
+    for m in re.finditer(r"(?ms)^### (\w+), (\S+)\n(.*?)(?=^### |\Z)", t):
+        b = m.group(3)
+        if not (all(re.search(r"(?m)^%s: " % k, b) for k in ("Slowed", "Nearly", "Change")) or "Nothing to report." in b):
+            print(p, m.group(1), m.group(2), repr(b[:90]))
+```
