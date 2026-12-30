@@ -190,6 +190,7 @@ These are the scripts that produced the counts above, copied unchanged from `.sc
 4. `python3 -B .scratch/analyze-317-measures.py > .scratch/measures-317.txt` (Part 5)
 5. `python3 -B .scratch/analyze-317-example.py > .scratch/example-317.txt` (Part 6)
 6. `python3 -B .scratch/check-refl-317.py` (lists the reflection sections that have the `### <role>, <time>` heading but lack the three labels; it does not list headings of any other shape)
+7. `python3 -B .scratch/check-qa-first-317.py` (prints the number of QA comments and how many start `QA: PASS` or `QA: FAIL` on a line of their own; Part 2, row 5)
 
 The parsing rules are in the code. The main ones: a Claim is a comment starting `Orchestrator: Claim`; a QA verdict is a comment starting `QA: PASS` or `QA: FAIL`; a finding block runs from an `Id:` line to its `How found:` line, with the eleven labels each at the start of a line; a reflection section is a `### <word>, <time>` heading and everything to the next `### `; a ledger point is an `open` line, answered when an `answer` line has the same id, and it took the recommendation when the answer is `approve`, or every `q=option` pair equals that question's `recommended`.
 
@@ -854,4 +855,17 @@ for p in sorted(glob.glob("_docs/records/reflections/*.md")):
         b = m.group(3)
         if not (all(re.search(r"(?m)^%s: " % k, b) for k in ("Slowed", "Nearly", "Change")) or "Nothing to report." in b):
             print(p, m.group(1), m.group(2), repr(b[:90]))
+```
+
+### `check-qa-first-317.py`
+
+```python
+import glob, json, re
+tot = ok = 0
+for p in glob.glob(".scratch/data-317/*.json"):
+    for c in json.load(open(p))["comments"]:
+        if c["body"].startswith("QA:"):
+            tot += 1
+            ok += bool(re.match(r"^QA: (PASS|FAIL)\n", c["body"]))
+print(tot, ok)
 ```
