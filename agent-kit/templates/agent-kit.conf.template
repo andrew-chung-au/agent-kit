@@ -74,3 +74,6 @@ PROTECTED=( 'AGENTS.md' 'CLAUDE.md' 'Makefile' 'agent-kit.conf' '_docs/specs.md'
 # CLOSE_UNPROVEN_TIER: what `make issue-close` does when an approved issue has no tier
 # label and its body matches no recorded PM: hash. `refuse` (default) or `standard`.
 # CLOSE_UNPROVEN_TIER=refuse
+# NEXT_AGE_LIMIT: closes an approved issue may wait before it goes first when the next
+# issue is in the busy area (procedures/choosing-next-issue.md). Whole number 0 to 99.
+# NEXT_AGE_LIMIT=10

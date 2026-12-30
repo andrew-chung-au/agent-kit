@@ -29,6 +29,7 @@ Mid-project changes and new versions (v2) work the same way: revise the spec, th
 - **Reviewing the backlog:** when the spec has changed, the PM compares the change with existing issues and proposes new issues, edits to open issues, and open issues to close as not planned.
 - The human's approval of a backlog proposal still comes before any issue is created, edited or closed.
 - **The agreed order** is the ordered list of the planning roadmap file the docs index names (`templates/roadmap.md`, "Issues or tasks, in order"), each entry with its trigger: the issue it must land before, or the event that brings it up. Every filed issue, follow-ups and periodic-review proposals included, is added to that list in the same session it is filed, and the human is told where. An issue outside the list is never groomed.
+- **Choosing the next issue.** At each close, continue with the next issue in the agreed order, unless one area holds three or more of the last five closes and the next issue is in that area. Then follow `procedures/choosing-next-issue.md`.
 - After grooming, every issue follows `_docs/agent-kit/templates/task-template.md`. Grooming comes before the label, and the label approves the groomed text, on the groom-first path; where the label comes first it only permits grooming, and the human's Confirm approves the text (Approved text; Lifecycle, steps 1 to 4).
 
 ## Issue comments
