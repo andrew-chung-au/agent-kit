@@ -1,0 +1,32 @@
+{
+  "issue": 317,
+  "logged": "2026-12-30T08:50Z",
+  "findings": [
+    {
+      "id": "F-317-2",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "C2",
+      "category": "defect",
+      "group": "report-count-wording",
+      "related": "none",
+      "recommendation": "In Part 2's closing paragraph (report line 52), Part 7 (line 153) and the Sources line (line 11), say that 11 of the 255 reflection section headings do not read `### <role>, <time>` and were not counted, so 24 of 255 are outside the three-label format, not 13 of 244. In Part 5 M5 (line 107), say that the \"14 closes\" include two windows of 3 and 4 closes, and that with whole windows of 5 the count is 12.",
+      "what": "Unchanged since caf934f. The report still gives 244 reflection sections and 231 with the three labels (lines 11, 52, 153), and \"at 14 closes\" in M5 (line 107). The fix round did not touch these lines. The Appendix (item 6) now states that `check-refl-317.py` does not list headings of any other shape, so the skipped headings are disclosed but not counted. Impact L: counts of two side facts are slightly off and no conclusion changes. Effort S: wording fixes in one file.",
+      "how_found": "Diffed caf934f against HEAD for the report (`.scratch/qa-317-recheck.py`): the only changed lines before the Appendix are lines 6, 9 and 178, none of them these; the earlier QA scripts `qa-317-headings.py` and `qa-317-recompute3.py` hold the 11 and 12."
+    },
+    {
+      "id": "F-317-3",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "C8",
+      "category": "criterion",
+      "group": "criterion-needs-human-choice",
+      "related": "none",
+      "recommendation": "Proposed C8 wording for the human: \"The report ends with one recommendation, its cost, and the follow-up issues it would need. Doing nothing, or less, is one of the options considered. It files no issue and records no choice for the human. Check: read the recommendation; the human's choice is recorded on the issue when made, and follow-ups are filed only after it.\" The human decides; QA does not rewrite the criterion.",
+      "what": "Unchanged since caf934f. C8's Check reads \"the recommendation and the human's recorded choice\", and that choice cannot exist before the human has read the report. Part 8 holds O0 to O4, one recommendation, its cost, three follow-ups, none filed, and \"The human's recorded choice: not yet; the issue stays open for it\" (report line 181). No issue was filed (no new issue since the Claim). Impact L: the outcome is correct and no work is blocked, only the check is early. Effort S: a one-sentence wording change by the human.",
+      "how_found": "Read C8 and Part 8 of the report at a59758a; `gh api` list of issues."
+    }
+  ]
+}
