@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Commit-message check for one project: may this commit's protected files pass without
 # HUMAN_APPROVED=1? (#258)
-#   check-commit-msg.sh <message file> <trailer|approval> <reason> <tree>   < records
+#   check-commit-msg.sh <message file> <trailer|approval> <reason> <tree> [merge]   < records
 # Called by the repo's commit-msg hook from the project folder. The hook has read what git
 # knows and passes it on:
 # - The records on standard input are "<new mode> <path>", each ended by a NUL, the path
@@ -12,17 +12,21 @@
 # - `trailer`: the commit is on an issue branch, so doc paths pass with a `Decision:` trailer.
 #   `approval`: nothing but the human's approval will do, and <reason> says why.
 # - The tree of the commit to be made (from an older hook, none: the staged files are read).
+# - `merge`: the commit is a merge. A file is protected when HEAD's agent-kit.conf or the one in
+#   that tree protects it, and a folder with none in HEAD reads the tree's, never the working
+#   tree (#328).
 # A path is judged here: is it protected (agent-kit.conf), is it a doc path (lib.sh), and does
 # the trailer name an open point (decisions.py --trailer, on the ledger the commit will hold).
 # Anything it can't check is refused.
 # Doc: `process.md`, Decision points
-# It reads agent-kit.conf as HEAD holds it (load_guard_conf in lib.sh, #327).
+# It reads agent-kit.conf as HEAD holds it, and for a merge as the merge tree holds it too
+# (load_guard_conf in lib.sh, #327, #328).
 # Doc: `team/software-engineer.md`, Commits
 # Doc: `blueprints.md`, Git hooks
 set -uo pipefail
 here="$(dirname "$0")"
 . "$here/lib.sh" || exit 1
-load_guard_conf
+if [ "${5:-}" = "merge" ]; then load_guard_conf "${4:-}"; else load_guard_conf; fi
 project="$(basename "$(pwd)")"
 approve="If the human has approved this specific change, commit with: HUMAN_APPROVED=1 git commit ..."
 

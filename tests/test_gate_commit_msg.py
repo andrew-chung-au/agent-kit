@@ -1421,6 +1421,138 @@ class RefusedMergeTest(MergeCase):
         path.write_bytes(bytes(data))
 
 
+PROTECT_NOTES = CONF.replace("PROTECTED=( 'AGENTS.md'", "PROTECTED=( 'notes.txt' 'AGENTS.md'")
+NEW_FOLDER = "proj2"
+NEW_FILE = f"{NEW_FOLDER}/data.txt"
+NEW_CONF = f"{NEW_FOLDER}/agent-kit.conf"
+
+
+class MergeRuleGapsTest(MergeCase):  # #328
+    """A merge that makes a file protected, or drops a change of the default branch."""
+
+    def protect_notes(self, branch=None):
+        """main adds notes.txt to PROTECTED; the branch edits it while it is free (QA's l3)."""
+        self.both({"agent-kit.conf": PROTECT_NOTES}, branch or {"notes.txt": "branch\n"})
+
+    def new_project(self, conf="KIT_DIR=\"agent-kit\"\nPROTECTED=( 'data.txt' )\n", main_text=None):
+        """main makes proj2 a project (an agent-kit.conf and the kit's scripts); the branch edits a file in it
+        (QA's l4). The file is in both histories first."""
+        self.git("checkout", "-q", "main")
+        self.write(NEW_FILE, LINES)
+        self.commit_all("a folder")
+        self.git("checkout", "-q", "issue-12")
+        self.git("merge", "-q", "--no-verify", "-m", "start", "main")
+        self.git("checkout", "-q", "main")
+        self.add_project(NEW_FOLDER, conf=conf)
+        if main_text is not None:
+            self.write(NEW_FILE, main_text)
+        self.commit_all("make it a project")
+        self.both(None, {NEW_FILE: "branch\n"})
+        self.slate_ref = self.sha()
+
+    # C1, C2, C3: a file the merge makes protected
+
+    def test_a_file_main_adds_to_protected_that_the_branch_edited(self):  # C1
+        self.protect_notes()
+        self.refused(self.merge(message=f"merge main\n\n{TRAILER}"), "notes.txt", "human approval")
+        self.merged(self.commit("merge main", approved="1"))
+
+    def test_a_new_project_folder_with_a_file_the_branch_edited(self):  # C2
+        self.new_project()
+        self.refused(self.merge(message=f"merge main\n\n{TRAILER}"), "data.txt", f"[{NEW_FOLDER}]")
+
+    def test_a_merge_that_makes_a_file_protected_passes_when_the_branch_did_not_edit_it(self):  # C3
+        self.protect_notes({"mine.txt": "branch\n"})
+        self.merged(self.merge())
+
+    def test_a_merge_that_makes_a_file_protected_passes_when_the_commit_holds_it_as_main_does(self):  # C3
+        self.both({"agent-kit.conf": PROTECT_NOTES, "notes.txt": "main\n"}, {"notes.txt": "branch\n"})
+        self.assertNotEqual(self.merge().returncode, 0)
+        self.merged(self.resolve({"notes.txt": "main\n"}))
+
+    def test_a_merge_that_changes_the_conf_passes_when_the_edited_file_stays_unprotected(self):  # C3
+        self.both({"agent-kit.conf": CONF.replace("'README.md'", "'README.md' 'nothing'")}, {"notes.txt": "branch\n"})
+        self.merged(self.merge())
+
+    def test_a_new_project_folder_passes_when_the_commit_holds_main_version(self):  # C3 for C2
+        self.new_project(main_text="main\n")
+        self.assertNotEqual(self.merge().returncode, 0)  # a conflict on data.txt
+        self.merged(self.resolve({NEW_FILE: "main\n"}))
+
+    # C8: the merge's conf comes from its tree, not the working tree
+
+    def test_an_unstaged_edit_of_the_new_folders_conf_does_not_let_the_file_pass(self):  # C8
+        self.new_project()
+        self.merge("--no-commit")
+        self.write(NEW_CONF, "KIT_DIR=\"agent-kit\"\nPROTECTED=( )\n")
+        self.refused(self.commit("merge main"), "data.txt")
+
+    def test_a_merge_that_changes_no_conf_is_judged_by_heads_conf_as_before(self):  # C8
+        self.both({LIVE: "main\n"}, {"notes.txt": "branch\n"})
+        self.merge("--no-commit")
+        conf = self.repo / "agent-kit.conf"
+        conf.write_text(conf.read_text(encoding="utf-8") + "PROTECTED=( )\n", encoding="utf-8")
+        self.refused(self.resolve({LIVE: "main\nagent text\n"}), LIVE)
+        self.git("reset", "-q", "--hard")
+        self.merged(self.merge())
+
+    # C4: a merge that counts the default branch as merged and drops a change of it
+
+    def other_holding_main(self):
+        """main changes LIVE; `other` starts from main and adds a file; the branch has its own change."""
+        self.both({LIVE: "main\n"}, {"notes.txt": "branch\n"})
+        self.git("checkout", "-q", "-b", "other", "main")
+        self.write("other.txt")
+        self.commit_all("other")
+        self.git("checkout", "-q", "issue-12")
+        self.slate_ref = self.sha()
+
+    def test_the_plain_strategy_ours_of_main_is_still_refused(self):  # C4, s1
+        self.other_holding_main()
+        self.refused(self.merge("-s", "ours", message=f"merge\n\n{TRAILER}"), LIVE)
+
+    def test_strategy_ours_of_another_branch_that_holds_main(self):  # C4, s2
+        self.other_holding_main()
+        self.refused(self.merge("-s", "ours", ref="other", message=f"merge\n\n{TRAILER}"), LIVE, "human approval")
+
+    def test_strategy_ours_of_main_and_another_branch_at_once(self):  # C4, s3
+        self.other_holding_main()
+        self.before = self.sha()
+        r = self.git("merge", "-s", "ours", "-m", f"merge\n\n{TRAILER}", "main", "other", check=False)
+        self.refused(r, LIVE)
+
+    def test_strategy_ours_of_main_on_a_detached_head(self):  # C4, s4
+        self.other_holding_main()
+        self.git("checkout", "-q", "--detach")
+        self.slate_ref = self.sha()
+        self.refused(self.merge("-s", "ours", message=f"merge\n\n{TRAILER}"), LIVE)
+
+    def test_another_branch_that_holds_none_of_what_main_changed_passes(self):  # C4, Q2 option 1
+        self.both({LIVE: "main\n"}, {"notes.txt": "branch\n"})
+        self.git("checkout", "-q", "-b", "other", "issue-12~1")
+        self.write("other.txt")
+        self.commit_all("other")
+        self.git("checkout", "-q", "issue-12")
+        self.merged(self.merge("--no-ff", ref="other"))
+
+    # C5: no default branch to compare with
+
+    def test_a_merge_waits_when_the_default_branch_cannot_be_told(self):  # C5
+        self.both({LIVE: "main\n"}, {"notes.txt": "branch\n"})
+        self.git("branch", "-m", "main", "trunk")
+        self.refused(self.merge("-s", "ours", ref="trunk", message=f"merge\n\n{TRAILER}"), "default branch can't be told")
+        self.merged(self.commit("merge", approved="1"))
+
+    def test_a_clean_merge_of_unprotected_files_waits_too_when_the_default_branch_cannot_be_told(self):  # C5
+        self.both(None, {"notes.txt": "branch\n"})
+        self.git("checkout", "-q", "-b", "other", "issue-12~1")
+        self.write("other.txt")
+        self.commit_all("other")
+        self.git("checkout", "-q", "issue-12")
+        self.git("branch", "-m", "main", "trunk")
+        self.refused(self.merge("--no-ff", ref="other"), "default branch can't be told")
+
+
 class HeadConfTest(GuardCase):  # #327 C1: what protects a commit comes from HEAD, not the working tree
     LIVE = "agent-kit/scripts/lib.sh"
 
@@ -1589,7 +1721,7 @@ class HandSetGitDirTest(GuardCase):  # #327 C4: a GIT_DIR set by hand, with no w
 class InstalledHookTest(unittest.TestCase):  # C2
     def test_the_hook_and_script_are_named_and_marked(self):
         hook = (KIT / "githooks" / "commit-msg").read_text(encoding="utf-8").splitlines()
-        self.assertEqual(hook[1:3], ["# agent-kit-hooks-version: 4", "# agent-kit-hook: commit-msg"])
+        self.assertEqual(hook[1:3], ["# agent-kit-hooks-version: 5", "# agent-kit-hook: commit-msg"])
         for name, version in (("pre-commit", 8), ("pre-merge-commit", 2)):
             text = (KIT / "githooks" / name).read_text(encoding="utf-8").splitlines()
             self.assertEqual(text[1], f"# agent-kit-hooks-version: {version}")

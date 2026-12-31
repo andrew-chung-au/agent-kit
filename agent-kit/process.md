@@ -107,6 +107,8 @@ A role return with `Needs the human: yes` also stops. The role that meets a stop
 - A live path that had a conflict and equals neither is a `protected` stop: show the conflicted hunks and your resolution, and commit with `HUMAN_APPROVED=1` only after the human approves.
 - A protected file without a conflict that differs from git's own merge counts as one you resolved by hand.
 - A live file the branch doesn't have is a `protected` stop unless it equals `main`'s version.
+- A merge that adds or changes an `agent-kit.conf` judges each file the branch changed in its folder that differs from `main`'s, by HEAD's list and the merge's.
+- A merge of another branch, several, or on a detached HEAD waits if it lacks a change of `main` it counts as merged. No default branch: every merge waits.
 
 **Answers and rework.** The human answers per point (`_docs/agent-kit/procedures/asking-the-human.md`, Answer per point), and the orchestrator appends each answer to the ledger, recording only what the human said. A reject, or an option other than the one taken, makes a rework item, which `make decisions` lists with the commits to revert and the rollback. Revert with `git revert --no-commit` and then `git commit`, so the hooks run; cherry-pick and rebase are not gated (`blueprints.md`, Git hooks). The revert commit carries the same `Decision:` trailer. A point whose commit is a merge is undone by committing the file as it should read, never by reverting the merge, which would take out what `main` brought. The `reworked` entry follows the rework commit at once: until then `make decisions` lists that commit among those to revert.
 
