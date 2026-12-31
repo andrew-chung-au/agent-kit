@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# agent-kit-hooks-version: 5
+# agent-kit-hooks-version: 6
 # agent-kit-hook: commit-msg
 # Repo-wide commit-msg dispatcher, installed at <repo root>/.githooks by `make hooks` (#258).
 # Runs after pre-commit (or pre-merge-commit for a clean merge), which leave protected files
@@ -12,6 +12,8 @@
 #   A merge that adds or changes an agent-kit.conf also judges every file the branch changed in
 #   that folder that the commit holds differently from the default branch: it may be protected now
 #   (#328). For that, a merge reads agent-kit.conf from the tree it will commit as well as HEAD's.
+#   An agent-kit.conf of a folder HEAD has none for, that the commit holds otherwise than git's own
+#   merge does, needs the human: the list it names would come from the commit itself.
 # - A merge that can't be judged (another branch, several, a detached HEAD, a driver) gets the
 #   default branch's changes the commit dropped added to its paths (#328). When the default branch
 #   can't be told, the hook refuses the merge by itself.
@@ -299,6 +301,11 @@ add_dropped_merged() {
   while IFS= read -r merged || [ -n "$merged" ]; do
     case "$merged" in "" | *[!0-9a-f]*) return 1 ;; esac
     exists "$merged" || return 1
+    # A commit listed in .git/shallow while its parents are here hides the default branch from
+    # merge-base: as in judge_merge, that list counts only where history can't be read without it
+    # (F-328-2). Status 1 is git's answer that there is no base, 0 that it found one.
+    GIT_SHALLOW_FILE=/dev/null/none nograph merge-base --all "$merged" "$main_ref" >/dev/null 2>&1
+    case "$?" in 0 | 1) export GIT_SHALLOW_FILE=/dev/null/none ;; esac
     marks="$(nograph merge-base --all "$merged" "$main_ref")"
     case "$?" in 0) ;; 1) continue ;; *) return 1 ;; esac
     while IFS= read -r mark; do add_dropped "$mark" || return 1; done <<< "$marks"
@@ -642,7 +649,18 @@ for i in ${own_paths[@]+"${!own_paths[@]}"}; do
       root_live+=("$f") ;;
     # A deleted agent-kit.conf takes its folder's protection with it, so no project is left
     # to judge it.
-    agent-kit.conf | */agent-kit.conf) [ "${own_modes[$i]}" = "000000" ] && root_live+=("$f") ;;
+    # In a merge, so does an agent-kit.conf of a folder HEAD has none for that the commit holds
+    # otherwise than git's own merge does (or, for a merge not judged, at all): the list it names
+    # would be read from the commit itself, which the agent wrote (F-328-1).
+    agent-kit.conf | */agent-kit.conf)
+      conf_dir="."
+      case "$f" in */agent-kit.conf) conf_dir="${f%/agent-kit.conf}" ;; esac
+      if [ "${own_modes[$i]}" = "000000" ]; then
+        root_live+=("$f")
+      elif [ "$merging" -eq 1 ] && ! has_conf "$conf_dir"; then
+        root_live+=("$f")
+      fi
+      ;;
   esac
   find_project "$f"
   for project in "$project" "$project_tree"; do

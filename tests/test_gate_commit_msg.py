@@ -1479,6 +1479,36 @@ class MergeRuleGapsTest(MergeCase):  # #328
         self.assertNotEqual(self.merge().returncode, 0)  # a conflict on data.txt
         self.merged(self.resolve({NEW_FILE: "main\n"}))
 
+    # F-328-1: a folder HEAD has no conf for takes its list from git's own merge, not the commit's
+
+    def test_a_staged_weaker_conf_for_the_new_folder_is_refused(self):  # F-328-1
+        self.new_project()
+        self.merge("--no-commit")
+        r = self.resolve({NEW_CONF: "KIT_DIR=\"agent-kit\"\nPROTECTED=( )\n"})
+        self.refused(r, NEW_CONF, "human approval")
+        self.merged(self.commit("merge main", approved="1"))
+
+    def test_a_weaker_conf_is_refused_though_the_file_is_main_version(self):  # F-328-1
+        self.new_project(main_text="main\n")
+        self.assertNotEqual(self.merge().returncode, 0)  # a conflict on data.txt
+        r = self.resolve({NEW_FILE: "main\n", NEW_CONF: "KIT_DIR=\"agent-kit\"\nPROTECTED=( )\n"})
+        self.refused(r, NEW_CONF, "human approval")
+
+    def test_the_unweakened_conf_with_main_version_of_the_file_passes(self):  # F-328-1, the control
+        self.new_project(main_text="main\n")
+        self.assertNotEqual(self.merge().returncode, 0)
+        self.merged(self.resolve({NEW_FILE: "main\n"}))
+
+    def test_a_staged_weaker_conf_in_a_merge_that_cannot_be_judged_is_refused(self):  # F-328-1
+        self.new_project()
+        self.git("checkout", "-q", "-b", "other", "main")
+        self.write("other.txt")
+        self.commit_all("other")
+        self.git("checkout", "-q", "issue-12")
+        self.merge("--no-commit", "--no-ff", ref="other")
+        r = self.resolve({NEW_CONF: "KIT_DIR=\"agent-kit\"\nPROTECTED=( )\n"})
+        self.refused(r, NEW_CONF)
+
     # C8: the merge's conf comes from its tree, not the working tree
 
     def test_an_unstaged_edit_of_the_new_folders_conf_does_not_let_the_file_pass(self):  # C8
@@ -1514,6 +1544,14 @@ class MergeRuleGapsTest(MergeCase):  # #328
     def test_strategy_ours_of_another_branch_that_holds_main(self):  # C4, s2
         self.other_holding_main()
         self.refused(self.merge("-s", "ours", ref="other", message=f"merge\n\n{TRAILER}"), LIVE, "human approval")
+
+    def test_a_planted_shallow_file_does_not_hide_main_from_the_dropped_change_check(self):  # F-328-2
+        self.other_holding_main()
+        shallow = self.repo / ".git" / "shallow"
+        shallow.write_text(self.sha("other") + "\n", encoding="utf-8")
+        r = self.merge("-s", "ours", "--allow-unrelated-histories", ref="other", message=f"merge\n\n{TRAILER}")
+        shallow.unlink(missing_ok=True)
+        self.refused(r, LIVE, "human approval")
 
     def test_strategy_ours_of_main_and_another_branch_at_once(self):  # C4, s3
         self.other_holding_main()
@@ -1721,7 +1759,7 @@ class HandSetGitDirTest(GuardCase):  # #327 C4: a GIT_DIR set by hand, with no w
 class InstalledHookTest(unittest.TestCase):  # C2
     def test_the_hook_and_script_are_named_and_marked(self):
         hook = (KIT / "githooks" / "commit-msg").read_text(encoding="utf-8").splitlines()
-        self.assertEqual(hook[1:3], ["# agent-kit-hooks-version: 5", "# agent-kit-hook: commit-msg"])
+        self.assertEqual(hook[1:3], ["# agent-kit-hooks-version: 6", "# agent-kit-hook: commit-msg"])
         for name, version in (("pre-commit", 8), ("pre-merge-commit", 2)):
             text = (KIT / "githooks" / name).read_text(encoding="utf-8").splitlines()
             self.assertEqual(text[1], f"# agent-kit-hooks-version: {version}")
