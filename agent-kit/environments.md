@@ -7,7 +7,7 @@ The kit's rules are the same wherever agents run. What changes is:
 - what checks a push before it reaches GitHub.
 
 There are two separate choices:
-- **Which agent tool:** the core kit works with any tool that reads `AGENTS.md`. A tool layer adds that tool's own enforcement: `claude-code/`, `opencode/`, `codebuddy/` or `antigravity/`. CodeBuddy reads `AGENTS.md` when no `CODEBUDDY.md` exists, so it needs no pointer file; the `codebuddy/` layer adds its permission rules, role definitions, manual sweep skill and the shared guard. Antigravity reads `AGENTS.md` directly and walks ancestor folders, so it needs no pointer file; the `antigravity/` layer adds its role definitions, the shared git guard hook adapter, and documented global permission settings.
+- **Which agent tool:** the core kit works with any tool that reads `AGENTS.md`. A tool layer adds that tool's own enforcement: `claude-code/`, `opencode/`, `codebuddy/` or `antigravity/`. CodeBuddy reads `AGENTS.md` when no `CODEBUDDY.md` exists, and Antigravity reads it directly and walks ancestor folders, so neither needs a pointer file. The `codebuddy/` layer adds its permission rules, role definitions, manual sweep skill and the shared guard; the `antigravity/` layer adds its role definitions, the shared git guard hook adapter, and documented global permission settings.
 - **Where it runs:** one of the three profiles below. Record it in the **Environment** setting in `AGENTS.md`, so agents know what's available to them.
 
 | | Codespaces | Local sandbox | Local, no sandbox |
@@ -28,42 +28,51 @@ The codespace's own token can push to the repo. The orchestrator pushes its issu
 
 ## Local sandbox
 
-The agent works in a dev container, in its own clone of the repo, one branch per issue. After the push setup below, its token can push that branch and open a pull request, and you review and merge on GitHub. Without the setup the token can't push, and you push the branch from a second, clean clone that is never opened in the container (Fallback, below). The guide that sets this up lives outside the kit.
+The agent works in a dev container in its own clone, one branch per issue. After the push setup below, its token can push that branch and open a pull request, and you review and merge on GitHub. Without it, you push the branch from a second, clean clone never opened in the container (Fallback, below). The guide that sets this up lives outside the kit.
 
-Set-up steps and reference (the recipe files and pins, the sandbox token, the push-check image, the Compose variant, the WSL 2 mount fix and the human-only push-check comparison) are in `environments/local-sandbox/README.md`. To install or upgrade, follow `install-and-upgrade.md`.
+Set-up steps and reference (recipe files and pins, sandbox token, push-check image, Compose variant, WSL 2 mount fix, human-only push-check comparison) are in `environments/local-sandbox/README.md`. To install or upgrade, follow `install-and-upgrade.md`.
 
 **Copy these files only from a clean clone, never from a sandbox.** An agent can change anything in its sandbox, including the kit.
 
+### Where am I?
+
+| | Ubuntu host | Dev container |
+|---|---|---|
+| Signs | Your own user name; a `sandbox` remote in `git remote -v`; no dev container named in VS Code's status bar | User `vscode` (kit recipe); a path under `/workspaces/`; no `sandbox` remote |
+| Folder | `<repo>`, clean clone | `<repo>-sandbox` |
+| Allowed | `git fetch sandbox`, reading the diff and the Fallback push; never `make`, never opening the folder in a container | Agents, `make`, `make hooks`, commits |
+
 ### Rules for the local sandbox
 
-- **Never run `make` in a clean clone.** That includes `make hooks`, `make verify` and `make test`. The Makefile is repo code that an agent may have changed, and in a clean clone it would run on your machine with your login. `make hooks` refuses in a clean clone (it spots the `sandbox` remote or the push check), but that's only a convenience: by the time it refuses, `make` has already run.
+- **Never run `make` in a clean clone.** That includes `make hooks`, `make verify` and `make test`: the Makefile is repo code an agent may have changed, and in a clean clone it runs on your machine with your login. `make hooks` refuses in a clean clone (it spots the `sandbox` remote or the push check), but by then `make` has already run.
 - **Never open a clean clone in a container.** A container gets write access to the folder it opens, including its `.git/hooks/pre-push`, which is your push check. Its `setup.sh` and `make hooks` would also run against the clean clone, so repo code runs against the clean clone. Open only the `<repo>-sandbox` folder in the container.
-- **Run `make hooks` in the container only.** `setup.sh` does it on the first build. Run it again in the container after a kit upgrade.
+- **Run `make hooks` in the container only.** `setup.sh` does it on the first build; run it again after a kit upgrade.
 - **The kit's pre-push hook fires only on the agent's push, in the container.** The clean clone doesn't use the kit's hooks: on the fallback push, your push check and CI do that job.
 - **Protected changes are committed in the container,** with `HUMAN_APPROVED=1`, after your approval (two exceptions: `process.md`, Decision points). Never commit in the sandbox folder from Ubuntu.
-- **The kit's hooks ask for approval on repo-root `.github/`, `.devcontainer/` and `.githooks/` changes.** An agent can set `HUMAN_APPROVED=1` itself, so your review of the diff is the real check.
-- **Pushing:** after the push setup, the orchestrator pushes the issue branch and you review and merge its pull request on GitHub. Without it, use the Fallback below: you fetch the issue branch into the clean clone, read its diff and push that branch from there, never `main`. The push check runs automatically.
-- **The push check is a quality gate, not a security gate.** Whoever controls a project's Makefile controls what `verify` does, so an agent could make it pass. It proves the tests pass; your review of the diff is what proves the change is safe.
+- **The kit's hooks ask for approval on repo-root `.github/`, `.devcontainer/` and `.githooks/` changes.** An agent can set `HUMAN_APPROVED=1` itself, so your diff review is the real check.
+- **Pushing:** after the push setup, the orchestrator pushes the issue branch and you review and merge its pull request on GitHub; otherwise use the Fallback below.
+- **Open the sandbox with Dev Containers: Open Folder in Container on `<repo>-sandbox`** (not the clean clone; see the rule above on opening a clean clone in a container). Compare `.devcontainer/` with the clean clone's recipe before every open or rebuild (below).
+- **The push check is a quality gate, not a security gate.** Whoever controls a project's Makefile controls what `verify` does, so an agent could make it pass. It proves the tests pass; your review proves the change is safe.
 - **From Ubuntu, touch the sandbox folder only with `git fetch sandbox`, run from the clean clone.** The sandbox folder is shared with the container, so the agent can change files there without committing them:
   - `.devcontainer/`: an `initializeCommand` runs on your machine at the next rebuild, and extra mounts can expose your files to the container. Compare the recipe with the clean clone's before every open or rebuild.
   - `.git/config`: some settings run commands whenever git works in that folder.
 
   Keep git on your machine up to date, because fetching from a local folder has had security fixes.
-- **Open the clean clone in VS Code's Restricted Mode,** and don't let direnv or mise load settings there. `.vscode/tasks.json`, `.envrc` and `mise.toml` can run commands when a folder opens. The pre-commit hook asks for approval when an agent changes `.vscode/`, `.envrc` or `.gitmodules` at the repo root, but your review is what catches them.
-- **One Claude login volume per repo is safer.** The reference recipe shares one `claude-config` volume across all sandboxes, so an agent in one sandbox could change Claude settings that every other sandbox uses. Naming the volume `claude-config-${devcontainerId}` gives each repo its own; you then log in once per repo.
-- **Docker isn't available in the container.** A project whose checks need Docker can't run them there, and running them from Ubuntu would run agent code outside the sandbox. Either put that project in a codespace, or give it a Compose-based container recipe, so its services run as separate containers that the agent can reach but can't control (see "The Compose variant" in `environments/local-sandbox/README.md`).
+- **Open the clean clone in VS Code's Restricted Mode,** and don't let direnv or mise load settings: `.vscode/tasks.json`, `.envrc` and `mise.toml` run commands when a folder opens. The pre-commit hook asks for approval on `.vscode/`, `.envrc` or `.gitmodules` at the repo root, but your review catches them.
+- **One Claude login volume per repo is safer.** The reference recipe shares one `claude-config` volume across all sandboxes, so an agent in one sandbox could change settings other sandboxes use. Naming it `claude-config-${devcontainerId}` gives each repo its own; log in once per repo.
+- **Docker isn't available in the container.** A project whose checks need Docker can't run them there, and from Ubuntu they'd run agent code outside the sandbox. Put it in a codespace, or give it a Compose-based recipe so its services run in containers it can reach but not control (see "The Compose variant" in `environments/local-sandbox/README.md`).
 
 ## Local, no sandbox
 
-The agent runs in your own checkout, with your login and files within its reach. Run `make hooks` once, and the kit's pre-push hook checks your pushes. The agent still works on an issue branch, but it never pushes: there is no environment marker, so the guard refuses the push, and in OpenCode and Kiro you refuse the push prompt. You push the branch yourself (Fallback, below). Use this profile only for quick experiments. For real work, use the local sandbox.
+The agent runs in your own checkout, with your login and files within its reach. Run `make hooks` once; the kit's pre-push hook checks your pushes. It still works on an issue branch but never pushes: there is no environment marker, so the guard refuses, and in OpenCode and Kiro you refuse the prompt. You push the branch yourself (Fallback, below).
 
 ## Agent push setup
 
-Once per repository, on GitHub, for a sandbox whose agent should push its issue branch. Codespaces can push already; apply the rulesets there too.
+Once per repository, on GitHub, for a sandbox whose agent should push its issue branch. Codespaces can push already; apply the rulesets there.
 
-- **A fine-grained token** for the sandbox, for the chosen repositories only, with Contents and Pull requests read and write, and Issues read and write (as before). Withhold the Workflows permission: GitHub then refuses any push whose commits change `.github/workflows/`, so a workflow change reaches CI, with its secrets, only through your own push. No agent creates or reads the token.
+- **A fine-grained token** for the sandbox and chosen repositories only, with Contents and Pull requests read and write, and Issues read and write. Withhold the Workflows permission: GitHub then refuses any push whose commits change `.github/workflows/`, so a workflow change reaches CI, with its secrets, only through your own push. No agent creates or reads the token.
 - **The repository's default `GITHUB_TOKEN` permission set to read** (Settings, Actions, General, Workflow permissions).
-- **The kit's rulesets**, in `environments/local-sandbox/rulesets/`. Run one command per file, from the clean clone (not `make`: the clean clone never runs `make`):
+- **The kit's rulesets**, in `environments/local-sandbox/rulesets/`. Run one command per file from the clean clone (never `make` there):
 
   ```
   gh api --method POST repos/<owner>/<repo>/rulesets --input _docs/agent-kit/environments/local-sandbox/rulesets/default-branch.json
@@ -89,7 +98,7 @@ Known gaps:
 
 ## Fallback: the human pushes the issue branch
 
-Where the agent can't push (the read-only sandbox token, or a repository without the setup above), and where you refuse a push prompt in the "Local, no sandbox" profile, you push the issue branch yourself. Only this step changes; review and merge stay on the pull request.
+Where the agent can't push (the read-only sandbox token, or a repository without the setup above), and where you refuse a push prompt in the "Local, no sandbox" profile, you push the issue branch yourself. Only this step changes.
 
-- **Local sandbox**, from the clean clone: fetch the sandbox's branches with `git fetch sandbox`, read `git diff origin/main...sandbox/<branch>`, push that branch with `git push origin sandbox/<branch>:refs/heads/<branch>`, and open the pull request on GitHub. You fetch and push the issue branch, never `main`. The push check reads every pushed ref, so it checks this push as before. The steps are in `_human-tasks/2026-12-03T1905Z-human-task-257-engineer-push-issue-branch-from-clean-clone.md`.
+- **Local sandbox**, from the clean clone: fetch the sandbox's branches with `git fetch sandbox`, read `git diff origin/main...sandbox/<branch>`, push that branch with `git push origin sandbox/<branch>:refs/heads/<branch>`, and open the pull request on GitHub. You fetch and push the issue branch, never `main`. The push check reads every pushed ref, so it checks this push. The steps are in `_human-tasks/2026-12-03T1905Z-human-task-257-engineer-push-issue-branch-from-clean-clone.md`.
 - **Local, no sandbox**, from your checkout: read the same diff, then `git push -u origin <branch>` and open the pull request.
