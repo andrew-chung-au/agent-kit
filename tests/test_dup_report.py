@@ -194,6 +194,23 @@ class ReportTest(Base):
                 self.assertEqual(done.returncode, 2)
                 self.assertEqual(done.stdout, "")
 
+    def test_a_symlink_loop_argument_is_skipped_exit_0(self):
+        loop = self.root / "loop"
+        loop.symlink_to("loop")
+        done = self.run_report("loop")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stderr, "")
+        self.assertIn("Files scanned: 0.", done.stdout)
+
+    def test_a_path_through_a_symlink_loop_is_refused_exit_2(self):
+        loop = self.root / "loop"
+        loop.symlink_to("loop")
+        done = self.run_report("loop/x")
+        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+        self.assertEqual(done.stdout, "")
+        self.assertEqual(done.stderr, "dup-report: not a file or folder: loop/x\n")
+        self.assertNotIn("Traceback", done.stderr)
+
 
 class StaticTest(unittest.TestCase):
     def test_script_has_no_write_subprocess_or_network(self):

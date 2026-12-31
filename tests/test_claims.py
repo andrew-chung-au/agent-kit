@@ -6,7 +6,9 @@ real kit, which must pass.
 """
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import re
 import shutil
 import subprocess
@@ -14,6 +16,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO = Path(__file__).resolve().parent.parent
 CHECKER = REPO / "agent-kit" / "scripts" / "check-claims.py"
@@ -730,6 +733,64 @@ class ScopeTest(KitCase):
         (other / "pm.md").write_text("Run `make nope` and read `scripts/nope.sh`.\n", encoding="utf-8")
         (self.root / "README.md").write_text("Run `make nope`.\n", encoding="utf-8")
         self.assert_passes()
+
+
+class KitRootTest(KitCase):
+    """#323 C2 and C4: a symlink loop --kit exits 2 with no failed-claim output."""
+
+    def run_kit(self, path):
+        return subprocess.run([sys.executable, "-B", str(CHECKER), "--kit", str(path)],
+                              cwd=self.root, capture_output=True, text=True, timeout=60)
+
+    def assert_loop_exit_2(self, code, out, err):
+        self.assertEqual(code, 2, (out, err))
+        self.assertEqual(out, "")
+        self.assertEqual(len(err.splitlines()), 1, err)
+        self.assertTrue(err.startswith("claims:"), err)
+        self.assertTrue(err.endswith("\n"), err)
+        self.assertNotIn("Traceback", err)
+        self.assertNotIn("claims: FAIL", err)
+        self.assertNotRegex(err, r"(?m)^\S+:\d+: ")
+
+    def test_a_symlink_loop_exits_2_with_no_doc_line_or_fail_line(self):
+        loop = self.root / "loop"
+        loop.symlink_to("loop")
+        done = self.run_kit(loop)
+        self.assert_loop_exit_2(done.returncode, done.stdout, done.stderr)
+
+    def test_a_missing_folder_still_exits_1_with_todays_message(self):
+        missing = self.root / "missing"
+        done = self.run_kit(missing)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertEqual(done.stdout, "")
+        self.assertEqual(done.stderr, f"claims: FAIL. {missing.resolve()} has no templates/Makefile.mk\n")
+
+    def test_a_folder_without_the_template_makefile_still_exits_1_with_todays_message(self):
+        empty = self.root / "empty"
+        empty.mkdir()
+        done = self.run_kit(empty)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertEqual(done.stdout, "")
+        self.assertEqual(done.stderr, f"claims: FAIL. {empty.resolve()} has no templates/Makefile.mk\n")
+
+    def test_a_resolve_runtime_error_on_the_loop_is_exit_2(self):
+        loop = self.root / "loop"
+        loop.symlink_to("loop")
+        original = Path.resolve
+
+        def resolve(path_self, *args, **kwargs):
+            if str(path_self) == str(loop):
+                raise RuntimeError(f"Symlink loop from {str(loop)!r}")
+            return original(path_self, *args, **kwargs)
+
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(Path, "resolve", resolve), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = claims.main(["--kit", str(loop)])
+        self.assert_loop_exit_2(code, out.getvalue(), err.getvalue())
+
+    def test_the_docstring_names_exit_2(self):
+        self.assertIn("exits 2", claims.__doc__)
 
 
 if __name__ == "__main__":

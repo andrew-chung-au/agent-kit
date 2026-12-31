@@ -83,9 +83,10 @@ class MapError(Exception):
 def fs(call, *args, failed=None):
     """Run one filesystem call; a failure becomes a MapError, never a traceback.
 
-    The failures caught are OSError, RuntimeError and ValueError: Path.resolve() raises
-    RuntimeError("Symlink loop") on Python up to 3.12 and OSError after, and a path with an
-    embedded NUL raises ValueError. Any other exception is a bug and is left to surface.
+    The failures caught are OSError, RuntimeError and ValueError: for a symlink loop,
+    resolve(strict=True) raises on every version (RuntimeError up to Python 3.12, OSError
+    from 3.13), plain resolve() raises only up to 3.12, and a path with an embedded NUL
+    raises ValueError. Any other exception is a bug and is left to surface.
 
     Every filesystem call in kit-map.py goes through this one helper (a stat such as
     is_file(), is_dir(), is_symlink(), exists() or resolve(), or a read); kit-check.py and

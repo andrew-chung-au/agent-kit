@@ -9,7 +9,9 @@ itself on a throwaway git repository under .scratch/.
 from __future__ import annotations
 
 import ast
+import contextlib
 import importlib.util
+import io
 import os
 import re
 import shutil
@@ -18,6 +20,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO = Path(__file__).resolve().parent.parent
 KIT = REPO / "agent-kit"
@@ -1056,6 +1059,49 @@ class DocWordsScriptTest(FixtureKit):
         done = self.run_script("--role=pm")
         self.assertEqual(done.returncode, 2)
         self.assertIn("no heading, bold label or Lifecycle step called Nope", done.stderr)
+
+    def assert_loop_exit_2(self, code, out, err):
+        self.assertEqual(code, 2, (out, err))
+        self.assertEqual(out, "")
+        self.assertEqual(len(err.splitlines()), 1, err)
+        self.assertTrue(err.startswith("doc-words:"), err)
+        self.assertTrue(err.endswith("\n"), err)
+        self.assertNotIn("Traceback", err)
+
+    def test_a_symlink_loop_kit_with_role_exits_2(self):
+        loop = self.root / "loop"
+        loop.symlink_to("loop")
+        done = self.run_script("--kit", str(loop), "--role", "pm")
+        self.assert_loop_exit_2(done.returncode, done.stdout, done.stderr)
+
+    def test_a_symlink_loop_kit_with_base_exits_2(self):
+        loop = self.root / "loop"
+        loop.symlink_to("loop")
+        done = self.run_script("--kit", str(loop), "--base", "HEAD")
+        self.assert_loop_exit_2(done.returncode, done.stdout, done.stderr)
+
+    def test_a_resolve_runtime_error_on_the_loop_exits_2(self):
+        loop = self.root / "loop"
+        loop.symlink_to("loop")
+        original = Path.resolve
+
+        def resolve(path_self, *args, **kwargs):
+            if str(path_self) == str(loop):
+                raise RuntimeError(f"Symlink loop from {str(loop)!r}")
+            return original(path_self, *args, **kwargs)
+
+        before = os.getcwd()
+        os.chdir(self.root)
+        try:
+            for args in (["--kit", str(loop), "--role", "pm"],
+                         ["--kit", str(loop), "--base", "HEAD"]):
+                with self.subTest(args=args), mock.patch.object(Path, "resolve", resolve):
+                    out, err = io.StringIO(), io.StringIO()
+                    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                        code = dw.main(args)
+                    self.assert_loop_exit_2(code, out.getvalue(), err.getvalue())
+        finally:
+            os.chdir(before)
 
 
 class MakeTargetTest(unittest.TestCase):

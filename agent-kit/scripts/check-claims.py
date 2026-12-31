@@ -117,12 +117,14 @@ label no deeper than it, or at a blank line followed by a plain paragraph no
 deeper than it; `Lifecycle step <n>` and `step <n>` end at the next unindented line.
 
 Prints `doc:line: claim` for each failure and exits 1, or prints one pass line.
+A --kit path that is a symlink loop prints one `claims:` line to stderr and exits 2.
 Standard library only.
 """
 from __future__ import annotations
 
 import argparse
 import ast
+import errno
 import os
 import re
 import sys
@@ -810,12 +812,36 @@ def doc_label(doc: Path, kit: Path) -> str:
         return str(doc)
 
 
+class ClaimsError(Exception):
+    """A --kit input error: exit 2, one line, never a failed-claim list."""
+
+
+def resolve_kit(raw: str) -> Path:
+    """Return the --kit folder, or raise ClaimsError for a symlink loop."""
+    try:
+        kit = Path(raw).resolve()
+    except RuntimeError as error:
+        raise ClaimsError(" ".join(str(error).split())) from None
+    try:
+        kit.resolve(strict=True)
+    except RuntimeError as error:
+        raise ClaimsError(" ".join(str(error).split())) from None
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            raise ClaimsError(" ".join(str(error).split())) from None
+    return kit
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Check that the kit's docs only promise what it ships.")
     parser.add_argument("--kit", default=str(Path(__file__).resolve().parent.parent),
                         help="kit folder to check (default: the folder above this script)")
     args = parser.parse_args(argv)
-    kit = Path(args.kit).resolve()
+    try:
+        kit = resolve_kit(args.kit)
+    except ClaimsError as error:
+        print(f"claims: cannot resolve the kit folder: {error}", file=sys.stderr)
+        return 2
     if not (kit / "templates" / "Makefile.mk").is_file():
         print(f"claims: FAIL. {kit} has no templates/Makefile.mk", file=sys.stderr)
         return 1

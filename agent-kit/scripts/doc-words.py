@@ -79,6 +79,7 @@ printed its report, 2 for bad usage or input. Standard library only.
 from __future__ import annotations
 
 import argparse
+import errno
 import importlib.util
 import re
 import subprocess
@@ -118,6 +119,22 @@ dup = _module("dup_report_for_doc_words", "dup-report.py")
 
 class UsageError(Exception):
     pass
+
+
+def resolve_kit(raw: str) -> Path:
+    """Return the --kit folder, or raise UsageError for a symlink loop."""
+    try:
+        kit = Path(raw).resolve()
+    except RuntimeError as error:
+        raise UsageError("cannot resolve the kit folder: " + " ".join(str(error).split()))
+    try:
+        kit.resolve(strict=True)
+    except RuntimeError as error:
+        raise UsageError("cannot resolve the kit folder: " + " ".join(str(error).split()))
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            raise UsageError("cannot resolve the kit folder: " + " ".join(str(error).split()))
+    return kit
 
 
 def words(text: str) -> int:
@@ -611,9 +628,9 @@ def main(argv=None) -> int:
     if not args.base and not args.role:
         print("doc-words: give BASE=<commit> or ROLE=<pm|engineer|qa>", file=sys.stderr)
         return 2
-    kit = Path(args.kit).resolve()
     out = []
     try:
+        kit = resolve_kit(args.kit)
         if args.role:
             out += role_report(kit, args.role, Path.cwd())
         if args.base:

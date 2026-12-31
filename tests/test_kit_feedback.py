@@ -842,6 +842,65 @@ class ReadOnlyTest(Base):
         self.assertEqual(snapshot(self.reference), before_reference)
 
 
+class SymlinkLoopTest(Base):
+    """#323 C1 and C4: a symlink loop root exits 2, one line, no bundle or folder."""
+
+    def make_loop(self):
+        loop = self.root / "loop"
+        loop.symlink_to("loop")
+        return loop
+
+    def assert_refused(self, code, out, err):
+        self.assertEqual(code, 2, (out, err))
+        self.assertEqual(out, "")
+        self.assertEqual(len(err.splitlines()), 1, err)
+        self.assertTrue(err.startswith("kit-feedback:"), err)
+        self.assertTrue(err.endswith("\n"), err)
+        self.assertNotIn("Traceback", err)
+        self.assertNotIn(str(self.root), err)
+        self.assertNotIn(str(REPO), err)
+        self.assertNotRegex(err, r"(?<![\w.~/>-])/[\w.@+~/-]+")
+        self.assertEqual(list((self.run_dir / ".scratch").iterdir()), [])
+
+    def run_roots(self, project, reference):
+        return subprocess.run(
+            [sys.executable, "-B", str(SCRIPT), str(project), str(reference)],
+            cwd=str(self.run_dir), stdin=subprocess.DEVNULL,
+            capture_output=True, text=True, timeout=60)
+
+    def test_a_real_loop_as_the_project_root_is_refused(self):
+        loop = self.make_loop()
+        done = self.run_roots(loop, self.reference)
+        self.assert_refused(done.returncode, done.stdout, done.stderr)
+
+    def test_a_real_loop_as_the_reference_kit_root_is_refused(self):
+        loop = self.make_loop()
+        done = self.run_roots(self.project, loop)
+        self.assert_refused(done.returncode, done.stdout, done.stderr)
+
+    def test_a_resolve_runtime_error_on_a_loop_root_is_refused(self):
+        loop = self.make_loop()
+        original = Path.resolve
+
+        def resolve(path_self, *args, **kwargs):
+            if str(path_self) == str(loop):
+                raise RuntimeError(f"Symlink loop from {str(loop)!r}")
+            return original(path_self, *args, **kwargs)
+
+        for project, reference in ((loop, self.reference), (self.project, loop)):
+            with self.subTest(project=str(project), reference=str(reference)):
+                out, err = io.StringIO(), io.StringIO()
+                before = os.getcwd()
+                os.chdir(self.run_dir)
+                try:
+                    with mock.patch.object(Path, "resolve", resolve), \
+                            contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                        code = kit_feedback.main([str(project), str(reference)])
+                finally:
+                    os.chdir(before)
+                self.assert_refused(code, out.getvalue(), err.getvalue())
+
+
 class MakeTargetTest(Base):
     def env(self):
         return {k: v for k, v in os.environ.items() if k not in ("MAKEFLAGS", "MFLAGS", "MAKELEVEL")}
