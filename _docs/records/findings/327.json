@@ -1,0 +1,71 @@
+{
+  "issue": 327,
+  "logged": "2026-12-30T15:45Z",
+  "findings": [
+    {
+      "id": "F-327-3",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "C1",
+      "category": "defect",
+      "group": "conf-not-regular-in-head",
+      "related": "F-327-1",
+      "recommendation": "In has_conf (githooks/pre-commit line 85, githooks/commit-msg line 507) refuse the commit when HEAD holds an entry named agent-kit.conf that is not a regular file, instead of treating the folder as no project.",
+      "what": "Unchanged. When HEAD holds agent-kit.conf as a symlink or a directory, has_conf treats the folder as no project, so a live file commits with no HUMAN_APPROVED=1. Reaching that state needs a commit that changes agent-kit.conf, which is protected and needs approval. Impact L: reachable only through a human-approved commit. Effort S: one extra case in two functions.",
+      "how_found": ".scratch/qa327_bypass.py test_e_symlink_in_head and test_f_dir_in_head, re-run at e628c5f (both BYPASS)."
+    },
+    {
+      "id": "F-327-5",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "C1",
+      "category": "defect",
+      "group": "nested-conf-test-gap",
+      "related": "F-327-1",
+      "recommendation": "Add a nested-project test with an unstaged PROTECTED=( ) edit of the project's agent-kit.conf to tests/test_gate_commit_msg.py, refused without HUMAN_APPROVED=1 and accepted with it, with only the commit-msg hook installed, for a live path and a doc path.",
+      "what": "Unchanged. tests/test_gate_commit_msg.py still has no nested test that edits the conf (its only diff since d7de871 is the pre-commit version pin, line 2 of the hunk). C1's Check asks for one test per shape in both files. The code is correct: with only commit-msg installed, every nested case in .scratch/qa327_r2.py was refused and then accepted with approval. Impact L: the outcome stays correct today, only a regression guard is missing. Effort S: one test class modelled on NestedHeadConfTest.",
+      "how_found": "Read the diff and grep of both test files for nested classes."
+    },
+    {
+      "id": "F-327-6",
+      "impact": "L",
+      "effort": "S",
+      "scope": "out",
+      "criterion": "none",
+      "category": "defect",
+      "group": "dash-folder-name-cd",
+      "related": "none",
+      "recommendation": "In githooks/pre-commit line 148 and githooks/commit-msg lines 570 and 573 write `cd -- \"$p\"` so a project folder whose name starts with a dash can commit.",
+      "what": "Unchanged. A nested project in a folder named -dash makes pre-commit print `cd: -d: invalid option` and refuse every commit there, with or without HUMAN_APPROVED=1. The base hook has the same `cd \"$p\"`. It fails closed, so it is not a bypass. Impact L: an unusual folder name, no wrong commit goes through. Effort S: one option marker.",
+      "how_found": ".scratch/qa327_r2.py test_nested_dash and test_worktree_dash (refused in every pass)."
+    },
+    {
+      "id": "F-327-8",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "none",
+      "category": "standard",
+      "group": "cap-raise-no-decision",
+      "related": "none",
+      "recommendation": "Give the two cap raises (agent-kit/procedures/writing-kit-docs.md lines 57 and 63: CHANGELOG.md 12400 to 12700, blueprints.md 4000 to 4100) a reason in the decision record `_docs/decisions/327-commit-guard-reads-head.md`, or size them to the file (blueprints.md is 4032, CHANGELOG.md 12617).",
+      "what": "`procedures/writing-kit-docs.md`, Writing limits, says a cap is raised with a reason at the decision point. The issue's Constraints say \"Cap reset: none\", the decision record `_docs/decisions/327-commit-guard-reads-head.md` does not mention caps, and `make decisions N=327` lists no point. The Engineer's comment states the new sizes but gives no reason. The raises are round numbers above the new sizes (+100 for 33 words, +300 for 221 words). The standard on the issue's line, `_docs/standards/kit-docs.md`, is breached in a small way. Impact L: the caps are right for the files and the outcome is unchanged. Effort S: one sentence in the record.",
+      "how_found": "Read the diff of agent-kit/procedures/writing-kit-docs.md, the decision record and `make decisions N=327`."
+    },
+    {
+      "id": "F-327-11",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "none",
+      "category": "debt",
+      "group": "precommit-conf-lookup-cost",
+      "related": "F-327-7",
+      "recommendation": "In githooks/pre-commit keep the folders already looked up in a bash array and test membership by whole name (as githooks/commit-msg does with in_list), so each folder costs one `git ls-tree` per commit and not one per staged file. Add no newline-joined cache, which is what F-327-7 removed.",
+      "what": "has_conf (githooks/pre-commit lines 74 to 86) runs `git ls-tree` for every ancestor folder of every staged path, with no memory between paths, so the cost grows with files times depth. Fix round 2 dropped the cache because a newline-joined list split a folder name that holds a newline (F-327-7). In a throwaway repo with installed hooks, committing 1500 files in three nested levels took 27.2 s against 11.3 s for the base pre-commit (a131485), and 300 files took 5.4 s against 2.3 s. Both commits were accepted. Impact L: slower but the outcome stays correct. Effort S: one array and its lookup in one file.",
+      "how_found": ".scratch/qa327_r5_perf.py (installed .githooks/ against a131485's hooks, same repo shape, timed `git commit`)."
+    }
+  ]
+}
