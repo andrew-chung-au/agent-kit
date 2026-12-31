@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import builtins
 import contextlib
+import errno
 import hashlib
 import importlib.util
 import io
@@ -174,6 +175,20 @@ class ManifestFormatTest(Base):
         changed = [a for a, b in zip(after, before) if a != b]
         self.assertEqual(len(changed), 1)
         self.assertTrue(changed[0].endswith("  process.md"))
+
+    def test_no_temporary_file_is_left_after_a_first_run_or_a_replace(self):
+        first = self.generate()
+        self.assertEqual(first.returncode, 0, first.stderr)
+        wrote = f"kit-manifest: wrote {self.kit / 'MANIFEST.sha256'} (5 files, version 1.9)"
+        self.assertEqual(self.lines(first), [wrote])
+        self.assertFalse((self.kit / "MANIFEST.sha256.tmp").exists())
+        first_bytes = (self.kit / "MANIFEST.sha256").read_bytes()
+        self.write("process.md", "process, edited\n")
+        second = self.generate()
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertEqual(self.lines(second), [wrote])
+        self.assertFalse((self.kit / "MANIFEST.sha256.tmp").exists())
+        self.assertNotEqual((self.kit / "MANIFEST.sha256").read_bytes(), first_bytes)
 
 
 class GeneratorRefusalTest(Base):
@@ -1014,6 +1029,140 @@ class ManifestScanFailureTest(Base):
 
     def test_scan_os_error(self):
         self.assert_refused_by_scan("os")
+
+
+class ManifestWriteFailureTest(Base):
+    """#322 C1 and C2: a failed write or replace exits 2, writes nothing and cleans up its temp file."""
+
+    def run_main(self, module):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = module.main([str(self.kit), "1.9"])
+        return code, out.getvalue(), err.getvalue()
+
+    def assert_nothing_written(self, code, out, err):
+        self.assertEqual(code, 2)
+        self.assertEqual(out, "")
+        self.assertEqual(err.count("\n"), 1, err)
+        self.assertRegex(err, r"\Akit-manifest: [^\n]+; nothing written\n\Z")
+        self.assertNotIn("Traceback", err)
+
+    def fail_after_partial_write(self, error):
+        real = Path.write_text
+
+        def fake(path, data, *args, **kwargs):
+            if path.name == "MANIFEST.sha256.tmp":
+                real(path, data[:5], *args, **kwargs)
+                raise error
+            return real(path, data, *args, **kwargs)
+
+        return mock.patch.object(Path, "write_text", fake)
+
+    def test_a_write_failure_before_any_byte_exits_2_and_leaves_the_kit_unchanged(self):
+        module = load_manifest_script("kit_manifest_322_c1_before")
+        self.released()
+        before = snapshot(self.project)
+        error = OSError(errno.ENOSPC, "No space left on device")
+        with mock.patch.object(Path, "write_text", side_effect=error):
+            code, out, err = self.run_main(module)
+        self.assert_nothing_written(code, out, err)
+        self.assertIn("No space left on device", err)
+        self.assertFalse((self.kit / "MANIFEST.sha256.tmp").exists())
+        self.assertEqual(snapshot(self.project), before)
+
+    def test_a_write_failure_after_some_bytes_exits_2_and_removes_the_temporary_file(self):
+        module = load_manifest_script("kit_manifest_322_c1_partial")
+        self.released()
+        before = snapshot(self.project)
+        error = OSError(errno.ENOSPC, "No space left on device")
+        with self.fail_after_partial_write(error):
+            code, out, err = self.run_main(module)
+        self.assert_nothing_written(code, out, err)
+        self.assertIn("No space left on device", err)
+        self.assertFalse((self.kit / "MANIFEST.sha256.tmp").exists())
+        self.assertEqual(snapshot(self.project), before)
+
+    def test_a_replace_failure_exits_2_and_removes_the_temporary_file(self):
+        module = load_manifest_script("kit_manifest_322_c1_replace")
+        self.released()
+        before = snapshot(self.project)
+        error = OSError(errno.EACCES, "Permission denied")
+        with mock.patch.object(os, "replace", side_effect=error):
+            code, out, err = self.run_main(module)
+        self.assert_nothing_written(code, out, err)
+        self.assertIn("Permission denied", err)
+        self.assertFalse((self.kit / "MANIFEST.sha256.tmp").exists())
+        self.assertEqual(snapshot(self.project), before)
+
+    def test_a_real_folder_at_the_manifest_path_is_unchanged(self):
+        folder = self.kit / "MANIFEST.sha256"
+        folder.mkdir()
+        (folder / "inside.txt").write_text("inside\n", encoding="utf-8")
+        before = snapshot(self.project)
+        done = self.generate()
+        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+        self.assertEqual(done.stdout, "")
+        self.assertEqual(done.stderr.count("\n"), 1, done.stderr)
+        self.assertRegex(done.stderr, r"\Akit-manifest: [^\n]+; nothing written\n\Z")
+        self.assertNotIn("Traceback", done.stderr)
+        self.assertFalse((self.kit / "MANIFEST.sha256.tmp").exists())
+        self.assertEqual(snapshot(self.project), before)
+
+    def test_a_failed_cleanup_keeps_the_first_reason_and_reports_the_temporary_file(self):
+        module = load_manifest_script("kit_manifest_322_c2")
+        self.released()
+        manifest_bytes = (self.kit / "MANIFEST.sha256").read_bytes()
+        error = OSError(errno.ENOSPC, "No space left on device")
+
+        def deny_unlink(path, *args, **kwargs):
+            raise PermissionError(errno.EACCES, "Permission denied", str(path))
+
+        with self.fail_after_partial_write(error), mock.patch.object(Path, "unlink", deny_unlink):
+            code, out, err = self.run_main(module)
+        self.assertEqual(code, 2)
+        self.assertEqual(out, "")
+        self.assertEqual(err.count("\n"), 1, err)
+        self.assertNotIn("Traceback", err)
+        self.assertIn("No space left on device", err)
+        self.assertRegex(err, r"\Akit-manifest: [^\n]+No space left on device[^\n]*; nothing written; "
+                              r"temporary file left\n\Z")
+        self.assertTrue((self.kit / "MANIFEST.sha256.tmp").exists())
+        self.assertEqual((self.kit / "MANIFEST.sha256").read_bytes(), manifest_bytes)
+
+
+class LeftoverTemporaryFileTest(Base):
+    """#322 C3: a temporary file present before the run is refused and left alone."""
+
+    def assert_refused_leftover(self):
+        done = self.generate()
+        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+        self.assertEqual(done.stdout, "")
+        self.assertEqual(done.stderr.count("\n"), 1, done.stderr)
+        self.assertRegex(done.stderr, r"\Akit-manifest: [^\n]*MANIFEST\.sha256\.tmp[^\n]*; nothing written\n\Z")
+        self.assertNotIn("Traceback", done.stderr)
+
+    def test_a_leftover_file_is_refused_and_unchanged(self):
+        self.released()
+        (self.kit / "MANIFEST.sha256.tmp").write_text("leftover\n", encoding="utf-8")
+        before = snapshot(self.project)
+        self.assert_refused_leftover()
+        self.assertEqual(snapshot(self.project), before)
+
+    def test_a_leftover_folder_is_refused_and_unchanged(self):
+        self.released()
+        folder = self.kit / "MANIFEST.sha256.tmp"
+        folder.mkdir()
+        (folder / "inside.txt").write_text("inside\n", encoding="utf-8")
+        before = snapshot(self.project)
+        self.assert_refused_leftover()
+        self.assertEqual(snapshot(self.project), before)
+
+    def test_a_leftover_symlink_is_refused_and_unchanged(self):
+        self.released()
+        (self.kit / "MANIFEST.sha256.tmp").symlink_to("process.md")
+        before = snapshot(self.project)
+        self.assert_refused_leftover()
+        self.assertEqual(snapshot(self.project), before)
 
 
 if __name__ == "__main__":

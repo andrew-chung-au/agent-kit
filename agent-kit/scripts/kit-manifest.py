@@ -22,7 +22,11 @@ zero-width space, and the line and paragraph separators U+2028 and U+2029); then
 is written. Ordinary non-ASCII names (accented letters, CJK) are accepted. The version must be a plain version (^[0-9]+(\\.[0-9]+)*$).
 
 A manifest detects drift, not tampering: anyone who can change a kit file can change
-the manifest too. Exit 0 written, 2 refused (with a one-line reason). Standard library only.
+the manifest too. Exit 0 written, 2 refused (with a one-line reason): a failed write or
+replace exits 2 with nothing written and leaves an existing MANIFEST.sha256 as it was;
+a failed run removes its own MANIFEST.sha256.tmp and says `temporary file left` if it
+cannot; a leftover MANIFEST.sha256.tmp found before the run is refused and left alone.
+Standard library only.
 """
 from __future__ import annotations
 
@@ -138,6 +142,19 @@ def render(version: str, files: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _failed(reason: str, temporary: Path) -> int:
+    if os.path.lexists(temporary):
+        try:
+            temporary.unlink()
+        except FileNotFoundError:
+            pass
+        except OSError:
+            print(f"kit-manifest: {reason}; nothing written; temporary file left", file=sys.stderr)
+            return 2
+    print(f"kit-manifest: {reason}; nothing written", file=sys.stderr)
+    return 2
+
+
 def main(argv=None) -> int:
     args = sys.argv[1:] if argv is None else argv
     if len(args) != 2:
@@ -148,6 +165,11 @@ def main(argv=None) -> int:
         print(f"kit-manifest: version must be a plain version such as 1.9, not {version!r}; nothing written",
               file=sys.stderr)
         return 2
+    target = kit / MANIFEST
+    temporary = kit / (MANIFEST + ".tmp")
+    if os.path.lexists(temporary):
+        print(f"kit-manifest: {temporary.name} already exists; nothing written", file=sys.stderr)
+        return 2
     try:
         text = render(version, kit_files(kit))
     except KitError as error:
@@ -156,10 +178,14 @@ def main(argv=None) -> int:
     except OSError as error:
         print(f"kit-manifest: {one_line(error)}; nothing written", file=sys.stderr)
         return 2
-    target = kit / MANIFEST
-    temporary = kit / (MANIFEST + ".tmp")
-    temporary.write_text(text, encoding="utf-8", newline="\n")
-    os.replace(temporary, target)
+    try:
+        temporary.write_text(text, encoding="utf-8", newline="\n")
+    except OSError as error:
+        return _failed(f"cannot write {temporary.name}: {one_line(error)}", temporary)
+    try:
+        os.replace(temporary, target)
+    except OSError as error:
+        return _failed(f"cannot replace {target.name}: {one_line(error)}", temporary)
     print(f"kit-manifest: wrote {target} ({text.count(chr(10)) - 1} files, version {version})")
     return 0
 
