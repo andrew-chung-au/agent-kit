@@ -23,8 +23,10 @@ load_conf() {
 # edit, a move or a second file in the working tree can't change what is protected. With no
 # HEAD (a first commit), or when HEAD holds no such file, it is load_conf: the working tree.
 # Sets the same variables, and CONF_SRC to the text it read, which guard_conf_readable checks.
+# For a merge it takes the merge tree as an argument and adds that tree's PROTECTED to HEAD's (#328).
 load_guard_conf() {
-  local prefix entry
+  local prefix entry merge_tree="${1:-}" tree_src="" pattern
+  CONF_SRC_TREE=""
   if ! git rev-parse -q --verify 'HEAD^{commit}' >/dev/null 2>&1; then
     load_conf
     CONF_SRC="$(cat ./agent-kit.conf)"
@@ -34,6 +36,23 @@ load_guard_conf() {
     echo "agent-kit: git can't name this folder, so the protected files are unknown." >&2
     exit 2
   }
+  # A merge (#328): the tree the merge commit will hold is named. Its agent-kit.conf counts with
+  # HEAD's, and when HEAD holds none (a folder the merge makes a project) it is the only one. The
+  # working tree is never read then.
+  if [ -n "$merge_tree" ]; then
+    entry="$(git --literal-pathspecs ls-tree --full-tree "$merge_tree" -- "${prefix}agent-kit.conf")" || {
+      echo "agent-kit: git can't read the merge's files, so the protected files are unknown." >&2
+      exit 2
+    }
+    case "${entry%% *}" in
+      100644 | 100755)
+        tree_src="$(git cat-file blob "$merge_tree:${prefix}agent-kit.conf")" || {
+          echo "agent-kit: git can't read ${prefix}agent-kit.conf of the merge, so the protected files are unknown." >&2
+          exit 2
+        }
+        ;;
+    esac
+  fi
   # --full-tree: ls-tree reads a pathspec from the folder it runs in, and prefix is already
   # the path from the repository root (F-327-1: in a nested project it looked for sub/sub/).
   entry="$(git --literal-pathspecs ls-tree --full-tree HEAD -- "${prefix}agent-kit.conf")" || {
@@ -41,13 +60,18 @@ load_guard_conf() {
     exit 2
   }
   case "${entry%% *}" in
-    100644 | 100755) ;;
-    *) load_conf; CONF_SRC="$(cat ./agent-kit.conf)"; return ;;
+    100644 | 100755)
+      CONF_SRC="$(git cat-file blob "HEAD:${prefix}agent-kit.conf")" || {
+        echo "agent-kit: git can't read HEAD:${prefix}agent-kit.conf, so the protected files are unknown." >&2
+        exit 2
+      }
+      ;;
+    *)
+      if [ -z "$tree_src" ]; then load_conf; CONF_SRC="$(cat ./agent-kit.conf)"; return; fi
+      CONF_SRC="$tree_src"
+      tree_src=""
+      ;;
   esac
-  CONF_SRC="$(git cat-file blob "HEAD:${prefix}agent-kit.conf")" || {
-    echo "agent-kit: git can't read HEAD:${prefix}agent-kit.conf, so the protected files are unknown." >&2
-    exit 2
-  }
   KIT_DIR="_docs/agent-kit"
   TEST_CMD="make test"
   LINT_CMD=""
@@ -57,10 +81,22 @@ load_guard_conf() {
   ALLOWED=()
   PROTECTED=()
   eval "$CONF_SRC"
+  # The merge's own list adds to HEAD's. It is read in a subshell, so nothing else it sets counts,
+  # and only when bash can read it (guard_conf_readable refuses the rest).
+  if [ -n "$tree_src" ] && [ "$tree_src" != "$CONF_SRC" ]; then
+    CONF_SRC_TREE="$tree_src"
+    if bash -n <<< "$tree_src" 2>/dev/null; then
+      while IFS= read -r -d '' pattern; do
+        PROTECTED+=("$pattern")
+      done < <(PROTECTED=(); eval "$tree_src" >/dev/null 2>&1; printf '%s\0' ${PROTECTED[@]+"${PROTECTED[@]}"})
+    fi
+  fi
 }
 
 # guard_conf_readable: whether bash can read the text load_guard_conf took.
-guard_conf_readable() { bash -n <<< "$CONF_SRC" 2>/dev/null; }
+guard_conf_readable() {
+  bash -n <<< "$CONF_SRC" 2>/dev/null && { [ -z "${CONF_SRC_TREE:-}" ] || bash -n <<< "$CONF_SRC_TREE" 2>/dev/null; }
+}
 
 # matches_any PATH PATTERN... : true if PATH matches any pattern ("*" crosses "/").
 matches_any() {
