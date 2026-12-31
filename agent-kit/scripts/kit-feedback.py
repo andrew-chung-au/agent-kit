@@ -153,7 +153,7 @@ def _scrub(message: str, args) -> str:
         if not _NAME_CONTROL.search(raw):
             try:
                 forms.append((str(Path(raw).resolve()), label))
-            except OSError:
+            except (OSError, RuntimeError):
                 pass
     for folder, label in ((Path.cwd(), "<working folder>"), (Path.home(), "~")):
         forms.append((str(folder), label))
