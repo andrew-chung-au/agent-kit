@@ -184,6 +184,42 @@ class BaseTest(VerifyCase):
                 self.assertNotIn("VERIFY: PASS", r.stdout)
 
 
+class UnresolvedBaseTest(VerifyCase):
+    """#269 C19: a BASE that names no commit fails under its own name, before any check."""
+
+    def test_an_unresolvable_base_is_named_and_stops_before_any_check(self):  # case 1
+        self.conf(TEST_CMD="echo RAN-THE-TESTS")
+        self.change("src.txt", "two\n")
+        for bad in ("1" * 40, "origin/nope"):
+            with self.subTest(base=bad):
+                r = self.verify(bad)
+                self.assertEqual(r.returncode, 1, r.stdout)
+                self.assertIn("BASE %s is not a commit in this clone" % bad, r.stdout)
+                self.assertIn("VERIFY: FAIL", r.stdout)
+                for absent in ("whitespace errors", "No test files changed", "RAN-THE-TESTS", "Weakened tests",
+                               "bad object", "Changes in this folder"):
+                    self.assertNotIn(absent, r.stdout)
+
+    def test_a_resolving_base_is_unchanged(self):  # case 2
+        self.conf(TEST_CMD="true")
+        self.change("src.txt", "two\n")
+        r = self.verify(self.base)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("VERIFY: PASS", r.stdout)
+        self.assertIn("PASS: no whitespace errors", r.stdout)
+        self.assertIn("No test files changed.", r.stdout)
+        self.assertNotIn("is not a commit", r.stdout)
+
+    def test_an_all_zero_base_is_unchanged(self):  # case 3
+        self.conf(TEST_CMD="true")
+        self.git("checkout", "-q", "--detach")
+        r = self.verify(ZERO)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("BASE:", r.stdout)
+        self.assertIn("PASS: no whitespace errors", r.stdout)
+        self.assertNotIn("is not a commit", r.stdout)
+
+
 class UntrackedTest(VerifyCase):
     """C9 of #293: an untracked, non-ignored file is checked as a new file."""
 

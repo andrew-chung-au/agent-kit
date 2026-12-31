@@ -9,7 +9,7 @@ import unittest
 
 from kit_repo import KIT, KitTestCase
 
-HOOKS = ("pre-commit", "pre-merge-commit", "pre-push", "post-checkout", "post-commit", "post-merge")
+HOOKS = ("pre-commit", "pre-merge-commit", "commit-msg", "pre-push", "post-checkout", "post-commit", "post-merge")
 LFS_HOOKS = ("pre-push", "post-checkout", "post-commit", "post-merge")
 
 
@@ -85,10 +85,10 @@ class RefusedTest(InstallHooksCase):
             self.assertTrue((self.githooks / hook).is_file(), hook)
 
     def test_a_foreign_hook_in_git_hooks_is_refused_without_force_and_replaced_with_it(self):
-        self.git_hook("commit-msg", "#!/bin/sh\necho custom\n")
+        self.git_hook("prepare-commit-msg", "#!/bin/sh\necho custom\n")
         r = self.install()
         self.assertEqual(r.returncode, 1)
-        self.assertIn("commit-msg", r.stderr)
+        self.assertIn("prepare-commit-msg", r.stderr)
         self.assert_nothing_installed()
         r = self.install(FORCE="1")
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -123,7 +123,7 @@ class RefusedTest(InstallHooksCase):
 
 
 class InstalledTest(InstallHooksCase):
-    def test_a_clean_repo_gets_the_six_hooks(self):
+    def test_a_clean_repo_gets_the_seven_hooks(self):
         r = self.install()
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.hooks_path(), ".githooks")
@@ -140,11 +140,27 @@ class InstalledTest(InstallHooksCase):
         self.assertEqual(installed.read_bytes(), (KIT / "githooks" / "pre-merge-commit").read_bytes())
         self.assertTrue(installed.stat().st_mode & 0o100)
 
+    def test_an_older_kit_gains_commit_msg_and_a_foreign_one_is_left_alone(self):  # #258 C2
+        self.githooks.mkdir()
+        for hook in ("pre-commit", "pre-merge-commit"):
+            (self.githooks / hook).write_text("#!/bin/sh\n# agent-kit-hooks-version: 1\n", encoding="utf-8")
+        r = self.install()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("installed .githooks/commit-msg", r.stdout)
+        installed = self.githooks / "commit-msg"
+        self.assertEqual(installed.read_bytes(), (KIT / "githooks" / "commit-msg").read_bytes())
+        self.assertTrue(installed.stat().st_mode & 0o100)
+        installed.write_text("#!/bin/sh\necho mine\n", encoding="utf-8")
+        r = self.install()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn(".githooks/commit-msg exists and isn't a kit or Git LFS hook", r.stderr)
+        self.assertIn("echo mine", installed.read_text(encoding="utf-8"))
+
     def test_running_it_again_changes_nothing(self):
         self.install()
         r = self.install()
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(r.stdout.count("is up to date"), 6)
+        self.assertEqual(r.stdout.count("is up to date"), 7)
 
     def test_pre_merge_commit_is_up_to_date_on_a_rerun(self):
         self.install()

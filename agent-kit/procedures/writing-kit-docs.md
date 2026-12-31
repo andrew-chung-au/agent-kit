@@ -54,24 +54,24 @@ At the end of the issue, each row the grade names is set to its file's size then
 
 | File | Cap |
 |---|---|
-| `CHANGELOG.md` | 11600 |
+| `CHANGELOG.md` | 12400 |
 | `README.md` | 2700 |
 | `antigravity/START.md` | 1800 |
 | `antigravity/agents/pm.md` | 100 |
 | `antigravity/agents/qa-engineer.md` | 100 |
 | `antigravity/agents/software-engineer.md` | 100 |
-| `blueprints.md` | 3900 |
+| `blueprints.md` | 4000 |
 | `claude-code/START.md` | 1500 |
 | `claude-code/agents/pm.md` | 100 |
 | `claude-code/agents/qa-engineer.md` | 100 |
-| `claude-code/agents/software-engineer.md` | 100 |
+| `claude-code/agents/software-engineer.md` | 200 |
 | `claude-code/skills/sweep/SKILL.md` | 100 |
 | `codebuddy/START.md` | 1800 |
 | `codebuddy/agents/pm.md` | 100 |
 | `codebuddy/agents/qa-engineer.md` | 100 |
 | `codebuddy/agents/software-engineer.md` | 100 |
 | `codebuddy/skills/sweep/SKILL.md` | 100 |
-| `customizing.md` | 3700 |
+| `customizing.md` | 3800 |
 | `environments/local-sandbox/README.md` | 1800 |
 | `environments.md` | 2100 |
 | `install-and-upgrade.md` | 4700 |
@@ -82,8 +82,9 @@ At the end of the issue, each row the grade names is set to its file's size then
 | `opencode/agents/software-engineer.md` | 100 |
 | `opencode/skills/sweep/SKILL.md` | 100 |
 | `permissions.md` | 4600 |
-| `process.md` | 8100 |
+| `process.md` | 8400 |
 | `procedures/asking-the-human.md` | 1800 |
+| `procedures/choosing-next-issue.md` | 400 |
 | `procedures/duplication-register.md` | 500 |
 | `procedures/formats.md` | 2300 |
 | `procedures/kit-import.md` | 1000 |
@@ -94,8 +95,8 @@ At the end of the issue, each row the grade names is set to its file's size then
 | `procedures/processes.md` | 100 |
 | `procedures/session-summary.md` | 600 |
 | `procedures/sweep.md` | 800 |
-| `procedures/verify.md` | 500 |
-| `procedures/writing-kit-docs.md` | 1600 |
+| `procedures/verify.md` | 600 |
+| `procedures/writing-kit-docs.md` | 1700 |
 | `releasing.md` | 700 |
 | `setup.md` | 1600 |
 | `team/pm.md` | 1700 |

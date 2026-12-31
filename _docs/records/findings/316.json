@@ -1,0 +1,58 @@
+{
+  "issue": 316,
+  "logged": "2026-12-29T22:30Z",
+  "findings": [
+    {
+      "id": "F-316-1",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "C1",
+      "category": "defect",
+      "group": "report-count-wording",
+      "related": "none",
+      "recommendation": "In the Part 1 trace, give #242 a source (follow-up of the stops in the #204, #206 and #239 ledgers, as its body says), so the table and the \"16 of the 22 were follow-ups\" count agree.",
+      "what": "The Part 1 trace row for #242 says \"filed 11-23; parent not recorded\", but the count under the table puts 16 of 22 closes as follow-ups. The table lists 15 follow-up rows without #242, and #242's body names the #204, #206 and #239 ledgers as its source. The same 16 is repeated in Part 3 under option (e). Impact L: a source cell and a count disagree by one, and no conclusion changes. Effort S: one table cell.",
+      "how_found": "Counted the Source column of the Part 1 trace and read the body of #242 in the first QA launch (.scratch/qa-316-recompute2.py). `git diff e1e6037 HEAD` on the report is empty, so it is unchanged."
+    },
+    {
+      "id": "F-316-2",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "C4",
+      "category": "defect",
+      "group": "report-count-wording",
+      "related": "none",
+      "recommendation": "State in Part 3 and Part 4 that the 6,223 characters for the 61 open titles include 8 characters of overhead per title (\"#NNN \" and a newline), or give 5,735 for the titles alone.",
+      "what": "The report says the 61 open titles total 6,223 characters (Part 3, Part 4, Part 5 and the C6 reason). The titles alone total 5,735 characters; the figure adds 8 per title (.scratch/analyze-316-sizes.py line 19) and does not say so. The ratios (59 times, about twice) move by under 9 percent. Impact L: an unstated overhead in a size estimate, and the conclusions hold. Effort S: one sentence or one number.",
+      "how_found": "Recomputed with .scratch/qa-316-recompute.py in the first QA launch. The report is unchanged since e1e6037."
+    },
+    {
+      "id": "F-316-3",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "C3",
+      "category": "defect",
+      "group": "report-count-wording",
+      "related": "none",
+      "recommendation": "In Part 3 option (e), count #316 among the issues created and claimed since 12-12 (7 of 14), or say it is left out because it is the research issue itself.",
+      "what": "Part 3 says 6 of the 14 issues created since 12-12 were claimed by 12-29 (#298, #300, #310, #311, #321, #325). #316 is among the 14 and its Claim comment is dated 2026-12-29T21:49Z, so the count is 7 unless #316 is left out on purpose, which the text does not say. Impact L: the claim is off by one and the argument about follow-ups is unchanged. Effort S: one clause.",
+      "how_found": "Listed the issues created since 12-12 in .scratch/qa-316-recompute.py in the first QA launch. The report is unchanged since e1e6037."
+    },
+    {
+      "id": "F-316-5",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "none",
+      "category": "defect",
+      "group": "next-issue-rule-reading",
+      "related": "F-316-4",
+      "recommendation": "In step 2 of `agent-kit/procedures/choosing-next-issue.md`, name which order \"the order\" is (the plan order of step 3's last tier, or the whole step 3 ranking, which would mean moving step 3 before step 2). The human approved the sentence as worded, so the orchestrator takes this to the human; log it unless the human wants it changed.",
+      "what": "The F-316-4 fix says to read the Why and findings \"only of the candidates the order puts first\" (line 6). Step 2 comes before step 3 (\"Order the candidates\"), and Backlog in `process.md` calls the plan \"the agreed order\". An agent reading in sequence can take \"the order\" as the plan order or as the importance ranking that step 3 only defines afterwards. The three-body limit still holds in both readings, so the failure F-316-4 named (reading every approved issue) is gone. Impact L: a vague reference where either reading keeps the limit of three and the outcome stays correct. Effort S: one word or one clause in one sentence.",
+      "how_found": "Read `agent-kit/procedures/choosing-next-issue.md` lines 6 and 7 together with `process.md`, Backlog (a fix check had raised it), and graded it myself."
+    }
+  ]
+}

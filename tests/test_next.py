@@ -83,9 +83,11 @@ def close(n: int) -> dict:
              "Summary: _session-summaries/x.md", n)
 
 
-def ledger_point(k: int, mode: str, effort: str = "S") -> dict:
-    """An open point of issue 7, as decisions.read_ledger returns it."""
-    return {"id": f"D-7-{k}", "answer": None, "mode": mode, "effort": effort, "rework": False, "reworked": None}
+def ledger_point(k: int, mode: str, effort: str = "S", kind: str = "choice", answer=None, rework=False,
+                 reworked=None) -> dict:
+    """A point of issue 7, as decisions.read_ledger returns it (open unless answered)."""
+    return {"id": f"D-7-{k}", "kind": kind, "answer": answer, "mode": mode, "effort": effort, "rework": rework,
+            "reworked": reworked, "rollback": "put the approved text back"}
 
 
 def ctx(comments, labels=("approved",), body=BODY, points=None, reflections=(), elsewhere=0) -> dict:
@@ -486,6 +488,198 @@ class ContinuedPointTest(unittest.TestCase):
         context = ctx([pm(), eng(1)], points=self.points(ledger_point(1, "continue")))
         self.assertEqual(nxt.advise(context)[1], 0)
         self.assertEqual(nxt.advise(dict(context, values=values))[1], 3)
+
+
+APPROVED_BODY = "The approved text, before the body point.\n"
+APPROVED = issue_record.body_digest(APPROVED_BODY)
+BETWEEN_BODY = "The text after the first of two body points.\n"
+BETWEEN = issue_record.body_digest(BETWEEN_BODY)
+
+
+def groomed(n, label_first, digest=APPROVED, tier="standard"):
+    """The grooming hash record: label-first (`approved label`) or groom-first."""
+    by = "approved label" if label_first else "human in session, 2026-12-09"
+    return c(f"PM: groomed\nGrooming authorised by: {by}\nProposed tier: {tier}\nBody sha256: {digest}", n)
+
+
+def confirm(n, digest=APPROVED):
+    return c(f"Orchestrator: Confirm\nApproved by: human confirmation in session, 2026-12-09\nBody sha256: {digest}", n)
+
+
+def edit(n, continued=(" D-7-1",), digest=DIGEST, tier="standard"):
+    """A body point's hash record: its `Continued:` lines (each the text after the colon)."""
+    lines = ["PM: body point"] + [f"Continued:{v}" for v in continued] + ([f"Proposed tier: {tier}"] if tier else [])
+    return c("\n".join(lines + [f"Body sha256: {digest}"]), n)
+
+
+def again(n, digest=DIGEST, tier="standard"):
+    """A hash record without `Continued:` (and without `Grooming authorised by:`)."""
+    return c(f"PM: recorded again\nProposed tier: {tier}\nBody sha256: {digest}", n)
+
+
+def body_point(k=1, **kw):
+    return {f"D-7-{k}": ledger_point(k, kw.pop("mode", "continue"), kind=kw.pop("kind", "body"), **kw)}
+
+
+APPROVE = {"answer": "approve"}
+REJECT = {"answer": "reject", "rework": True}
+
+
+class BodyPointTest(unittest.TestCase):
+    """#325 C3 to C5: make next offers no launch on an edited body that nothing backs."""
+
+    # The record before the edit, on each path: groom-first, and label-first with its Confirm.
+    BEFORE = {"groom-first": [groomed(0, False)], "label-first": [groomed(0, True), confirm(1)]}
+
+    def assert_refused(self, comments, points, *named, **kw):
+        lines, code = advise(comments, points=points, **kw)
+        self.assertEqual((field(lines, "State"), code), (["confirm-missing"], 3), lines)
+        self.assertEqual(field(lines, "Role"), [])
+        human = field(lines, "Human")
+        self.assertTrue(all("(mode stop)" in h for h in human[1:]), lines)  # an open stop point waits too
+        for text in named + ("the human confirms the current text", "the PM puts the approved text back"):
+            self.assertIn(text, human[0])
+        self.assertEqual(field(lines, "Rule"), ["`process.md`, Approved text"])
+        return lines
+
+    def assert_goes_on(self, comments, points, state="engineer-due", **kw):
+        lines, code = advise(comments, points=points, **kw)
+        self.assertEqual((field(lines, "State"), code), ([state], 0), lines)
+        self.assertEqual(field(lines, "Human"), ["none"])
+        return lines
+
+    def test_c3_a_continued_line_that_names_no_one_point(self):
+        cases = {"two ids on one line": (" D-7-1, D-7-2",), "not an id": (" soon",), "no space": ("D-7-1",),
+                 "empty": ("",), "two lines": (" D-7-1", " D-7-1")}
+        for path, before in self.BEFORE.items():
+            for name, continued in cases.items():
+                with self.subTest(path=path, case=name):
+                    self.assert_refused(before + [edit(2, continued)], body_point(), "needs exactly one")
+
+    def test_c3_a_named_point_the_ledger_does_not_back(self):
+        cases = {
+            "not in the ledger": ({}, (" D-7-1",), "is not in this issue's ledger"),
+            "another issue's point": (body_point(), (" D-8-1",), "a point of another issue"),
+            "another kind": (body_point(kind="choice"), (" D-7-1",), "of kind choice"),
+            "a stop point": (body_point(mode="stop"), (" D-7-1",), "is a stop point of kind body"),
+        }
+        for path, before in self.BEFORE.items():
+            for name, (points, continued, reason) in cases.items():
+                with self.subTest(path=path, case=name):
+                    point = continued[0].strip()
+                    self.assert_refused(before + [edit(2, continued)], points, point, reason)
+
+    def test_c3_label_first_without_a_confirm_before_the_edit(self):
+        comments = [groomed(0, True), edit(1), confirm(2)]  # a Confirm of the approved hash, but after it
+        self.assert_refused(comments, body_point(), "D-7-1", "the text before the edit was never confirmed")
+        self.assert_refused([groomed(0, True), edit(1)], body_point(), "never confirmed")
+
+    def test_c3_label_first_with_no_continued_line(self):
+        # Today a repeated record without a Grooming authorised by: line skipped the Confirm check.
+        self.assert_refused([groomed(0, True), again(1, digest=APPROVED)], {}, "label-first path",
+                            body=APPROVED_BODY)
+        self.assert_refused([groomed(0, True), confirm(1), again(2)], {}, "label-first path")
+
+    def test_c4_a_confirm_of_the_current_hash_goes_on_whatever_continued_says(self):
+        for path, before in self.BEFORE.items():
+            for continued in ((" soon",), (" D-7-1", " D-7-2"), (" D-8-1",)):
+                with self.subTest(path=path, continued=continued):
+                    self.assert_goes_on(before + [edit(2, continued), confirm(3, DIGEST)], {})
+
+    def test_c4_an_open_continued_body_point(self):
+        for path, before in self.BEFORE.items():
+            with self.subTest(path=path):
+                lines = self.assert_goes_on(before + [edit(2)], body_point())
+                self.assertEqual(field(lines, "Missing"), ["none"])
+                self.assertEqual(field(lines, "Role"), ["Engineer"])
+
+    def test_c4_an_approved_point_recorded_again(self):
+        for path, before in self.BEFORE.items():
+            for answer in (APPROVE, {"answer": "q1=A"}):  # by an answer or by silence: both are approve
+                with self.subTest(path=path, answer=answer):
+                    lines = self.assert_goes_on(before + [edit(2), again(3)], body_point(**answer))
+                    self.assertEqual(field(lines, "Missing"), ["none"])
+
+    def test_c4_an_approved_point_not_yet_recorded_again(self):
+        for path, before in self.BEFORE.items():
+            with self.subTest(path=path):
+                lines = self.assert_goes_on(before + [edit(2)], body_point(**APPROVE))
+                self.assertEqual(field(lines, "Role"), ["Engineer"])
+                self.assertEqual(field(lines, "Missing"), [f"a PM: hash record of Body sha256 {DIGEST} without a "
+                                                           "Continued: line (D-7-1 is approved)"])
+
+    def test_c4_groom_first_with_no_continued_line(self):
+        self.assert_goes_on([groomed(0, False, digest=DIGEST), again(1)], {})
+        self.assert_goes_on([groomed(0, False), again(1, digest=APPROVED)], {}, body=APPROVED_BODY)
+
+    def test_c5_a_rejected_point_or_another_option_sends_the_body_back(self):
+        cases = {
+            "rejected": ([edit(2)], REJECT, "put the approved text back"),
+            "another option": ([edit(2)], {"answer": "q1=B", "rework": True}, "the option the human chose (q1=B)"),
+            "recorded again without Continued": ([edit(2), again(3)], REJECT, "put the approved text back"),
+            "a reworked entry": ([edit(2)], dict(REJECT, reworked="abc1234"), "put the approved text back"),
+        }
+        for path, before in self.BEFORE.items():
+            for name, (after, answer, step) in cases.items():
+                with self.subTest(path=path, case=name):
+                    lines = self.assert_goes_on(before + after, body_point(**answer), state="body-rework-due")
+                    self.assertIn(step, field(lines, "Next")[0])
+                    self.assertTrue(field(lines, "Next")[0].startswith("launch the PM"))
+                    self.assertEqual(field(lines, "Role"), [])
+
+    def test_c5_with_a_stop_point_open_it_waits(self):
+        points = dict(body_point(**REJECT), **body_point(2, mode="stop", kind="scope"))
+        lines, code = advise(self.BEFORE["groom-first"] + [edit(2)], points=points)
+        self.assertEqual((field(lines, "State"), code), (["body-rework-due"], 3))
+        self.assertIn("D-7-2", field(lines, "Human")[0])
+
+    def test_c5_the_approved_text_back_goes_on_with_the_rework_item(self):
+        for path, before in self.BEFORE.items():
+            with self.subTest(path=path):
+                comments = before + [edit(2), again(3, digest=APPROVED)]
+                lines = self.assert_goes_on(comments, body_point(**REJECT), body=APPROVED_BODY)
+                self.assertEqual(field(lines, "Input"), ["rework D-7-1: put the approved text back"])
+
+
+class ContinuedTierTest(unittest.TestCase):
+    """#325 C6: make next reads the tier floor; one QA PASS after the last commit, the point approved."""
+
+    HEAVY_RECORD = pm("heavy", digest=APPROVED, n=0)
+    ONE_PASS = [eng(5), qpass(6), rec(7, 6)]
+
+    def state(self, comments, labels=("approved",)):
+        points = dict(body_point(**APPROVE), **body_point(2, **APPROVE))
+        lines, code = advise(comments + self.ONE_PASS, labels=labels, points=points)
+        self.assertEqual(code, 0, lines)
+        return field(lines, "State")[0]
+
+    def test_refused_on_an_approved_heavy_record(self):
+        cases = {
+            "standard": [self.HEAVY_RECORD, edit(1)],
+            "no tier line": [self.HEAVY_RECORD, edit(1, tier=None)],
+            "standard, then a record without Continued": [self.HEAVY_RECORD, edit(1), again(2)],
+            "no tier line, then a record without Continued": [self.HEAVY_RECORD, edit(1, tier=None), again(2)],
+            "two edits, both standard, the first approved in between": [
+                self.HEAVY_RECORD, edit(1, digest=BETWEEN), again(2, digest=BETWEEN), edit(3, (" D-7-2",))],
+        }
+        for name, comments in cases.items():
+            with self.subTest(case=name):
+                self.assertEqual(self.state(comments), "second-qa-due")
+
+    def test_the_same_result_as_today(self):
+        self.assertEqual(self.state([pm("standard", digest=APPROVED), edit(1, tier="heavy")]), "second-qa-due")
+        self.assertEqual(self.state([edit(1)]), "second-qa-due")  # no approved record: Heavy
+        self.assertEqual(self.state([self.HEAVY_RECORD, edit(1)], ("approved", "tier:heavy")), "second-qa-due")
+
+    def test_closed_after_one_pass(self):
+        self.assertEqual(self.state([pm("standard", digest=APPROVED), edit(1)]), "close-comment-due")
+        self.assertEqual(self.state([self.HEAVY_RECORD, edit(1)], ("approved", "tier:standard")),
+                         "close-comment-due")
+
+    def test_a_malformed_approved_tier_line_is_unknown(self):
+        lines, code = advise([pm("hevy", digest=APPROVED), edit(1)] + self.ONE_PASS, points=body_point(**APPROVE))
+        self.assertEqual((lines[0], code), ("State: unknown", 1))
+        self.assertIn("'Proposed tier: hevy'", field(lines, "Reason")[0])
 
 
 class InProcessReflectionTest(unittest.TestCase):

@@ -105,8 +105,9 @@ class GroomAheadTest(unittest.TestCase):
         lifecycle = between(self.process, "## Lifecycle", "## Commits and pushes")
         step3 = re.search(r"(?:^| )3\. (.*?)(?= 4\. )", lifecycle).group(1)
         step4 = re.search(r"(?:^| )4\. (.*?)(?= 5\. )", lifecycle).group(1)
-        for needle in ("Where the latest valid `PM:` comment records `Grooming authorised by: approved "
-                       "label`, the hash check is not enough: launch only after an owner "
+        # #325 C7: the newest hash record with a Grooming authorised by: line decides the path.
+        for needle in ("Where the newest owner `PM:` hash record with a `Grooming authorised by:` line says "
+                       "`approved label`, the hash check is not enough: launch only after an owner "
                        "`Orchestrator:` Confirm comment with `Approved by: human confirmation in "
                        "session, <date>` naming the current `Body sha256:` exists",
                        "A label alone, even with a matching `PM:` hash, doesn't start work in that path"):

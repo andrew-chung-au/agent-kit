@@ -1,6 +1,7 @@
 ---
 name: software-engineer
 description: Software Engineer for this project's agent-kit process. Implements one groomed GitHub issue, with tests, runs Verify and commits. Use after the PM has groomed the issue.
+disallowedTools: Artifact, ArtifactComments, ArtifactData
 hooks:
   Stop:
     - hooks:

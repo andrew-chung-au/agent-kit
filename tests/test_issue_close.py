@@ -591,6 +591,66 @@ class ProposalTierTest(CloseBase):
         self.refuse_view([record, engineer(2), qa_pass(3), close_comment(4)], "needs 2 owner QA PASS")
 
 
+APPROVED_BODY = "The approved text, before the body point.\n"
+BETWEEN_BODY = "The text after the first of two body points.\n"
+
+
+def continued_record(tier, n: int, point: str = "D-7-1", body: str = BODY) -> dict:
+    """An owner `PM:` hash record of a body point's edit (#242): a `Continued:` line and, unless
+    tier is None, a proposal."""
+    lines = ["PM: body point", f"Continued: {point}"] + ([f"Proposed tier: {tier}"] if tier else [])
+    return comment("\n".join(lines + [f"Body sha256: {issue_hash.body_digest(body)}"]), n)
+
+
+class ContinuedTierTest(CloseBase):
+    """#325 C6: a `Continued:` record never lowers the tier below the approved record's."""
+
+    HEAVY_RECORD = pm_record("heavy", body=APPROVED_BODY, n=0)
+    ONE_PASS = [engineer(5), qa_pass(6), close_comment(7)]
+
+    def test_an_approved_heavy_record_keeps_two_passes(self):
+        cases = {
+            "a Continued record that says standard": [self.HEAVY_RECORD, continued_record("standard", 1)],
+            "a Continued record with no tier line": [self.HEAVY_RECORD, continued_record(None, 1)],
+            "then a record without Continued that says standard": [
+                self.HEAVY_RECORD, continued_record("standard", 1), pm_record("standard", n=2)],
+            "no tier line, then a record without Continued that says standard": [
+                self.HEAVY_RECORD, continued_record(None, 1), pm_record("standard", n=2)],
+            "two edits in a row, both standard, the first approved in between": [
+                self.HEAVY_RECORD, continued_record("standard", 1, body=BETWEEN_BODY),
+                pm_record("standard", body=BETWEEN_BODY, n=2), continued_record("standard", 3, point="D-7-2")],
+        }
+        for name, comments in cases.items():
+            with self.subTest(case=name):
+                self.refuse_view(comments + self.ONE_PASS, "needs 2 owner QA PASS")
+
+    def test_the_same_result_as_today(self):
+        cases = {
+            "a Standard record, then a Continued record that says heavy": (
+                [pm_record("standard", body=APPROVED_BODY), continued_record("heavy", 1)], ("approved",)),
+            "a Continued record with no approved record before it": (
+                [continued_record("standard", 1)], ("approved",)),
+            "a tier:heavy label": ([self.HEAVY_RECORD, continued_record("standard", 1)], ("approved", "tier:heavy")),
+        }
+        for name, (comments, labels) in cases.items():
+            with self.subTest(case=name):
+                self.refuse_view(comments + self.ONE_PASS, "needs 2 owner QA PASS", labels=labels)
+
+    def test_closed_after_one_pass(self):
+        self.close_ok([pm_record("standard", body=APPROVED_BODY), continued_record("standard", 1)] + self.ONE_PASS)
+        self.close_ok([self.HEAVY_RECORD, continued_record("standard", 1)] + self.ONE_PASS,
+                      labels=("approved", "tier:standard"))
+
+    def test_a_malformed_tier_line_on_the_approved_record_is_refused(self):
+        self.refuse_view([pm_record("hevy", body=APPROVED_BODY), continued_record("standard", 1)] + self.ONE_PASS,
+                         "the first owner PM: comment for the approved record's hash has 'Proposed tier: hevy'")
+
+    def test_without_a_continued_line_the_tier_reads_as_today(self):
+        # A record of an earlier hash with a Continued: line doesn't count: the current one has none.
+        self.close_ok([self.HEAVY_RECORD, continued_record("heavy", 1, body=BETWEEN_BODY),
+                       pm_record("standard", n=2)] + self.ONE_PASS)
+
+
 class UnprovenTierTest(CloseBase):
     """#219 C3: no owner PM: comment names the body's hash, so CLOSE_UNPROVEN_TIER decides."""
 

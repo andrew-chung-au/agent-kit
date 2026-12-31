@@ -10,7 +10,15 @@ The rules here:
 - the QA verdict of a comment (verdict_of);
 - an `Engineer:` comment that reports a commit (reports_commit);
 - `Body sha256:` and `Proposed tier:` (recorded_hash, proposed_tier, body_digest);
-- the effective tier (tier_record, effective_tier);
+- the hash records, their `Continued: D-<issue>-<n>` lines and the approved record
+  (hash_records, continued_values, approved_record; #325), which next.py reads to judge an
+  edited body;
+- the effective tier (tier_record, proposal_for, effective_tier). With no tier label and a
+  record of the current hash that has a `Continued:` line, the tier is the higher of the
+  current hash's reading and the approved record's hash's, read the same way; Heavy when
+  there is no approved record; a malformed `Proposed tier:` on the approved record's first
+  proposal refuses (#325 C6). A `Continued:` record never lowers the tier. A tier label still
+  wins, lowering included;
 - waivers and the Close comment's lines (line_value, waived_gates, close_comment, and the
   whole close decision, check_close).
 
@@ -30,6 +38,7 @@ HASH_LINE = re.compile(r"Body sha256: ([0-9a-f]{64})")
 PROPOSED = re.compile(r"Proposed tier:[ \t]*(.*?)[ \t]*$")
 TIERS = ("light", "standard", "heavy")
 WAIVED = re.compile(r"^Waived: (.*?)[ \t]*$", re.M)
+CONTINUED = re.compile(r"Continued:(.*?)[ \t]*")
 
 
 class Refused(Exception):
@@ -161,6 +170,54 @@ def label_tier(names):
         "tier:light" in names and "tier:standard" not in names) else "standard"
 
 
+def hash_records(comments):
+    """The hash records (#325): the owner `PM:` comments with a `Body sha256:` line, in order."""
+    return [c for c in prefixed(comments, "PM:") if recorded_hash(c[2]) is not None]
+
+
+def continued_values(text):
+    """What follows `Continued:` on each of a comment's `Continued:` lines (from column 1;
+    spaces at the end left out), in order. A body point's record has exactly one, whose text is
+    one space and a decision point id (#325); any `Continued:` line counts as one."""
+    # splitlines(), as recorded_hash reads lines, so a CRLF or bare-CR line is found too.
+    return [match.group(1) for match in map(CONTINUED.fullmatch, text.splitlines()) if match]
+
+
+def approved_record(comments, digest):
+    """The approved record for a body whose hash is `digest` (#325): the newest hash record
+    before the first record of `digest` with a `Continued:` line that names another hash and
+    has no `Continued:` line on it or on an earlier record of its own hash. None when no record
+    of `digest` has a `Continued:` line, or when no record before it qualifies."""
+    records = hash_records(comments)
+    first = next((i for i, c in enumerate(records)
+                  if recorded_hash(c[2]) == digest and continued_values(c[2])), None)
+    if first is None:
+        return None
+    edited = set()  # hashes with a Continued: record so far
+    found = None
+    for comment in records[:first]:
+        value = recorded_hash(comment[2])
+        if continued_values(comment[2]):
+            edited.add(value)
+        if value != digest and value not in edited:
+            found = comment
+    return found
+
+
+def proposal_for(comments, digest):
+    """(proven, proposed): whether an owner PM: comment names `digest`, and the value of the
+    first one's `Proposed tier:` line that has one (None when none has)."""
+    proven = False
+    for stamp, index, text in comments:
+        if not text.startswith("PM:") or recorded_hash(text) != digest:
+            continue
+        proven = True
+        value = proposed_tier(text)
+        if value is not None:
+            return True, value
+    return proven, None
+
+
 def tier_record(names, comments, issue_body):
     """(label tier, labelled, proven, proposed): what the labels and the first owner PM:
     proposal for the current body's hash say, with no setting read. CannotTell for a
@@ -170,18 +227,19 @@ def tier_record(names, comments, issue_body):
         return tier, True, True, None
     if not isinstance(issue_body, str):
         raise CannotTell()  # a missing or non-text body is "cannot tell"
-    digest = body_digest(issue_body)
-    proven = False
-    proposed = None
-    for stamp, index, text in comments:
-        if not text.startswith("PM:") or recorded_hash(text) != digest:
-            continue
-        proven = True
-        value = proposed_tier(text)
-        if value is not None:
-            proposed = value
-            break
+    proven, proposed = proposal_for(comments, body_digest(issue_body))
     return tier, False, proven, proposed
+
+
+def proposal_tier(proposed, which):
+    """Standard, or Heavy for a `heavy` proposal; Refused on a malformed value (Light has no
+    effect without its label)."""
+    if proposed is None:
+        return "standard"
+    if proposed not in TIERS:
+        raise Refused(f"the first owner PM: comment for {which} has "
+                      f"'Proposed tier: {proposed}'; it must be exactly light, standard or heavy")
+    return "heavy" if proposed == "heavy" else "standard"
 
 
 def effective_tier(names, comments, issue_body):
@@ -202,11 +260,18 @@ def effective_tier(names, comments, issue_body):
             raise Refused("no owner PM: comment names the current body's hash (Body sha256:), and "
                           "CLOSE_UNPROVEN_TIER is 'refuse'; record a new body hash in a PM: comment "
                           "or add a tier label")
-    if proposed is not None:
-        if proposed not in TIERS:
-            raise Refused("the first owner PM: comment for the current body's hash has "
-                          f"'Proposed tier: {proposed}'; it must be exactly light, standard or heavy")
-        if proposed == "heavy":
+    if proposal_tier(proposed, "the current body's hash") == "heavy":
+        tier = "heavy"
+    # A Continued: record never lowers the tier (#325 C6): when a record of the current hash has
+    # a Continued: line, the tier is at least the approved record's, read the same way, and Heavy
+    # when there is no approved record to compare with.
+    digest = body_digest(issue_body)
+    if any(continued_values(c[2]) for c in hash_records(comments) if recorded_hash(c[2]) == digest):
+        approved = approved_record(comments, digest)
+        if approved is None:
+            return "heavy"
+        floor = proposal_tier(proposal_for(comments, recorded_hash(approved[2]))[1], "the approved record's hash")
+        if floor == "heavy":
             tier = "heavy"
     return tier
 
