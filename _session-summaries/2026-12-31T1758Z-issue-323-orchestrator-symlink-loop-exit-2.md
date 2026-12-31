@@ -9,6 +9,7 @@
 - The Engineer implemented C1 to C7 in `84df3df`: `kit-feedback.py`, `check-claims.py` and `doc-words.py` exit 2 with one stderr line on a symlink loop; the `kit-map.py` `fs()` docstring is corrected; tests are in four files; `agent-kit/CHANGELOG.md` has a 33-word entry and the `CHANGELOG.md` cap row in `agent-kit/procedures/writing-kit-docs.md` rises to 12800. The human approved D-323-1; the protected commit was made with `HUMAN_APPROVED=1` (`84df3df`), after the ledger answer `0610d6d`.
 - QA posted PASS at `84df3df` (0 fail / 0 log, comment https://github.com/andrew-chung-au/agent-kit/issues/323#issuecomment-8252123756); `make verify` passed (2821 tests, 0 failed, 1 skipped). Assert clean passed at `84df3df`, HEAD unmoved; Assert clean record: https://github.com/andrew-chung-au/agent-kit/issues/323#issuecomment-8252143749.
 - `make sweep-due` says due (7 closed since 2026-12-29); D-323-2: the human chose to run the sweep after #323 merges.
+- `origin/main` moved to `2f03631` (#328 merged in PR #341); merged it cleanly into `issue-323` at `059bb7c` (no conflicts; the `CHANGELOG.md` cap row 12800 was already identical on both sides) and `make verify` passed on `059bb7c` (2841 tests, 0 failed, 1 skipped).
 
 **What I learned:** none.
 
@@ -27,6 +28,7 @@
 - Kit: `agent-kit/scripts/kit-feedback.py`, `agent-kit/scripts/check-claims.py`, `agent-kit/scripts/doc-words.py`, `agent-kit/scripts/kit-map.py`, `agent-kit/CHANGELOG.md`, `agent-kit/procedures/writing-kit-docs.md` (the `CHANGELOG.md` cap row only).
 - Tests: `tests/test_kit_feedback.py`, `tests/test_claims.py`, `tests/test_kit_docs.py`, `tests/test_dup_report.py`.
 - Records: `_docs/records/decisions/323.jsonl`, `_docs/records/reflections/323.md`, this summary.
+- Merged `origin/main` `2f03631` into `issue-323` at `059bb7c`.
 
 ## Decisions made by the human
 
@@ -40,7 +42,7 @@ none
 
 ## Commands to validate
 
-**Verify:** `make verify` (PASS: 2821 tests, 0 failed, 1 skipped; whitespace PASS; weakened tests none, 49 assertion lines added, 0 removed).
+**Verify:** `make verify` (PASS on `059bb7c`: 2841 tests, 0 failed, 1 skipped; earlier PASS on `84df3df`: 2821 tests, 0 failed, 1 skipped; whitespace PASS; weakened tests none, 49 assertion lines added, 0 removed).
 
 ## Proposed AGENTS.md changes
 
