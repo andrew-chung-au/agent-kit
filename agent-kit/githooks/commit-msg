@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# agent-kit-hooks-version: 3
+# agent-kit-hooks-version: 4
 # agent-kit-hook: commit-msg
 # Repo-wide commit-msg dispatcher, installed at <repo root>/.githooks by `make hooks` (#258).
 # Runs after pre-commit (or pre-merge-commit for a clean merge), which leave protected files
@@ -32,6 +32,14 @@ stop() { # refuse the whole commit: what it changes can't be read
   echo "  $approve" >&2
   exit 1
 }
+
+# A GIT_DIR set by hand, with no work tree, makes git take the folder it was run from for the
+# repository root, so no project would be found (F-258-21). Git's own export of GIT_DIR (a
+# linked worktree, --git-dir) comes with a work tree or runs where a `.git` entry is.
+if [ -n "${GIT_DIR:-}" ] && [ -z "${GIT_WORK_TREE:-}" ] && ! git config --get core.worktree >/dev/null 2>&1 &&
+  [ ! -e .git ]; then
+  stop "GIT_DIR is set with no work tree, so git takes this folder ($(pwd)) for the repository root"
+fi
 
 message="${1:-}"
 case "$message" in /*) ;; *) message="$(pwd)/$message" ;; esac
@@ -482,14 +490,43 @@ fi
 # --- The checks -----------------------------------------------------------------------
 fail=0
 
+# Which folders are projects comes from HEAD's agent-kit.conf files, not the working tree, which
+# the agent can change (#327). With no HEAD (a first commit) the working tree is read.
+have_head=0
+git rev-parse -q --verify 'HEAD^{commit}' >/dev/null && have_head=1
+
+conf_path() { # DIR: where its agent-kit.conf is, from the repository root
+  if [ "$1" = "." ]; then echo "agent-kit.conf"; else echo "$1/agent-kit.conf"; fi
+}
+
+# has_conf DIR: whether DIR holds an agent-kit.conf, in HEAD (a file), or in the working tree
+# when there is no HEAD.
+has_conf() {
+  local entry
+  if [ "$have_head" -eq 0 ]; then [ -f "$1/agent-kit.conf" ]; return; fi
+  entry="$(git --literal-pathspecs ls-tree HEAD -- "$(conf_path "$1")")" || stop "git can't read HEAD"
+  case "${entry%% *}" in 100644 | 100755) return 0 ;; esac
+  return 1
+}
+
 find_project() { # sets project to the nearest ancestor folder that holds agent-kit.conf
   local dir="$1"
   project=""
   while :; do
     case "$dir" in */*) dir="${dir%/*}" ;; *) dir="." ;; esac
-    if [ -f "$dir/agent-kit.conf" ]; then project="$dir"; return; fi
+    if has_conf "$dir"; then project="$dir"; return; fi
     [ "$dir" = "." ] && return
   done
+}
+
+kit_dir_of() { # PROJECT: the KIT_DIR its agent-kit.conf names (HEAD's, when there is a HEAD)
+  local text
+  if [ "$have_head" -eq 1 ]; then
+    text="$(git cat-file blob "HEAD:$(conf_path "$1")")" || return 1
+    (eval "$text" && echo "${KIT_DIR:-_docs/agent-kit}")
+  else
+    (cd "$1" && . ./agent-kit.conf && echo "${KIT_DIR:-_docs/agent-kit}")
+  fi
 }
 
 root_live=()
@@ -528,7 +565,7 @@ records_of() { # PROJECT: the check's records, one "[+]<mode> <path>" per path i
 }
 
 for p in ${projects[@]+"${projects[@]}"}; do
-  kit_dir="$( (cd "$p" && . ./agent-kit.conf && echo "${KIT_DIR:-_docs/agent-kit}") )"
+  kit_dir="$(kit_dir_of "$p")"
   if [ -f "$p/$kit_dir/scripts/check-commit-msg.sh" ]; then
     records_of "$p" | (cd "$p" && bash "$kit_dir/scripts/check-commit-msg.sh" "$message" "$rule" "$reason" "$staged") || fail=1
   elif [ -f "$p/$kit_dir/scripts/check-staged.sh" ]; then

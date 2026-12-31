@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# agent-kit-hooks-version: 6
+# agent-kit-hooks-version: 8
 # Repo-wide pre-commit dispatcher, installed at <repo root>/.githooks by `make hooks`.
 # For each folder touched by this commit that has adopted the agent kit (contains
 # agent-kit.conf), runs that folder's own checks. Other folders are left alone.
@@ -11,9 +11,21 @@
 # the kit's doc paths in a commit and every protected path in a merge, and only when the
 # kit's own commit-msg hook is beside it and git will run it. Otherwise it refuses them all.
 # pre-merge-commit calls it with the argument `merge`: git has no MERGE_HEAD yet there.
+# Which folders are projects, and what each protects, come from HEAD's agent-kit.conf files,
+# not the working tree, which the agent can change (#327). With no HEAD (a first commit) the
+# working tree is read, as before.
 set -uo pipefail
 unset CDPATH
 hooks="$(cd "$(dirname "$0")" && pwd)"
+# A GIT_DIR set by hand, with no work tree, makes git take the folder it was run from for the
+# repository root, so no project would be found (F-258-21). Git's own export of GIT_DIR (a
+# linked worktree, --git-dir) comes with a work tree or runs where a `.git` entry is.
+if [ -n "${GIT_DIR:-}" ] && [ -z "${GIT_WORK_TREE:-}" ] && ! git config --get core.worktree >/dev/null 2>&1 &&
+  [ ! -e .git ]; then
+  echo "agent-kit: GIT_DIR is set with no work tree, so git takes this folder ($(pwd)) for the repository root and this commit can't be checked." >&2
+  echo "  Unset GIT_DIR, or commit from the repository's top folder." >&2
+  exit 1
+fi
 root="$(git rev-parse --show-toplevel)" && [ -n "$root" ] || {
   echo "agent-kit: git can't name the repository folder, so this commit can't be checked." >&2
   exit 1
@@ -50,14 +62,45 @@ else
   defer=""
 fi
 
-find_project() { # nearest ancestor folder of a path that contains agent-kit.conf
-  local dir
-  dir="$(dirname -- "$1")"
+have_head=0
+git rev-parse -q --verify 'HEAD^{commit}' >/dev/null && have_head=1
+
+conf_path() { # DIR: where its agent-kit.conf is, from the repository root
+  if [ "$1" = "." ]; then echo "agent-kit.conf"; else echo "$1/agent-kit.conf"; fi
+}
+
+# has_conf DIR: whether DIR holds an agent-kit.conf, in HEAD (a file), or in the working tree
+# when there is no HEAD. Every folder is looked up on its own: a cache kept as a newline-separated
+# list would let a folder name holding a newline stand for two folders (F-327-7).
+has_conf() {
+  local entry
+  if [ "$have_head" -eq 0 ]; then [ -f "$1/agent-kit.conf" ]; return; fi
+  entry="$(git --literal-pathspecs ls-tree HEAD -- "$(conf_path "$1")")" || {
+    echo "agent-kit: git can't read HEAD, so this commit can't be checked." >&2
+    exit 1
+  }
+  case "${entry%% *}" in 100644 | 100755) return 0 ;; esac
+  return 1
+}
+
+find_project() { # sets project to the nearest ancestor folder of a path that holds agent-kit.conf
+  local dir="$1"
+  project=""
   while :; do
-    if [ -f "$dir/agent-kit.conf" ]; then echo "$dir"; return; fi
+    case "$dir" in */*) dir="${dir%/*}" ;; *) dir="." ;; esac
+    if has_conf "$dir"; then project="$dir"; return; fi
     [ "$dir" = "." ] && return
-    dir="$(dirname -- "$dir")"
   done
+}
+
+kit_dir_of() { # PROJECT: the KIT_DIR its agent-kit.conf names (HEAD's, when there is a HEAD)
+  local text
+  if [ "$have_head" -eq 1 ]; then
+    text="$(git cat-file blob "HEAD:$(conf_path "$1")")" || return 1
+    (eval "$text" && echo "${KIT_DIR:-_docs/agent-kit}")
+  else
+    (cd "$1" && . ./agent-kit.conf && echo "${KIT_DIR:-_docs/agent-kit}")
+  fi
 }
 
 fail=0
@@ -77,7 +120,8 @@ while IFS= read -r -d '' f; do
     .githooks/*|.github/*|.devcontainer/*|.devcontainer.json|.vscode/*|.envrc|.gitmodules)
       root_protected+=("$f") ;;
   esac
-  projects+="$(find_project "$f")"$'\n'
+  find_project "$f"
+  projects+="$project"$'\n'
 done < <(git diff --cached --name-only --no-renames --ignore-submodules=none -z; printf '/%s\0' "$?")
 if [ "$listed" != "/0" ]; then
   echo "agent-kit: git could not list the staged changes, so this commit can't be checked." >&2
@@ -95,7 +139,7 @@ fi
 projects="$(printf '%s' "$projects" | sort -u)"
 while IFS= read -r p; do
   [ -z "$p" ] && continue
-  kit_dir="$( (cd "$p" && . ./agent-kit.conf && echo "${KIT_DIR:-_docs/agent-kit}") )"
+  kit_dir="$(kit_dir_of "$p")"
   if [ ! -f "$p/$kit_dir/scripts/check-staged.sh" ]; then
     echo "agent-kit: $p has agent-kit.conf but no $kit_dir/scripts/check-staged.sh." >&2
     fail=1

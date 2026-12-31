@@ -16,11 +16,13 @@
 # the trailer name an open point (decisions.py --trailer, on the ledger the commit will hold).
 # Anything it can't check is refused.
 # Doc: `process.md`, Decision points
+# It reads agent-kit.conf as HEAD holds it (load_guard_conf in lib.sh, #327).
 # Doc: `team/software-engineer.md`, Commits
+# Doc: `blueprints.md`, Git hooks
 set -uo pipefail
 here="$(dirname "$0")"
 . "$here/lib.sh" || exit 1
-load_conf
+load_guard_conf
 project="$(basename "$(pwd)")"
 approve="If the human has approved this specific change, commit with: HUMAN_APPROVED=1 git commit ..."
 
@@ -28,7 +30,7 @@ message="${1:-}"
 rule="${2:-}"
 reason="${3:-}"
 
-if ! bash -n ./agent-kit.conf 2>/dev/null; then
+if ! guard_conf_readable; then
   echo "agent-kit [$project]: agent-kit.conf can't be read, so the protected files are unknown." >&2
   echo "  $approve" >&2
   exit 1
