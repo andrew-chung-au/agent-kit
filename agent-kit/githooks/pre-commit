@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# agent-kit-hooks-version: 7
+# agent-kit-hooks-version: 8
 # Repo-wide pre-commit dispatcher, installed at <repo root>/.githooks by `make hooks`.
 # For each folder touched by this commit that has adopted the agent kit (contains
 # agent-kit.conf), runs that folder's own checks. Other folders are left alone.
@@ -70,20 +70,16 @@ conf_path() { # DIR: where its agent-kit.conf is, from the repository root
 }
 
 # has_conf DIR: whether DIR holds an agent-kit.conf, in HEAD (a file), or in the working tree
-# when there is no HEAD. Answers are kept in yes[] and no[], lists of folders.
-yes=$'\n'
-no=$'\n'
+# when there is no HEAD. Every folder is looked up on its own: a cache kept as a newline-separated
+# list would let a folder name holding a newline stand for two folders (F-327-7).
 has_conf() {
   local entry
   if [ "$have_head" -eq 0 ]; then [ -f "$1/agent-kit.conf" ]; return; fi
-  case "$yes" in *$'\n'"$1"$'\n'*) return 0 ;; esac
-  case "$no" in *$'\n'"$1"$'\n'*) return 1 ;; esac
   entry="$(git --literal-pathspecs ls-tree HEAD -- "$(conf_path "$1")")" || {
     echo "agent-kit: git can't read HEAD, so this commit can't be checked." >&2
     exit 1
   }
-  case "${entry%% *}" in 100644 | 100755) yes+="$1"$'\n'; return 0 ;; esac
-  no+="$1"$'\n'
+  case "${entry%% *}" in 100644 | 100755) return 0 ;; esac
   return 1
 }
 

@@ -199,6 +199,29 @@ class NestedHeadConfTest(KitTestCase):
         self.check_each_path(tree, edit=True)
 
 
+class NewlineFolderTest(KitTestCase):
+    """#327 F-327-7: a staged folder name holding a newline must not make another folder look conf-less."""
+
+    def setUp(self):
+        super().setUp()
+        self.write("README.md")
+        self.add_project()
+        self.add_project("sub", conf='KIT_DIR="agent-kit"\nFORBIDDEN=( )\nPROTECTED=( \'*.secretx\' )\n')
+        self.commit_all()
+        self.install_precommit()
+
+    # PROTECTED, not FORBIDDEN: a forbidden path is refused even with approval, and the case needs both answers.
+    def test_the_conf_of_sub_still_applies_beside_a_folder_named_a_newline_sub(self):
+        self.write("a\nsub/f.txt")
+        self.write("sub/data.secretx")
+        self.stage("a\nsub/f.txt", "sub/data.secretx")
+        r = self.try_commit()
+        self.assertNotEqual(r.returncode, 0, r.stderr)
+        self.assertIn("data.secretx", r.stderr)
+        r = self.try_commit(approved="1")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+
 class HandSetGitDirTest(RootProjectCase):
     """#327 C4: a GIT_DIR set by hand with no work tree is refused; git's own export is not."""
 

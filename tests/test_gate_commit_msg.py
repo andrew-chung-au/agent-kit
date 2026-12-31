@@ -1590,7 +1590,7 @@ class InstalledHookTest(unittest.TestCase):  # C2
     def test_the_hook_and_script_are_named_and_marked(self):
         hook = (KIT / "githooks" / "commit-msg").read_text(encoding="utf-8").splitlines()
         self.assertEqual(hook[1:3], ["# agent-kit-hooks-version: 4", "# agent-kit-hook: commit-msg"])
-        for name, version in (("pre-commit", 7), ("pre-merge-commit", 2)):
+        for name, version in (("pre-commit", 8), ("pre-merge-commit", 2)):
             text = (KIT / "githooks" / name).read_text(encoding="utf-8").splitlines()
             self.assertEqual(text[1], f"# agent-kit-hooks-version: {version}")
 
