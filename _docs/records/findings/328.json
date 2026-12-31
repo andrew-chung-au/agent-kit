@@ -1,0 +1,45 @@
+{
+  "issue": 328,
+  "logged": "2026-12-31T08:00Z",
+  "findings": [
+    {
+      "id": "F-328-3",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "C7",
+      "category": "defect",
+      "group": "guard-docs-stale",
+      "related": "none",
+      "recommendation": "In `blueprints.md`, Git hooks, change \"both read `agent-kit.conf` from HEAD\" to \"both read `agent-kit.conf` from HEAD, `check-commit-msg.sh` for a merge from its tree too\", and trim the same number of words elsewhere in the paragraph. The page is at 4094 of 4100 words.",
+      "what": "The last sentence of the Git hooks paragraph still says both guard scripts read `agent-kit.conf` from HEAD (`agent-kit/blueprints.md` line 111), unchanged since the first QA. The same paragraph says earlier that a merge reads the tree to be committed, and `check-commit-msg.sh` does (lines 25 to 28 and 33 of that script). The paragraph also does not say that a conf the commit holds otherwise than git's own merge, for a folder HEAD has none for, needs the human (the F-328-1 fix). Impact L: one sentence that is right for plain commits and stale for merges. Effort S: one sentence in one file.",
+      "how_found": "Read `agent-kit/blueprints.md` line 111 against `agent-kit/scripts/check-commit-msg.sh` and `agent-kit/githooks/commit-msg` (`root_live` loop)."
+    },
+    {
+      "id": "F-328-4",
+      "impact": "L",
+      "effort": "S",
+      "scope": "out",
+      "criterion": "none",
+      "category": "defect",
+      "group": "merge-selfless-conf",
+      "related": "none",
+      "recommendation": "State in `blueprints.md`, Git hooks, that a project whose own `agent-kit.conf` does not list itself in PROTECTED can have that conf changed by a merge without approval. Or make the kit's conf check warn when a conf leaves itself out. The kit template lists it, so no code change is needed.",
+      "what": "In a nested project that HEAD holds a conf for, where that conf does not list `agent-kit.conf` in PROTECTED, a merge may change the conf. (a) A clean merge of `main` that changes the conf to protect `notes.txt`, where the branch edited `proj2/notes.txt`, commits with the staged conf set back to HEAD's text, so `main`'s protection is dropped (probe e1, rc 0). (b) A clean merge of another branch that changes that conf the same way commits (probe e3, rc 0). Both are the shape of a plain commit that edits such a conf, which HEAD's list lets pass since #327. The repository's own conf and the kit template list `agent-kit.conf`; a merge of `main` that is not staged by hand (probe e2) is refused. Impact L: needs a conf that leaves itself out, and adds nothing a plain commit does not already allow. Effort S: one sentence of doc.",
+      "how_found": "`.scratch/qa328r2.py`, tests e1, e2 and e3 (throwaway repositories)."
+    },
+    {
+      "id": "F-328-5",
+      "impact": "L",
+      "effort": "S",
+      "scope": "in",
+      "criterion": "none",
+      "category": "defect",
+      "group": "decision-record-cap-stale",
+      "related": "none",
+      "recommendation": "In `_docs/decisions/328-merge-rule-gaps.md`, Evidence, replace \"Word caps: none raised (... `CHANGELOG.md` 12699 of 12700 after fix round 1)\" with the figures at the head and name D-328-2: `CHANGELOG.md` 12757 of 12800, its cap raised from 12700 in `agent-kit/procedures/writing-kit-docs.md`. The record is append-only in spirit, so a one-line addition is enough.",
+      "what": "The decision record says no word cap was raised and puts `CHANGELOG.md` at 12699 of 12700 (last line of `_docs/decisions/328-merge-rule-gaps.md`). At the head the cap row is 12800 (`agent-kit/procedures/writing-kit-docs.md` line 57, D-328-2, commit 760c7a1) and `wc -w agent-kit/CHANGELOG.md` prints 12757. The record is the issue's own and was not updated after `main` was merged. Impact L: a stale figure in a record, the outcome stays correct. Effort S: one line in one file.",
+      "how_found": "Read the record against `git diff 3cbffd2..HEAD` of `writing-kit-docs.md` and `wc -w`."
+    }
+  ]
+}

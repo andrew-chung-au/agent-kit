@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# agent-kit-hooks-version: 4
+# agent-kit-hooks-version: 6
 # agent-kit-hook: commit-msg
 # Repo-wide commit-msg dispatcher, installed at <repo root>/.githooks by `make hooks` (#258).
 # Runs after pre-commit (or pre-merge-commit for a clean merge), which leave protected files
@@ -9,6 +9,14 @@
 #   a conflict one side as it was. The rest is the agent's own content: doc paths need the
 #   trailer, live paths the human. So does a live file the branch doesn't have, unless it is
 #   the default branch's version: git carries the branch's edits into a file that was moved.
+#   A merge that adds or changes an agent-kit.conf also judges every file the branch changed in
+#   that folder that the commit holds differently from the default branch: it may be protected now
+#   (#328). For that, a merge reads agent-kit.conf from the tree it will commit as well as HEAD's.
+#   An agent-kit.conf of a folder HEAD has none for, that the commit holds otherwise than git's own
+#   merge does, needs the human: the list it names would come from the commit itself.
+# - A merge that can't be judged (another branch, several, a detached HEAD, a driver) gets the
+#   default branch's changes the commit dropped added to its paths (#328). When the default branch
+#   can't be told, the hook refuses the merge by itself.
 # - Everything else that touches a protected file needs the human, and so does whatever this
 #   hook can't check.
 # The hook reads what git knows (branch, merge, changed paths). Each touched project's
@@ -283,6 +291,27 @@ add_dropped() {
   done
 }
 
+# add_dropped_merged FILE: for each commit FILE names (MERGE_HEAD), runs add_dropped against the
+# default branch commits it holds: the merge bases of that commit and the default branch. A merge
+# of another branch that holds the default branch, or of the default branch on a detached HEAD,
+# counts it as merged, so a change of it that the commit lacks is lost. A commit that holds none
+# of it adds nothing. Needs main_ref.
+add_dropped_merged() {
+  local merged marks mark
+  while IFS= read -r merged || [ -n "$merged" ]; do
+    case "$merged" in "" | *[!0-9a-f]*) return 1 ;; esac
+    exists "$merged" || return 1
+    # A commit listed in .git/shallow while its parents are here hides the default branch from
+    # merge-base: as in judge_merge, that list counts only where history can't be read without it
+    # (F-328-2). Status 1 is git's answer that there is no base, 0 that it found one.
+    GIT_SHALLOW_FILE=/dev/null/none nograph merge-base --all "$merged" "$main_ref" >/dev/null 2>&1
+    case "$?" in 0 | 1) export GIT_SHALLOW_FILE=/dev/null/none ;; esac
+    marks="$(nograph merge-base --all "$merged" "$main_ref")"
+    case "$?" in 0) ;; 1) continue ;; *) return 1 ;; esac
+    while IFS= read -r mark; do add_dropped "$mark" || return 1; done <<< "$marks"
+  done < "$1"
+}
+
 # read_moves BASE COMMIT: adds to mv_old[] and mv_new[] the files COMMIT renamed since BASE (the
 # name before, the name after), and to mv_del[] those it deleted. Fails when git does.
 read_moves() {
@@ -370,10 +399,52 @@ add_moved_away() {
   return 0
 }
 
+# add_branch_edits: for each agent-kit.conf the merge adds or changes (the files in head_paths[]),
+# adds to own_modes[] and own_paths[] each file in that conf's folder that the branch changed since
+# a merge base and that the commit holds differently from the merged commit (main_paths[]). A
+# file the branch edited while it was free may be protected now, and git merged it cleanly (#328).
+# Whether it is protected, by HEAD's conf or the merge's, is for check-commit-msg.sh. Needs head,
+# merged, staged, head_paths[], head_modes[], main_paths[], main_modes[] and own_*[] of judge_merge.
+add_branch_edits() {
+  local i k p path dir base bases under dirs=() hit=()
+  for i in ${head_paths[@]+"${!head_paths[@]}"}; do
+    case "${head_modes[$i]}" in 100644 | 100755) ;; *) continue ;; esac
+    case "${head_paths[$i]}" in
+      agent-kit.conf) dirs+=(".") ;;
+      */agent-kit.conf) dirs+=("${head_paths[$i]%/agent-kit.conf}") ;;
+    esac
+  done
+  [ "${#dirs[@]}" -gt 0 ] && [ "${#main_paths[@]}" -gt 0 ] || return 0
+  bases="$(nograph merge-base --all "$head" "$merged")" || return 1
+  # Each path the commit holds differently from the merged commit that the branch changed since
+  # a merge base, marked by its place in main_paths.
+  while IFS= read -r base; do
+    read_changes "$base" "$head" || return 1
+    WA=(${main_paths[@]+"${main_paths[@]}"})
+    WB=(${paths[@]+"${paths[@]}"})
+    common || return 1
+    for k in ${ia[@]+"${ia[@]}"}; do hit[$k]=1; done
+  done <<< "$bases"
+  sort_own || return 1
+  p=0
+  for i in ${hit[@]+"${!hit[@]}"}; do
+    path="${main_paths[$i]}"
+    under=0
+    for dir in "${dirs[@]}"; do
+      if [ "$dir" = "." ]; then under=1; else case "$path" in "$dir"/*) under=1 ;; esac; fi
+    done
+    [ "$under" -eq 1 ] || continue
+    while [ "$p" -lt "${#own_sorted[@]}" ] && [[ "${own_sorted[$p]}" < "$path" ]]; do p=$((p + 1)); done
+    [ "$p" -lt "${#own_sorted[@]}" ] && [ "${own_sorted[$p]}" = "$path" ] && continue
+    own_modes+=("${main_modes[$i]}")
+    own_paths+=("$path")
+  done
+  return 0
+}
+
 # judge_merge FILE: own_modes[] and own_paths[] hold what differs from git's own merge, and,
 # with a "+" before the mode, what is the agent's own content only at a live path.
-# Returns 1, with the reason in `why`, when the merge isn't one this rule covers; from_main then
-# names the merged commit when it is on the default branch.
+# Returns 1, with the reason in `why`, when the merge isn't one this rule covers.
 judge_merge() {
   local line merged="" heads=0 head tree i k p path
   local conflicts=() head_olds=() head_modes=() head_paths=() main_olds=() main_modes=() main_paths=()
@@ -389,10 +460,9 @@ judge_merge() {
   case "$merged" in "" | *[!0-9a-f]*) return 1 ;; esac
   exists "$merged" && head="$(git rev-parse -q --verify 'HEAD^{commit}')" || return 1
   why="The default branch of origin can't be told (git remote set-head origin --auto sets it)."
-  default_commit || return 1
+  [ "$default_missing" -eq 0 ] || return 1
   why="The merged commit is not on the default branch (${main_ref#refs/*/})."
   nograph merge-base --is-ancestor "$merged" "$main_ref" || return 1
-  from_main="$merged"
   # A commit listed as cut off (.git/shallow) while its parents are here hides the real merge
   # base. So that list counts only where the history can't be read without it: a shallow clone.
   if GIT_SHALLOW_FILE=/dev/null/none nograph merge-base --all "$head" "$merged" >/dev/null 2>&1; then
@@ -459,16 +529,25 @@ judge_merge() {
     own_modes+=("+${head_modes[$k]}")
     own_paths+=("$path")
   done
+  why="git can't list what the branch changed."
+  add_branch_edits || return 1
   return 0
 }
 
 own_modes=()
 own_paths=()
 judged=0
-from_main=""
 merge_head="$(git rev-parse --git-path MERGE_HEAD)" && [ -n "$merge_head" ] || stop "git can't say whether this is a merge"
+default_missing=0
+wait_note=""
+conf_tree=""
 if [ -e "$merge_head" ]; then
   merging=1
+  # A merge reads agent-kit.conf from the tree it will commit as well as from HEAD (#328), never
+  # from the working tree.
+  conf_tree="$staged"
+  # A merge is always compared with the default branch. Where that can't be told, it waits.
+  default_commit || default_missing=1
   if judge_merge "$merge_head"; then
     judged=1
   else
@@ -483,9 +562,18 @@ if [ "$judged" -eq 0 ]; then
   read_changes "$before" "$staged" || stop "git can't list the staged changes"
   own_modes=(${modes[@]+"${modes[@]}"})
   own_paths=(${paths[@]+"${paths[@]}"})
-  [ -z "$from_main" ] || add_dropped "$from_main" || stop "git can't list what the default branch changed"
+  # A merge that isn't judged counts as merging whatever default branch commits the merged
+  # commits hold, so what the default branch changed up to those must be in the commit (#328).
+  if [ "$merging" -eq 1 ] && [ "$default_missing" -eq 0 ]; then
+    if ! add_dropped_merged "$merge_head"; then
+      # The paths the commit changes are still checked, so they are named; the merge waits.
+      rule="approval"
+      reason="git can't list what the default branch changed."
+      wait_note="git can't list what the default branch changed"
+    fi
+  fi
 fi
-[ "${#own_paths[@]}" -eq 0 ] && exit 0
+[ "${#own_paths[@]}" -eq 0 ] && [ "$default_missing" -eq 0 ] && [ -z "$wait_note" ] && exit 0
 
 # --- The checks -----------------------------------------------------------------------
 fail=0
@@ -509,39 +597,75 @@ has_conf() {
   return 1
 }
 
-find_project() { # sets project to the nearest ancestor folder that holds agent-kit.conf
-  local dir="$1"
-  project=""
+# tree_has_conf DIR: whether the tree of a merge holds an agent-kit.conf in DIR (a file). Not
+# called outside a merge.
+tree_has_conf() {
+  local entry
+  entry="$(git --literal-pathspecs ls-tree "$conf_tree" -- "$(conf_path "$1")")" || stop "git can't read the staged files"
+  case "${entry%% *}" in 100644 | 100755) return 0 ;; esac
+  return 1
+}
+
+# nearest TEST PATH: sets found to the nearest ancestor folder of PATH for which TEST succeeds.
+nearest() {
+  local dir="$2"
+  found=""
   while :; do
     case "$dir" in */*) dir="${dir%/*}" ;; *) dir="." ;; esac
-    if has_conf "$dir"; then project="$dir"; return; fi
+    if "$1" "$dir"; then found="$dir"; return; fi
     [ "$dir" = "." ] && return
   done
 }
 
-kit_dir_of() { # PROJECT: the KIT_DIR its agent-kit.conf names (HEAD's, when there is a HEAD)
-  local text
+# find_project PATH: sets project to the nearest ancestor folder that holds agent-kit.conf, and,
+# in a merge, project_tree to the nearest one in the merge's tree (#328).
+find_project() {
+  nearest has_conf "$1"
+  project="$found"
+  project_tree=""
+  [ -z "$conf_tree" ] || { nearest tree_has_conf "$1"; project_tree="$found"; }
+}
+
+kit_dir_of() { # PROJECT: the KIT_DIR its agent-kit.conf names: HEAD's, else the merge tree's
+  local text src=HEAD
   if [ "$have_head" -eq 1 ]; then
-    text="$(git cat-file blob "HEAD:$(conf_path "$1")")" || return 1
+    if [ -n "$conf_tree" ] && ! has_conf "$1" && tree_has_conf "$1"; then src="$conf_tree"; fi
+    text="$(git cat-file blob "$src:$(conf_path "$1")")" || return 1
     (eval "$text" && echo "${KIT_DIR:-_docs/agent-kit}")
   else
     (cd "$1" && . ./agent-kit.conf && echo "${KIT_DIR:-_docs/agent-kit}")
   fi
 }
 
+# mflag: `merge` tells the check to read the merge tree's agent-kit.conf as well as HEAD's.
+mflag=""
+[ "$merging" -eq 0 ] || mflag="merge"
 root_live=()
 projects=()
-for i in "${!own_paths[@]}"; do
+for i in ${own_paths[@]+"${!own_paths[@]}"}; do
   f="${own_paths[$i]}"
   case "$f" in
     .githooks/*|.github/*|.devcontainer/*|.devcontainer.json|.vscode/*|.envrc|.gitmodules)
       root_live+=("$f") ;;
     # A deleted agent-kit.conf takes its folder's protection with it, so no project is left
     # to judge it.
-    agent-kit.conf | */agent-kit.conf) [ "${own_modes[$i]}" = "000000" ] && root_live+=("$f") ;;
+    # In a merge, so does an agent-kit.conf of a folder HEAD has none for that the commit holds
+    # otherwise than git's own merge does (or, for a merge not judged, at all): the list it names
+    # would be read from the commit itself, which the agent wrote (F-328-1).
+    agent-kit.conf | */agent-kit.conf)
+      conf_dir="."
+      case "$f" in */agent-kit.conf) conf_dir="${f%/agent-kit.conf}" ;; esac
+      if [ "${own_modes[$i]}" = "000000" ]; then
+        root_live+=("$f")
+      elif [ "$merging" -eq 1 ] && ! has_conf "$conf_dir"; then
+        root_live+=("$f")
+      fi
+      ;;
   esac
   find_project "$f"
-  if [ -n "$project" ] && ! in_list "$project" ${projects[@]+"${projects[@]}"}; then projects+=("$project"); fi
+  for project in "$project" "$project_tree"; do
+    if [ -n "$project" ] && ! in_list "$project" ${projects[@]+"${projects[@]}"}; then projects+=("$project"); fi
+  done
 done
 
 if [ "${#root_live[@]}" -gt 0 ]; then
@@ -555,7 +679,7 @@ fi
 
 records_of() { # PROJECT: the check's records, one "[+]<mode> <path>" per path in its folder
   local i
-  for i in "${!own_paths[@]}"; do
+  for i in ${own_paths[@]+"${!own_paths[@]}"}; do
     if [ "$1" = "." ]; then
       printf '%s %s\0' "${own_modes[$i]}" "${own_paths[$i]}"
     else
@@ -567,7 +691,7 @@ records_of() { # PROJECT: the check's records, one "[+]<mode> <path>" per path i
 for p in ${projects[@]+"${projects[@]}"}; do
   kit_dir="$(kit_dir_of "$p")"
   if [ -f "$p/$kit_dir/scripts/check-commit-msg.sh" ]; then
-    records_of "$p" | (cd "$p" && bash "$kit_dir/scripts/check-commit-msg.sh" "$message" "$rule" "$reason" "$staged") || fail=1
+    records_of "$p" | (cd "$p" && bash "$kit_dir/scripts/check-commit-msg.sh" "$message" "$rule" "$reason" "$staged" "$mflag") || fail=1
   elif [ -f "$p/$kit_dir/scripts/check-staged.sh" ]; then
     # An older kit in this project: every protected file waits for the human, as before.
     (cd "$p" && bash "$kit_dir/scripts/check-staged.sh") || fail=1
@@ -576,6 +700,19 @@ for p in ${projects[@]+"${projects[@]}"}; do
     fail=1
   fi
 done
+
+# What the checks above can't see: a merge that couldn't be compared with the default branch
+# waits, whatever it changes (#328).
+if [ "$default_missing" -eq 1 ]; then
+  echo "agent-kit: the default branch can't be told (origin's HEAD names none, and there is no main or master)," >&2
+  echo "  so this merge can't be compared with it and waits for the human (git remote set-head origin --auto sets it)." >&2
+  echo "  $approve" >&2
+  fail=1
+elif [ -n "$wait_note" ]; then
+  echo "agent-kit: $wait_note, so this merge waits for the human." >&2
+  echo "  $approve" >&2
+  fail=1
+fi
 
 if [ "$fail" -ne 0 ] && [ "$merging" -eq 1 ]; then
   echo "agent-kit: the merge was refused and is still in progress." >&2
