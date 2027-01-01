@@ -167,5 +167,14 @@ class LocalSandboxUpgradeStepsTest(unittest.TestCase):
                          ["the upgrade section is missing"])
 
 
+class LocalSandboxWhereAmITest(unittest.TestCase):
+    def test_where_am_i_table_and_open_folder_in_container_are_documented(self):
+        text = read("environments.md")
+        self.assertIn("Where am I?", text)
+        self.assertIn("Ubuntu host", text)
+        self.assertIn("Dev container", text)
+        self.assertIn("Dev Containers: Open Folder in Container", text)
+
+
 if __name__ == "__main__":
     unittest.main()
